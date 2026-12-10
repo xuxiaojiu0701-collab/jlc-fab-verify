@@ -1,0 +1,172 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jlc-fab-verify.local/schema/v1.0/verify_findings.schema.json",
+  "title": "VerifyFindingsV1",
+  "description": "Cross-source verification output report with coverage, limitations, error budgets, and primitive-traceable findings.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "tool_version",
+    "truth_mode",
+    "variant",
+    "layer_count",
+    "coverage",
+    "limitations",
+    "summary",
+    "findings"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "tool_version": { "type": "string", "minLength": 1 },
+    "truth_mode": { "type": "string", "enum": ["direct", "cli", "precomputed"] },
+    "variant": { "type": "string", "minLength": 1 },
+    "layer_count": { "type": "integer", "minimum": 1 },
+    "coverage": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "limitations": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 }
+    },
+    "summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "counts_by_severity",
+        "runtime_ms",
+        "peak_memory_mb",
+        "raster_coarse_um_per_px",
+        "raster_fine_um_per_px",
+        "threshold_used",
+        "degraded_checks"
+      ],
+      "properties": {
+        "status": { "type": "string", "enum": ["pass", "fail"] },
+        "counts_by_severity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fatal", "error", "warn"],
+          "properties": {
+            "fatal": { "type": "integer", "minimum": 0 },
+            "error": { "type": "integer", "minimum": 0 },
+            "warn": { "type": "integer", "minimum": 0 }
+          }
+        },
+        "runtime_ms": { "type": "number", "minimum": 0 },
+        "peak_memory_mb": { "type": "number", "minimum": 0 },
+        "raster_coarse_um_per_px": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "raster_fine_um_per_px": { "type": ["number", "null"], "exclusiveMinimum": 0 },
+        "threshold_used": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pad_mask_mm", "stencil_mm", "drill_mm", "cpl_mm", "cpl_deg"],
+          "properties": {
+            "pad_mask_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "stencil_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "drill_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "cpl_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "cpl_deg": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "degraded_checks": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["check_name", "reason", "affected_files", "fallback_applied"],
+            "properties": {
+              "check_name": { "type": "string", "minLength": 1 },
+              "reason": { "type": "string", "minLength": 1 },
+              "affected_files": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "fallback_applied": { "type": "string" }
+            }
+          }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "finding_id",
+          "check_type",
+          "severity",
+          "layer",
+          "net_names",
+          "designators",
+          "pcb_primitive_ids",
+          "location_mm",
+          "expected",
+          "actual",
+          "delta",
+          "delta_unit",
+          "confidence",
+          "evidence_crop_path"
+        ],
+        "properties": {
+          "finding_id": { "type": "string", "minLength": 1 },
+          "check_type": {
+            "type": "string",
+            "enum": [
+              "outline_layers",
+              "drill",
+              "pad_mask",
+              "stencil",
+              "cpl",
+              "bom_cpl",
+              "net_open",
+              "net_short",
+              "alignment"
+            ]
+          },
+          "severity": { "type": "string", "enum": ["fatal", "error", "warn"] },
+          "layer": { "type": ["string", "null"] },
+          "net_names": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "designators": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "pcb_primitive_ids": {
+            "type": "array",
+            "items": { "type": "string" }
+          },
+          "location_mm": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["x", "y", "bbox_mm"],
+            "properties": {
+              "x": { "type": "number" },
+              "y": { "type": "number" },
+              "bbox_mm": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 4,
+                "maxItems": 4
+              }
+            }
+          },
+          "expected": { "type": "string" },
+          "actual": { "type": "string" },
+          "delta": { "type": ["number", "null"] },
+          "delta_unit": {
+            "type": ["string", "null"],
+            "enum": ["mm", "deg", "percent", "count", null]
+          },
+          "confidence": { "type": "string", "enum": ["high", "medium", "low"] },
+          "evidence_crop_path": { "type": ["string", "null"] }
+        }
+      }
+    }
+  }
+}

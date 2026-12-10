@@ -1,0 +1,12 @@
+# Core dependencies (minimum runtime for contracts, safety, table parsing, and raster fallback)
+jsonschema>=4.20
+openpyxl>=3.1
+numpy>=1.26
+Pillow>=10.0
+PyYAML>=6.0
+
+# Optional fabrication geometry & high-speed 1-bit rasterization dependencies
+# Install with: pip install -e ".[fab]"
+pygerber>=2.3
+gerbonara>=1.3
+opencv-python-headless>=4.9

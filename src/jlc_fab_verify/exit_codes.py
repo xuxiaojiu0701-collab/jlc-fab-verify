@@ -1,0 +1,7 @@
+"""Standard CLI exit codes for jlc-fab-verify."""
+
+EXIT_PASS = 0
+EXIT_DEFECT = 1
+EXIT_INPUT_ERROR = 2
+EXIT_CLI_UNAVAILABLE = 3
+EXIT_PARSE_OR_ALIGN_ERROR = 4

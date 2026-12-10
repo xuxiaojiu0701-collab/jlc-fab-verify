@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "package_path": "examples/board_a_2layer/fab_clean.zip",
+  "package_sha256": "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+  "files": {
+    "top_copper": "Gerber_TopLayer.GTL",
+    "bottom_copper": "Gerber_BottomLayer.GBL",
+    "inner_coppers": [],
+    "top_mask": "Gerber_TopSolderMaskLayer.GTS",
+    "bottom_mask": "Gerber_BottomSolderMaskLayer.GBS",
+    "top_paste": "Gerber_TopPasteMaskLayer.GTP",
+    "bottom_paste": "Gerber_BottomPasteMaskLayer.GBP",
+    "outline": "Gerber_BoardOutlineLayer.GKO",
+    "drill_pth": "Drill_PTH_Through.DRL",
+    "drill_npth": "Drill_NPTH_Through.DRL",
+    "cpl_file": "PickPlace_BoardA.csv",
+    "bom_file": "BOM_BoardA.xlsx"
+  },
+  "alignment": {
+    "dx_mm": 0.004,
+    "dy_mm": -0.003,
+    "rotation_deg": 0.0,
+    "scale_factor": 1.0,
+    "unit_detected": "mm",
+    "max_residual_mm": 0.012,
+    "threshold_used": {
+      "pad_mask_mm": 0.05,
+      "stencil_mm": 0.05,
+      "drill_mm": 0.05,
+      "cpl_mm": 0.12,
+      "cpl_deg": 2.0
+    },
+    "passed": true
+  }
+}

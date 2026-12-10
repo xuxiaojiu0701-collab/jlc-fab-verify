@@ -1,0 +1,82 @@
+{
+  "schema_version": "1.0",
+  "tool_version": "0.1.0",
+  "truth_mode": "direct",
+  "variant": "default",
+  "layer_count": 2,
+  "coverage": [
+    "outline_layers",
+    "drill",
+    "pad_mask",
+    "stencil",
+    "cpl",
+    "bom_cpl",
+    "connectivity_2layer"
+  ],
+  "limitations": [
+    "Supports 2-layer and 4-layer rigid single boards with through-hole PTH/NPTH only.",
+    "Blind/buried vias, panelization (.epan2), rigid-flex, and ODB++/IPC-2581 are not supported."
+  ],
+  "summary": {
+    "status": "fail",
+    "counts_by_severity": {
+      "fatal": 2,
+      "error": 0,
+      "warn": 0
+    },
+    "runtime_ms": 420.5,
+    "peak_memory_mb": 64.2,
+    "raster_coarse_um_per_px": 20.0,
+    "raster_fine_um_per_px": 5.0,
+    "threshold_used": {
+      "pad_mask_mm": 0.05,
+      "stencil_mm": 0.05,
+      "drill_mm": 0.05,
+      "cpl_mm": 0.12,
+      "cpl_deg": 2.0
+    },
+    "degraded_checks": []
+  },
+  "findings": [
+    {
+      "finding_id": "F-0001",
+      "check_type": "drill",
+      "severity": "fatal",
+      "layer": "multi",
+      "net_names": ["GND"],
+      "designators": [],
+      "pcb_primitive_ids": ["via_1"],
+      "location_mm": {
+        "x": 21.0,
+        "y": 16.0,
+        "bbox_mm": [20.7, 15.7, 21.3, 16.3]
+      },
+      "expected": "PTH hole diameter 0.300 mm at (21.000, 16.000)",
+      "actual": "Missing drill hit in Drill_PTH_Through.DRL",
+      "delta": 1.0,
+      "delta_unit": "count",
+      "confidence": "high",
+      "evidence_crop_path": "crops/F-0001_drill.png"
+    },
+    {
+      "finding_id": "F-0002",
+      "check_type": "cpl",
+      "severity": "fatal",
+      "layer": "top",
+      "net_names": [],
+      "designators": ["U1"],
+      "pcb_primitive_ids": ["e1001"],
+      "location_mm": {
+        "x": 25.0,
+        "y": 18.0,
+        "bbox_mm": [22.0, 15.5, 28.0, 20.5]
+      },
+      "expected": "CPL rotation 0.0 deg (side=top)",
+      "actual": "CPL rotation 90.0 deg (side=top)",
+      "delta": 90.0,
+      "delta_unit": "deg",
+      "confidence": "high",
+      "evidence_crop_path": "crops/F-0002_cpl.png"
+    }
+  ]
+}

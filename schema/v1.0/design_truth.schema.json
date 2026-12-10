@@ -1,0 +1,268 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jlc-fab-verify.local/schema/v1.0/design_truth.schema.json",
+  "title": "DesignTruthV1",
+  "description": "Read-only extracted design intent truth from an EasyEDA Pro .eprj3 project (all coordinates and dimensions in mm).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "meta",
+    "board_outline_mm",
+    "outline_segments",
+    "cutouts",
+    "components",
+    "pads",
+    "vias",
+    "nets"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "meta": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "project_id",
+        "project_path",
+        "truth_mode",
+        "client_version",
+        "variant",
+        "layer_count",
+        "origin_mm",
+        "source_dir_sha256"
+      ],
+      "properties": {
+        "project_id": { "type": "string", "minLength": 1 },
+        "project_path": { "type": "string", "minLength": 1 },
+        "truth_mode": { "type": "string", "enum": ["direct", "cli"] },
+        "client_version": { "type": ["string", "null"] },
+        "variant": { "type": "string", "minLength": 1 },
+        "layer_count": { "type": "integer", "minimum": 1 },
+        "origin_mm": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y"],
+          "properties": {
+            "x": { "type": "number" },
+            "y": { "type": "number" }
+          }
+        },
+        "source_dir_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "board_outline_mm": {
+      "type": "array",
+      "minItems": 3,
+      "items": { "$ref": "#/$defs/point2d" }
+    },
+    "outline_segments": {
+      "type": "array",
+      "minItems": 1,
+      "items": { "$ref": "#/$defs/segment2d" }
+    },
+    "cutouts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["cutout_id", "polygon_mm", "segments"],
+        "properties": {
+          "cutout_id": { "type": "string", "minLength": 1 },
+          "polygon_mm": {
+            "type": "array",
+            "minItems": 3,
+            "items": { "$ref": "#/$defs/point2d" }
+          },
+          "segments": {
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/segment2d" }
+          }
+        }
+      }
+    },
+    "components": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "component_key",
+          "pcb_primitive_id",
+          "designator",
+          "footprint_norm",
+          "lcsc_code",
+          "side",
+          "x_mm",
+          "y_mm",
+          "rotation_deg",
+          "bom_status"
+        ],
+        "properties": {
+          "component_key": { "type": "string", "minLength": 1 },
+          "pcb_primitive_id": { "type": "string", "minLength": 1 },
+          "designator": { "type": "string", "minLength": 1 },
+          "footprint_norm": { "type": "string", "minLength": 1 },
+          "lcsc_code": { "type": ["string", "null"] },
+          "side": { "type": "string", "enum": ["top", "bottom"] },
+          "x_mm": { "type": "number" },
+          "y_mm": { "type": "number" },
+          "rotation_deg": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMaximum": 360
+          },
+          "bom_status": {
+            "type": "string",
+            "enum": ["in_bom", "dnp", "non_bom_mechanical", "unknown"]
+          }
+        }
+      }
+    },
+    "pads": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "pad_id",
+          "component_key",
+          "designator",
+          "pad_number",
+          "layer",
+          "net_name",
+          "shape",
+          "shape_params",
+          "x_mm",
+          "y_mm",
+          "width_mm",
+          "height_mm",
+          "rotation_deg",
+          "hole_diameter_mm",
+          "slot_length_mm",
+          "is_plated"
+        ],
+        "properties": {
+          "pad_id": { "type": "string", "minLength": 1 },
+          "component_key": { "type": ["string", "null"] },
+          "designator": { "type": ["string", "null"] },
+          "pad_number": { "type": "string", "minLength": 1 },
+          "layer": { "type": "string", "enum": ["top", "bottom", "multi"] },
+          "net_name": { "type": ["string", "null"] },
+          "shape": {
+            "type": "string",
+            "enum": ["rect", "circle", "oval", "roundrect", "chamfered", "polygon"]
+          },
+          "shape_params": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "corner_radius_mm": { "type": "number", "minimum": 0 },
+              "chamfer_mm": { "type": "number", "minimum": 0 },
+              "polygon_points_mm": {
+                "type": "array",
+                "minItems": 3,
+                "items": { "$ref": "#/$defs/point2d" }
+              }
+            }
+          },
+          "x_mm": { "type": "number" },
+          "y_mm": { "type": "number" },
+          "width_mm": { "type": "number", "exclusiveMinimum": 0 },
+          "height_mm": { "type": "number", "exclusiveMinimum": 0 },
+          "rotation_deg": {
+            "type": "number",
+            "minimum": 0,
+            "exclusiveMaximum": 360
+          },
+          "hole_diameter_mm": { "type": "number", "minimum": 0 },
+          "slot_length_mm": { "type": "number", "minimum": 0 },
+          "is_plated": { "type": "boolean" }
+        }
+      }
+    },
+    "vias": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "via_id",
+          "via_type",
+          "layer_from",
+          "layer_to",
+          "net_name",
+          "x_mm",
+          "y_mm",
+          "outer_diameter_mm",
+          "hole_diameter_mm",
+          "is_plated"
+        ],
+        "properties": {
+          "via_id": { "type": "string", "minLength": 1 },
+          "via_type": { "type": "string", "enum": ["through", "blind", "buried"] },
+          "layer_from": { "type": ["integer", "null"], "minimum": 1 },
+          "layer_to": { "type": ["integer", "null"], "minimum": 1 },
+          "net_name": { "type": ["string", "null"] },
+          "x_mm": { "type": "number" },
+          "y_mm": { "type": "number" },
+          "outer_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
+          "hole_diameter_mm": { "type": "number", "exclusiveMinimum": 0 },
+          "is_plated": { "type": "boolean" }
+        }
+      }
+    },
+    "nets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["net_name", "pad_ids", "via_ids"],
+        "properties": {
+          "net_name": { "type": "string", "minLength": 1 },
+          "pad_ids": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          },
+          "via_ids": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "point2d": {
+      "type": "array",
+      "items": { "type": "number" },
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "segment2d": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "start_mm", "end_mm"],
+      "properties": {
+        "type": { "type": "string", "enum": ["line", "arc"] },
+        "start_mm": { "$ref": "#/$defs/point2d" },
+        "end_mm": { "$ref": "#/$defs/point2d" },
+        "center_mm": { "$ref": "#/$defs/point2d" },
+        "radius_mm": { "type": "number", "exclusiveMinimum": 0 },
+        "direction": { "type": "string", "enum": ["cw", "ccw"] }
+      },
+      "if": {
+        "properties": { "type": { "const": "arc" } },
+        "required": ["type"]
+      },
+      "then": {
+        "required": ["center_mm", "radius_mm", "direction"]
+      }
+    }
+  }
+}

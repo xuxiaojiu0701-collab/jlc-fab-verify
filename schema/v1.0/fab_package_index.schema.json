@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://jlc-fab-verify.local/schema/v1.0/fab_package_index.schema.json",
+  "title": "FabPackageIndexV1",
+  "description": "Manufacturing package layer index, rigid registration result, and dynamic error budget.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "package_path",
+    "package_sha256",
+    "files",
+    "alignment"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "package_path": {
+      "type": "string",
+      "minLength": 1
+    },
+    "package_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "files": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "top_copper",
+        "bottom_copper",
+        "inner_coppers",
+        "top_mask",
+        "bottom_mask",
+        "top_paste",
+        "bottom_paste",
+        "outline",
+        "drill_pth",
+        "drill_npth",
+        "cpl_file",
+        "bom_file"
+      ],
+      "properties": {
+        "top_copper": { "type": ["string", "null"] },
+        "bottom_copper": { "type": ["string", "null"] },
+        "inner_coppers": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "top_mask": { "type": ["string", "null"] },
+        "bottom_mask": { "type": ["string", "null"] },
+        "top_paste": { "type": ["string", "null"] },
+        "bottom_paste": { "type": ["string", "null"] },
+        "outline": { "type": ["string", "null"] },
+        "drill_pth": { "type": ["string", "null"] },
+        "drill_npth": { "type": ["string", "null"] },
+        "cpl_file": { "type": ["string", "null"] },
+        "bom_file": { "type": ["string", "null"] }
+      }
+    },
+    "alignment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dx_mm",
+        "dy_mm",
+        "rotation_deg",
+        "scale_factor",
+        "unit_detected",
+        "max_residual_mm",
+        "threshold_used",
+        "passed"
+      ],
+      "properties": {
+        "dx_mm": { "type": "number" },
+        "dy_mm": { "type": "number" },
+        "rotation_deg": { "type": "number" },
+        "scale_factor": { "type": "number", "exclusiveMinimum": 0 },
+        "unit_detected": { "type": "string", "enum": ["mm", "inch"] },
+        "max_residual_mm": { "type": "number", "minimum": 0 },
+        "threshold_used": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["pad_mask_mm", "stencil_mm", "drill_mm", "cpl_mm", "cpl_deg"],
+          "properties": {
+            "pad_mask_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "stencil_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "drill_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "cpl_mm": { "type": "number", "exclusiveMinimum": 0 },
+            "cpl_deg": { "type": "number", "exclusiveMinimum": 0 }
+          }
+        },
+        "passed": { "type": "boolean" }
+      }
+    }
+  }
+}

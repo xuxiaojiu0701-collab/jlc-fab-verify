@@ -1,0 +1,47 @@
+name: Fab Verify CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  contracts-and-unit-tests:
+    name: Contracts, Safety & Spike Smoke Tests
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install core dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install jsonschema openpyxl numpy Pillow PyYAML
+
+      - name: Validate Schema v1.0 contracts and golden fixtures
+        run: |
+          python validate_contracts.py
+
+      - name: Run unit and spike smoke tests
+        run: |
+          python -m unittest discover -s tests -v
+
+      - name: Run Phase 0 real-board and connectivity spikes
+        run: |
+          python scripts/spike/spike_01_inspect_eprj3.py --project examples/board_b_4layer/project --out ./ci_spike_out
+          python scripts/spike/spike_02_inspect_fab_package.py --package examples/board_b_4layer/fab_clean.zip --out ./ci_spike_out
+          python scripts/spike/spike_03_raster_connectivity_bench.py --out ./ci_spike_out --board-mm 40
+          rm -rf ./ci_spike_out
+
+      # Phase 2+ placeholder:
+      # - name: Run jlc-verify regression on example boards
+      #   run: |
+      #     jlc-verify --project examples/board_a_2layer/project --package examples/board_a_2layer/fab_clean.zip --out ./ci_report
