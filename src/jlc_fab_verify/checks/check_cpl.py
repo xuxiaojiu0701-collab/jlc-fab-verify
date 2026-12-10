@@ -10,14 +10,15 @@ from typing import Any
 
 import yaml
 
+from .._resources import resolve_bundled_path
 from ..aligner import transform_point
 from ._common import make_finding, resolve_fab_context
 
-DEFAULT_ROT_CFG_PATH = Path(__file__).resolve().parents[3] / "config" / "jlc_cpl_rotation_offsets.yaml"
+DEFAULT_ROT_CFG_PATH = resolve_bundled_path("config/jlc_cpl_rotation_offsets.yaml")
 
 
 def _load_rotation_rules(cfg_path: Path | None = None) -> list[tuple[re.Pattern[str], float]]:
-    path = cfg_path or DEFAULT_ROT_CFG_PATH
+    path = cfg_path or resolve_bundled_path("config/jlc_cpl_rotation_offsets.yaml")
     if not path.is_file():
         return []
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))

@@ -5,6 +5,8 @@
   "description": "Read-only EasyEDA Pro PCB inspector: one-click live Gerber/BOM/CPL export verification, external fab package & .evar variant checks, Gerber copper crop viewer, and live AI MCP <-> EDA canvas sync.",
   "version": "0.2.0",
   "publisher": "jlc-fab-verify",
+  "homepage": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify",
+  "bugs": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues",
   "engines": {
     "eda": "^2.2.0"
   },

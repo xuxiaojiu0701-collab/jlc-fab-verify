@@ -22,9 +22,15 @@ This validates [extension.json](extension.json) against [src/index.js](src/index
    - **显示在顶部菜单 (Show in Top Menu)**
    - **允许外部交互 (Allow External Interaction)** *(required for local `127.0.0.1:49635` Bridge live verification, AI sync, and native file/folder path pickers; not required for pure offline JSON viewing)*
 4. Start the local companion bridge when using Live PCB / External Package / AI Sync:
-   ```bash
-   jlc-verify-bridge serve --port 49635
-   ```
+   - **Zero-Python Standalone (Windows)**: download and double-click `jlc-verify-bridge.exe` from Releases (starts `http://127.0.0.1:49635/` with a live status dashboard).
+   - **Python CLI**:
+     ```bash
+     jlc-verify-bridge serve --port 49635
+     ```
+   - **Build standalone `.exe` + `.zip` release locally**:
+     ```bash
+     python scripts/build_bridge_exe.py --smoke-test
+     ```
 5. Open a PCB document -> top menu **jlc-fab-verify**:
    - **One-Click Export & Verify Current PCB**
    - **Open Verification Inspector...**

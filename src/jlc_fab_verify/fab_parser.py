@@ -14,10 +14,11 @@ from typing import Any
 import openpyxl
 import yaml
 
+from ._resources import resolve_bundled_path
 from .aligner import compute_dynamic_thresholds
 from .safety import compute_path_sha256, safe_extract_zip
 
-DEFAULT_LAYER_PATTERNS_PATH = Path(__file__).resolve().parents[2] / "config" / "layer_patterns.yaml"
+DEFAULT_LAYER_PATTERNS_PATH = resolve_bundled_path("config/layer_patterns.yaml")
 
 FILE_FUNCTION_RE = re.compile(r"%TF\.FileFunction,([^*\r\n]+)\*")
 G04_LAYER_RE = re.compile(r"G04\s+Layer:\s*([^*\r\n]+)\*", re.IGNORECASE)
@@ -202,7 +203,7 @@ def _normalize_deg(angle_deg: float) -> float:
 
 
 def _load_layer_patterns(layer_patterns_path: Path | None) -> dict[str, Any]:
-    path = layer_patterns_path or DEFAULT_LAYER_PATTERNS_PATH
+    path = layer_patterns_path or resolve_bundled_path("config/layer_patterns.yaml")
     if not path.is_file():
         return {}
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))

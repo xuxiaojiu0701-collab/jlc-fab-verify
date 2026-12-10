@@ -28,10 +28,12 @@ for path_entry in (ROOT_DIR, SRC_DIR):
     if str(path_entry) not in sys.path:
         sys.path.insert(0, str(path_entry))
 
+from jlc_fab_verify._resources import resolve_bundled_path
 from jlc_fab_verify.aligner import align_package_to_truth
 from jlc_fab_verify.checks import check_connectivity
 from jlc_fab_verify.eda_bridge import (
     EasyEDABridgeClient,
+    _resolve_cli_argv,
     build_clear_script,
     build_eext_package,
     build_locate_script,
@@ -1048,6 +1050,80 @@ const ext = require({ext_js_path});
         self.assertEqual(sha_a, compute_path_sha256(BOARD_A_DIR))
         self.assertEqual(sha_b, compute_path_sha256(BOARD_B_DIR))
         self.assertEqual(sha_c, compute_path_sha256(BOARD_C_DIR))
+
+    def test_stage_c_frozen_resources_status_page_and_exe_builder(self) -> None:
+        from scripts.build_bridge_exe import build_pyinstaller_command
+
+        lp = resolve_bundled_path("config/layer_patterns.yaml")
+        rot = resolve_bundled_path("config/jlc_cpl_rotation_offsets.yaml")
+        self.assertTrue(lp.is_file())
+        self.assertTrue(rot.is_file())
+
+        with tempfile.TemporaryDirectory() as fake_meipass:
+            fake_root = Path(fake_meipass)
+            (fake_root / "config").mkdir(parents=True, exist_ok=True)
+            (fake_root / "config" / "layer_patterns.yaml").write_text("version: 'fake'\n", encoding="utf-8")
+            (fake_root / "config" / "jlc_cpl_rotation_offsets.yaml").write_text("version: 'fake'\n", encoding="utf-8")
+            had_meipass = hasattr(sys, "_MEIPASS")
+            old_meipass = getattr(sys, "_MEIPASS", None)
+            sys._MEIPASS = str(fake_root)  # type: ignore[attr-defined]
+            try:
+                self.assertEqual(
+                    resolve_bundled_path("config/layer_patterns.yaml").resolve(),
+                    (fake_root / "config" / "layer_patterns.yaml").resolve(),
+                )
+                self.assertEqual(
+                    resolve_bundled_path("config/jlc_cpl_rotation_offsets.yaml").resolve(),
+                    (fake_root / "config" / "jlc_cpl_rotation_offsets.yaml").resolve(),
+                )
+            finally:
+                if had_meipass:
+                    sys._MEIPASS = old_meipass  # type: ignore[attr-defined]
+                else:
+                    delattr(sys, "_MEIPASS")
+
+        self.assertEqual(_resolve_cli_argv([]), ["serve", "--host", "127.0.0.1", "--port", "49635"])
+        self.assertEqual(_resolve_cli_argv(["status"]), ["status"])
+
+        srv = create_bridge_server(host="127.0.0.1", port=0)
+        port = srv.server_port
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=5.0) as resp:
+                self.assertEqual(int(resp.status), 200)
+                self.assertTrue(resp.headers.get("Content-Type", "").startswith("text/html"))
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                body = resp.read().decode("utf-8")
+                self.assertIn("jlc-verify-bridge", body)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            cmd = build_pyinstaller_command(
+                ROOT_DIR,
+                dist_dir=tmp_root / "dist",
+                build_dir=tmp_root / "build",
+            )
+            self.assertIn("--onefile", cmd)
+            joined = " ".join(cmd)
+            self.assertIn("layer_patterns.yaml", joined)
+            self.assertIn("jlc_cpl_rotation_offsets.yaml", joined)
+            self.assertTrue(cmd[-1].endswith("bridge_exe_entry.py"))
+
+        dry = subprocess.run(
+            [sys.executable, str(ROOT_DIR / "scripts" / "build_bridge_exe.py"), "--dry-run"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        dry_json = json.loads(dry.stdout)
+        self.assertTrue(dry_json["dry_run"])
+        self.assertIn("--onefile", dry_json["command"])
 
 
 if __name__ == "__main__":

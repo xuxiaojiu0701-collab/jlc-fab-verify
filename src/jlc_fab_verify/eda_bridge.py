@@ -7,6 +7,7 @@ import base64
 import binascii
 import collections
 import contextlib
+import errno
 import io
 import json
 import re
@@ -1002,6 +1003,99 @@ class _BridgeHTTPServer(ThreadingHTTPServer):
         super().server_close()
 
 
+def _render_bridge_status_html() -> bytes:
+    """Render a zero-CDN local status and setup dashboard served at GET /."""
+    html = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>jlc-verify-bridge v{__version__}</title>
+<style>
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:24px; line-height:1.5; }}
+  .wrap {{ max-width:720px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }}
+  .card {{ background:#131c31; border:1px solid #2c3b55; border-radius:10px; padding:16px 18px; }}
+  .top {{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }}
+  h1 {{ margin:0; font-size:18px; color:#f8fafc; }}
+  .pill {{ display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; background:#1e293b; color:#94a3b8; border:1px solid #334155; }}
+  .pill.ok {{ background:#064e3b; color:#6ee7b7; border-color:#10b981; }}
+  .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-top:12px; }}
+  .stat {{ background:#0f172a; border:1px solid #1e293b; border-radius:8px; padding:10px 12px; }}
+  .lbl {{ font-size:11px; color:#94a3b8; text-transform:uppercase; }}
+  .val {{ font-size:15px; font-weight:700; margin-top:3px; color:#7dd3fc; word-break:break-word; }}
+  ol {{ margin:8px 0 0; padding-left:20px; color:#cbd5e1; }}
+  li {{ margin-bottom:6px; }}
+  code {{ background:#0f172a; padding:1px 6px; border-radius:4px; color:#7dd3fc; font-size:12px; }}
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="top">
+        <div>
+          <h1>jlc-verify-bridge v{__version__}</h1>
+          <div style="font-size:12px;color:#94a3b8;">Read-Only Companion Bridge for EasyEDA Pro (.eext) &amp; MCP</div>
+        </div>
+        <span id="ext-pill" class="pill">Waiting for EasyEDA Pro</span>
+      </div>
+      <div class="grid">
+        <div class="stat"><div class="lbl">Bridge Service</div><div id="st-service" class="val">Online</div></div>
+        <div class="stat"><div class="lbl">Report Loaded</div><div id="st-report" class="val">No</div></div>
+        <div class="stat"><div class="lbl">Findings</div><div id="st-findings" class="val">0</div></div>
+        <div class="stat"><div class="lbl">Last Mode / Seq</div><div id="st-mode" class="val">- / 0</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <strong>EasyEDA Pro Quick Setup</strong>
+      <ol>
+        <li>Open EasyEDA Pro -&gt; <code>高级 (Advanced) -&gt; 扩展管理器 (Extension Manager) -&gt; 导入 (Import)</code> and select <code>jlc-fab-verify-inspector.eext</code>.</li>
+        <li>Open extension <code>配置 (Configure)</code> and enable <code>显示在顶部菜单</code> and <code>允许外部交互</code>.</li>
+        <li>Open any PCB -&gt; top menu <code>jlc-fab-verify</code> -&gt; click <code>One-Click Export &amp; Verify Current PCB</code> or <code>Toggle Live AI Bridge</code>.</li>
+      </ol>
+      <div style="margin-top:8px;font-size:12px;color:#94a3b8;">100% local loopback (<code>127.0.0.1</code>); keep this window open while verifying in EasyEDA Pro.</div>
+    </div>
+  </div>
+  <script>
+  (function() {{
+    "use strict";
+    const extPill = document.getElementById("ext-pill");
+    const stService = document.getElementById("st-service");
+    const stReport = document.getElementById("st-report");
+    const stFindings = document.getElementById("st-findings");
+    const stMode = document.getElementById("st-mode");
+    async function refresh() {{
+      try {{
+        const resp = await fetch("/health?probe_gateway=0", {{ cache: "no-store" }});
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        const data = await resp.json();
+        stService.textContent = "Online (v" + String(data.version || "{__version__}") + ")";
+        stReport.textContent = data.report_loaded ? "Yes" : "No";
+        stFindings.textContent = String(data.finding_count || 0);
+        stMode.textContent = String(data.last_run_mode || "-") + " / " + String(data.event_seq || 0);
+        if (data.extension_connected) {{
+          extPill.textContent = "Connected (.eext)";
+          extPill.className = "pill ok";
+        }} else {{
+          extPill.textContent = "Waiting for EasyEDA Pro";
+          extPill.className = "pill";
+        }}
+      }} catch (_err) {{
+        stService.textContent = "Disconnected";
+        extPill.textContent = "Offline";
+        extPill.className = "pill";
+      }}
+    }}
+    refresh();
+    setInterval(refresh, 3000);
+  }})();
+  </script>
+</body>
+</html>
+"""
+    return html.encode("utf-8")
+
+
 class _BridgeHTTPHandler(BaseHTTPRequestHandler):
     """HTTP handler for the local report.html / MCP / .eext <-> EasyEDA Pro companion bridge."""
 
@@ -1084,6 +1178,14 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         route = parsed_url.path
         client: EasyEDABridgeClient = self.bridge_state["client"]
         payload: dict[str, Any] | None = self.bridge_state.get("payload")
+
+        if route in {"/", "/index.html"}:
+            self._send_bytes(
+                HTTPStatus.OK,
+                _render_bridge_status_html(),
+                content_type="text/html; charset=utf-8",
+            )
+            return
 
         if route == "/health":
             qs = urllib.parse.parse_qs(parsed_url.query)
@@ -1662,6 +1764,12 @@ def build_parser() -> argparse.ArgumentParser:
         prog="jlc-verify-bridge",
         description="EasyEDA Pro API Gateway bridge and .eext packager for jlc-fab-verify.",
     )
+    parser.add_argument(
+        "-V",
+        "--version",
+        action="version",
+        version=f"jlc-verify-bridge {__version__}",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_status = sub.add_parser("status", help="Probe loopback EasyEDA Run API Gateway ports.")
@@ -1700,10 +1808,18 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_cli_argv(argv: list[str] | None) -> list[str]:
+    """Default empty invocation (e.g. double-clicking standalone .exe) to local companion serve."""
+    raw = list(sys.argv[1:]) if argv is None else list(argv)
+    if not raw:
+        return ["serve", "--host", "127.0.0.1", "--port", str(DEFAULT_BRIDGE_PORT)]
+    return raw
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for jlc-verify-bridge."""
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(_resolve_cli_argv(argv))
 
     try:
         if args.command == "status":
@@ -1732,14 +1848,43 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "serve":
-            srv = create_bridge_server(
-                report_path=args.report,
-                host=args.host,
-                port=args.port,
-                gateway_url=args.gateway_url,
-            )
+            try:
+                srv = create_bridge_server(
+                    report_path=args.report,
+                    host=args.host,
+                    port=args.port,
+                    gateway_url=args.gateway_url,
+                )
+            except OSError as exc:
+                winerr = getattr(exc, "winerror", None)
+                if exc.errno == errno.EADDRINUSE or winerr in {10048, 10013}:
+                    print(
+                        json.dumps(
+                            {
+                                "ok": False,
+                                "error": (
+                                    f"Port {args.port} on {args.host} is already in use or unavailable "
+                                    "(another jlc-verify-bridge instance may already be running)."
+                                ),
+                            },
+                            ensure_ascii=False,
+                        ),
+                        file=sys.stderr,
+                    )
+                    return 2
+                raise
             host_addr, bound_port = srv.server_address[:2]
-            print(f"[jlc-verify-bridge] listening on http://{host_addr}:{bound_port}", file=sys.stderr)
+            print(
+                "\n".join(
+                    [
+                        f"[jlc-verify-bridge] v{__version__} listening on http://{host_addr}:{bound_port}",
+                        f"[jlc-verify-bridge] status UI : http://{host_addr}:{bound_port}/",
+                        "[jlc-verify-bridge] EasyEDA Pro: import jlc-fab-verify-inspector.eext & enable '允许外部交互'",
+                        "[jlc-verify-bridge] Keep this window open while verifying. Press Ctrl+C to stop.",
+                    ]
+                ),
+                file=sys.stderr,
+            )
             try:
                 srv.serve_forever()
             except KeyboardInterrupt:

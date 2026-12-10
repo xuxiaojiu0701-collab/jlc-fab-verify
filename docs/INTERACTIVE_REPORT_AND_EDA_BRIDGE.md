@@ -48,18 +48,27 @@ Install inside EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`):
 
 ## 3. Loopback Companion Bridge (`jlc-verify-bridge`) & MCP Integration
 
-Start the loopback companion server (with or without a pre-loaded `--report`):
+Start the loopback companion server (either double-click the zero-Python `jlc-verify-bridge.exe`, or run via Python CLI with/without `--report`):
 
 ```bash
+# Option 1: Double-click jlc-verify-bridge.exe (starts on 127.0.0.1:49635 with status page http://127.0.0.1:49635/)
+# Option 2: Python CLI
 jlc-verify-bridge serve --port 49635
 # or pre-load an existing output directory:
 jlc-verify-bridge serve --report ./out_board_a --port 49635
+```
+
+Build the standalone Windows executable and release zip (`dist/jlc-fab-verify-windows-release.zip`):
+
+```bash
+python scripts/build_bridge_exe.py --smoke-test
 ```
 
 ### Bridge HTTP Endpoints (Loopback `127.0.0.1` / `localhost` Only)
 
 | Endpoint | Method | Purpose |
 | :--- | :--- | :--- |
+| `/` | `GET` | Local read-only HTML status & quickstart dashboard |
 | `/health` | `GET` | Service status, `extension_connected`, `event_seq`, `gateway` |
 | `/report/findings` | `GET` | Current enriched report, alignment summary, crop URLs, and AI fix prompts |
 | `/report/crops/<name>.png` | `GET` | Safe single-segment PNG evidence crop serving |

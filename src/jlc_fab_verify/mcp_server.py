@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO
 
 from . import SCHEMA_VERSION, __version__
+from ._resources import resolve_bundled_path
 from .agent_report import compare_agent_reports
 from .eda_bridge import (
     DEFAULT_BRIDGE_PORT,
@@ -249,6 +250,9 @@ def _find_repo_root() -> Path | None:
 
 
 def _load_skill_markdown() -> str:
+    bundled = resolve_bundled_path("skills/jlc-fab-verify/SKILL.md")
+    if bundled.is_file():
+        return bundled.read_text(encoding="utf-8")
     repo_root = _find_repo_root()
     if repo_root is not None:
         skill_path = repo_root / "skills" / "jlc-fab-verify" / "SKILL.md"
