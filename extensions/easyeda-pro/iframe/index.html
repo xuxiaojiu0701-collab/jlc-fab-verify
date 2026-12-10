@@ -6,18 +6,34 @@
 <title>jlc-fab-verify Inspector</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:12px; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:12px; font-size:12px; }
   .head { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 12px; background:#1e293b; border-radius:8px; border:1px solid #334155; }
-  .title { font-size:15px; font-weight:700; }
-  .badge { padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; background:#334155; color:#cbd5e1; }
+  .head-right { display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
+  .title { font-size:15px; font-weight:700; display:flex; align-items:center; gap:6px; }
+  .ver { font-size:10px; font-weight:600; color:#7dd3fc; background:#0c4a6e; padding:1px 6px; border-radius:4px; }
+  .badge { padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; background:#334155; color:#cbd5e1; white-space:nowrap; }
   .badge.pass { background:#15803d; color:#fff; }
   .badge.fail { background:#dc2626; color:#fff; }
+  .badge.link-on { background:#0284c7; color:#fff; }
+  .badge.link-off { background:#334155; color:#94a3b8; }
+  .tabs { display:flex; gap:6px; margin-top:10px; }
+  .tab-btn { flex:1; background:#131c31; color:#94a3b8; border:1px solid #2c3b55; border-radius:6px; padding:6px 8px; font-size:12px; font-weight:600; cursor:pointer; }
+  .tab-btn.active { background:#0f2942; color:#7dd3fc; border-color:#38bdf8; }
+  .pane { display:none; margin-top:8px; padding:10px; background:#131c31; border:1px solid #2c3b55; border-radius:8px; }
+  .pane.active { display:block; }
+  .row { display:flex; align-items:center; gap:6px; margin-bottom:7px; flex-wrap:wrap; }
+  .row:last-child { margin-bottom:0; }
+  .lbl { width:72px; color:#94a3b8; font-size:11px; flex-shrink:0; }
   .controls { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
-  .btn { background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; }
+  .btn { background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; white-space:nowrap; }
   .btn:hover { border-color:#38bdf8; }
   .btn.active { background:#0284c7; border-color:#38bdf8; color:#fff; }
-  .input { background:#0f172a; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:5px 8px; font-size:12px; flex:1; min-width:140px; }
-  .list { margin-top:10px; display:flex; flex-direction:column; gap:8px; max-height:430px; overflow-y:auto; }
+  .btn.primary { background:#0284c7; border-color:#38bdf8; color:#fff; font-weight:600; }
+  .btn.primary:hover { background:#0369a1; }
+  .btn.sm { padding:3px 8px; font-size:11px; }
+  .input, .select { background:#0f172a; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:5px 8px; font-size:12px; flex:1; min-width:120px; }
+  .hint { font-size:11px; color:#94a3b8; line-height:1.4; }
+  .list { margin-top:10px; display:flex; flex-direction:column; gap:8px; max-height:360px; overflow-y:auto; }
   .card { background:#131c31; border:1px solid #2c3b55; border-radius:8px; padding:10px; cursor:pointer; }
   .card:hover { border-color:#38bdf8; background:#18243d; }
   .card-top { display:flex; align-items:center; justify-content:space-between; gap:8px; }
@@ -26,23 +42,80 @@
   .sev-warn { background:#78350f; color:#fde68a; }
   .meta { font-size:11px; color:#94a3b8; margin-top:4px; }
   .detail { margin-top:6px; font-size:12px; line-height:1.45; }
-  .status { margin-top:10px; font-size:12px; color:#7dd3fc; min-height:18px; }
+  .crop-wrap { margin-top:8px; display:flex; align-items:flex-start; gap:8px; }
+  .crop-img { width:96px; height:96px; object-fit:cover; border-radius:6px; border:1px solid #334155; background:#0b1120; cursor:zoom-in; }
+  .card-actions { margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; }
+  .status { margin-top:10px; font-size:12px; color:#7dd3fc; min-height:18px; word-break:break-word; }
+  .modal { display:none; position:fixed; inset:0; background:rgba(2,6,23,0.88); z-index:99; align-items:center; justify-content:center; padding:16px; }
+  .modal.open { display:flex; }
+  .modal img { max-width:94vw; max-height:86vh; border-radius:8px; border:1px solid #38bdf8; }
 </style>
 </head>
 <body>
   <div class="head">
     <div>
-      <div class="title">jlc-fab-verify Inspector</div>
-      <div id="summary-line" class="meta">Load verify_findings.json or agent_report.json</div>
+      <div class="title">jlc-fab-verify <span class="ver">v0.2.0</span></div>
+      <div id="summary-line" class="meta">Read-Only Fabrication Equivalence &amp; AI Bridge</div>
     </div>
-    <span id="status-badge" class="badge">NO REPORT</span>
+    <div class="head-right">
+      <span id="bridge-badge" class="badge link-off">Bridge: Offline</span>
+      <button id="btn-toggle-bridge" class="btn sm" type="button">Link AI Bridge</button>
+      <span id="status-badge" class="badge">NO REPORT</span>
+    </div>
   </div>
 
-  <div class="controls">
-    <button id="btn-load-eda" class="btn" type="button">Open JSON via EDA</button>
-    <label class="btn">Choose File<input id="file-input" type="file" accept=".json" style="display:none;"/></label>
-    <button id="btn-sync-bridge" class="btn" type="button">Sync Bridge (:49635)</button>
-    <button id="btn-clear" class="btn" type="button">Clear Highlights</button>
+  <div class="tabs">
+    <button class="tab-btn active" data-tab="live" type="button">Live PCB</button>
+    <button class="tab-btn" data-tab="external" type="button">External Package</button>
+    <button class="tab-btn" data-tab="sync" type="button">JSON / AI Sync</button>
+  </div>
+
+  <div id="pane-live" class="pane active">
+    <div class="row">
+      <span class="lbl">Truth Path</span>
+      <input id="live-project-path" class="input" type="text" placeholder="Optional .eprj3 folder (blank = active PCB source)"/>
+      <button id="btn-pick-live-proj" class="btn sm" type="button">Browse</button>
+    </div>
+    <div class="row">
+      <span class="lbl">Variant</span>
+      <input id="live-variant" class="input" type="text" value="default" placeholder="default"/>
+      <button id="btn-verify-live" class="btn primary" type="button">Export &amp; Verify Current PCB</button>
+    </div>
+    <div class="hint">Exports Gerber/BOM/CPL read-only via EasyEDA Pro API and sends to local jlc-verify-bridge (:49635).</div>
+  </div>
+
+  <div id="pane-external" class="pane">
+    <div class="row">
+      <span class="lbl">.eprj3 Dir</span>
+      <input id="ext-project-path" class="input" type="text" placeholder="Local .eprj3 project folder or file"/>
+      <button id="btn-pick-ext-proj" class="btn sm" type="button">Browse</button>
+      <button id="btn-load-variants" class="btn sm" type="button">Load Variants</button>
+    </div>
+    <div class="row">
+      <span class="lbl">Fab Pkg</span>
+      <input id="ext-package-path" class="input" type="text" placeholder="Exported .zip or fabrication directory"/>
+      <button id="btn-pick-ext-pkg" class="btn sm" type="button">Browse</button>
+    </div>
+    <div class="row">
+      <span class="lbl">Variant</span>
+      <select id="ext-variant" class="select">
+        <option value="default">default</option>
+      </select>
+      <label class="hint" style="display:flex;align-items:center;gap:4px;">
+        <input id="ext-strict" type="checkbox"/> Strict
+      </label>
+      <button id="btn-verify-ext" class="btn primary" type="button">Run Verify</button>
+    </div>
+  </div>
+
+  <div id="pane-sync" class="pane">
+    <div class="controls" style="margin-top:0;">
+      <button id="btn-load-eda" class="btn" type="button">Open JSON via EDA</button>
+      <label class="btn">Choose File<input id="file-input" type="file" accept=".json" style="display:none;"/></label>
+      <button id="btn-sync-bridge" class="btn" type="button">Sync Bridge (:49635)</button>
+      <button id="btn-copy-full-ai" class="btn" type="button">Copy Full AI Fix Prompt</button>
+      <button id="btn-clear" class="btn" type="button">Clear Highlights</button>
+    </div>
   </div>
 
   <div class="controls">
@@ -56,9 +129,15 @@
   <div id="findings-list" class="list"></div>
   <div id="panel-status" class="status"></div>
 
+  <div id="crop-modal" class="modal" role="dialog" aria-label="Evidence Crop Zoom">
+    <img id="crop-modal-img" alt="Copper Evidence Crop"/>
+  </div>
+
   <script>
   (function() {
     "use strict";
+    const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
+    let bridgeUrl = DEFAULT_BRIDGE;
     let report = null;
     let sevFilter = "all";
     let searchFilter = "";
@@ -67,9 +146,81 @@
     const statusEl = document.getElementById("panel-status");
     const summaryEl = document.getElementById("summary-line");
     const badgeEl = document.getElementById("status-badge");
+    const bridgeBadgeEl = document.getElementById("bridge-badge");
+    const toggleBridgeBtn = document.getElementById("btn-toggle-bridge");
+    const cropModal = document.getElementById("crop-modal");
+    const cropModalImg = document.getElementById("crop-modal-img");
 
     function hasEdaBus() {
       return typeof eda !== "undefined" && eda.sys_MessageBus && typeof eda.sys_MessageBus.rpcCall === "function";
+    }
+
+    function setStatus(msg) {
+      statusEl.textContent = msg;
+    }
+
+    function updateBridgeBadge(state) {
+      if (!state) return;
+      if (state.bridgeUrl) bridgeUrl = state.bridgeUrl;
+      if (state.running && state.connected) {
+        bridgeBadgeEl.textContent = "Bridge: Linked";
+        bridgeBadgeEl.className = "badge link-on";
+        toggleBridgeBtn.textContent = "Unlink Bridge";
+      } else if (state.running) {
+        bridgeBadgeEl.textContent = "Bridge: Waiting";
+        bridgeBadgeEl.className = "badge link-off";
+        toggleBridgeBtn.textContent = "Unlink Bridge";
+      } else {
+        bridgeBadgeEl.textContent = "Bridge: Offline";
+        bridgeBadgeEl.className = "badge link-off";
+        toggleBridgeBtn.textContent = "Link AI Bridge";
+      }
+    }
+
+    async function copyText(text, okLabel) {
+      if (!text) {
+        setStatus("Nothing to copy yet. Run verification or load a report first.");
+        return;
+      }
+      try {
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+          await navigator.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.left = "-9999px";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        setStatus(okLabel);
+      } catch (err) {
+        setStatus("Clipboard copy failed: " + String(err));
+      }
+    }
+
+    function buildLocalPrompt(targetFindings) {
+      if (!report) return "";
+      if (!targetFindings && report.ai_fix_prompt) return report.ai_fix_prompt;
+      const items = targetFindings || report.findings || [];
+      const lines = [
+        "### jlc-fab-verify EasyEDA Pro Diagnosis Context",
+        "- Verdict: " + String(report.status || "fail").toUpperCase() +
+          " | Layers: " + String(report.layer_count || 2) + "L | Variant: " + String(report.variant || "default"),
+      ];
+      items.slice(0, 12).forEach((f) => {
+        const loc = f.location_mm || { x: 0, y: 0 };
+        lines.push(
+          "",
+          "#### " + f.finding_id + " · " + (f.root_cause_code || f.check_type),
+          "- Layer: " + (f.layer || "multi") + " | Loc: (" + Number(loc.x || 0).toFixed(3) + ", " + Number(loc.y || 0).toFixed(3) + ") mm",
+          "- Refs: " + ([].concat(f.designators || [], f.net_names || []).join(", ") || "-"),
+          "- Expected -> Actual: " + (f.expected || "-") + " -> " + (f.actual || "-")
+        );
+      });
+      return lines.join("\n");
     }
 
     function normalizeLocal(raw) {
@@ -99,10 +250,24 @@
           status: String(raw.verdict || "FAIL").toUpperCase() === "PASS" ? "pass" : "fail",
           variant: b.variant || "default",
           layer_count: b.layer_count || 2,
+          alignment: b.alignment || null,
           findings: items,
         };
       }
       throw new Error("Unsupported report format");
+    }
+
+    async function locateFinding(f) {
+      if (!hasEdaBus()) {
+        setStatus("EasyEDA message bus unavailable outside extension host.");
+        return;
+      }
+      try {
+        const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.locate", f);
+        setStatus("Located " + f.finding_id + " (zoomed=" + Boolean(res && res.zoomed) + ").");
+      } catch (err) {
+        setStatus("Locate error: " + String(err));
+      }
     }
 
     function render() {
@@ -125,9 +290,13 @@
       const isPass = report.status === "pass";
       badgeEl.textContent = isPass ? "PASS" : "FAIL (" + (report.findings || []).length + ")";
       badgeEl.className = "badge " + (isPass ? "pass" : "fail");
+      const rmsTxt = report.alignment && report.alignment.max_residual_mm !== undefined
+        ? " | rms=" + Number(report.alignment.max_residual_mm).toFixed(4) + "mm"
+        : "";
       summaryEl.textContent =
         "variant=" + (report.variant || "default") +
         " | layers=" + (report.layer_count || "-") +
+        rmsTxt +
         " | showing " + items.length + " finding(s)";
 
       if (items.length === 0) {
@@ -160,27 +329,57 @@
         meta.className = "meta";
         const refs = [].concat(f.designators || [], f.net_names || []).join(", ") || "-";
         const loc = f.location_mm || { x: 0, y: 0 };
+        const mil = f.mil_geometry ? " (" + f.mil_geometry.x_mil + ", " + f.mil_geometry.y_mil + ") mil" : "";
         meta.textContent =
           "Layer: " + (f.layer || "multi") + " | Refs: " + refs +
-          " | (" + Number(loc.x || 0).toFixed(3) + ", " + Number(loc.y || 0).toFixed(3) + ") mm";
+          " | (" + Number(loc.x || 0).toFixed(3) + ", " + Number(loc.y || 0).toFixed(3) + ") mm" + mil;
 
+        const bodyRow = document.createElement("div");
+        bodyRow.className = "crop-wrap";
+        if (f.crop_url) {
+          const img = document.createElement("img");
+          img.className = "crop-img";
+          img.alt = String(f.finding_id || "crop");
+          img.src = bridgeUrl + f.crop_url;
+          img.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            cropModalImg.src = img.src;
+            cropModal.classList.add("open");
+          });
+          bodyRow.appendChild(img);
+        }
+
+        const detWrap = document.createElement("div");
+        detWrap.style.flex = "1";
         const det = document.createElement("div");
         det.className = "detail";
         det.textContent = f.actual || f.expected || "";
+        detWrap.appendChild(det);
 
-        card.append(top, meta, det);
-        card.addEventListener("click", async () => {
-          if (!hasEdaBus()) {
-            statusEl.textContent = "EasyEDA message bus unavailable outside extension host.";
-            return;
-          }
-          try {
-            const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.locate", f);
-            statusEl.textContent = "Located " + f.finding_id + " (zoomed=" + Boolean(res && res.zoomed) + ").";
-          } catch (err) {
-            statusEl.textContent = "Locate error: " + String(err);
-          }
+        const actions = document.createElement("div");
+        actions.className = "card-actions";
+        const btnLoc = document.createElement("button");
+        btnLoc.type = "button";
+        btnLoc.className = "btn sm";
+        btnLoc.textContent = "Locate on PCB";
+        btnLoc.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          locateFinding(f);
         });
+        const btnCopy = document.createElement("button");
+        btnCopy.type = "button";
+        btnCopy.className = "btn sm";
+        btnCopy.textContent = "Copy AI Fix Prompt";
+        btnCopy.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          copyText(f.ai_fix_prompt || buildLocalPrompt([f]), "Copied AI Fix Prompt for " + f.finding_id + ".");
+        });
+        actions.append(btnLoc, btnCopy);
+        detWrap.appendChild(actions);
+        bodyRow.appendChild(detWrap);
+
+        card.append(top, meta, bodyRow);
+        card.addEventListener("click", () => locateFinding(f));
         listEl.appendChild(card);
       });
     }
@@ -188,19 +387,167 @@
     function applyReport(raw) {
       report = normalizeLocal(raw);
       render();
-      statusEl.textContent = "Loaded " + (report.findings || []).length + " finding(s). Click any item to locate on PCB.";
+      setStatus("Loaded " + (report.findings || []).length + " finding(s). Click any item to locate on PCB.");
     }
 
-    document.getElementById("btn-load-eda").addEventListener("click", async () => {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const tab = btn.getAttribute("data-tab");
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        document.querySelectorAll(".pane").forEach((p) => p.classList.toggle("active", p.id === "pane-" + tab));
+      });
+    });
+
+    cropModal.addEventListener("click", () => cropModal.classList.remove("open"));
+
+    document.getElementById("btn-pick-live-proj").addEventListener("click", async () => {
       if (!hasEdaBus()) {
-        statusEl.textContent = "Open via EasyEDA Pro host to use native dialog, or use Choose File.";
+        setStatus("Native folder picker requires EasyEDA Pro desktop host.");
         return;
       }
       try {
-        const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.loadFile");
+        const p = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.pickProjectPath", undefined, 300000);
+        if (p) {
+          document.getElementById("live-project-path").value = p;
+          document.getElementById("ext-project-path").value = p;
+        }
+      } catch (err) {
+        setStatus("Pick project error: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-pick-ext-proj").addEventListener("click", async () => {
+      if (!hasEdaBus()) {
+        setStatus("Native folder picker requires EasyEDA Pro desktop host.");
+        return;
+      }
+      try {
+        const p = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.pickProjectPath", undefined, 300000);
+        if (p) document.getElementById("ext-project-path").value = p;
+      } catch (err) {
+        setStatus("Pick project error: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-pick-ext-pkg").addEventListener("click", async () => {
+      if (!hasEdaBus()) {
+        setStatus("Native package picker requires EasyEDA Pro desktop host.");
+        return;
+      }
+      try {
+        const p = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.pickPackagePath", undefined, 300000);
+        if (p) document.getElementById("ext-package-path").value = p;
+      } catch (err) {
+        setStatus("Pick package error: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-load-variants").addEventListener("click", async () => {
+      const projectPath = document.getElementById("ext-project-path").value.trim();
+      if (!projectPath) {
+        setStatus("Enter or browse an .eprj3 project path first.");
+        return;
+      }
+      try {
+        let data;
+        if (hasEdaBus()) {
+          data = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.listVariants", { projectPath }, 60000);
+        } else {
+          const resp = await fetch(bridgeUrl + "/variants", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ project_path: projectPath }),
+          });
+          data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+        }
+        const sel = document.getElementById("ext-variant");
+        sel.textContent = "";
+        const names = Object.keys((data && data.variants) || { default: [] });
+        names.forEach((n) => {
+          const opt = document.createElement("option");
+          opt.value = n;
+          opt.textContent = n + " (DNP: " + ((data.variants[n] || []).length) + ")";
+          sel.appendChild(opt);
+        });
+        setStatus("Loaded " + names.length + " .evar assembly variant(s).");
+      } catch (err) {
+        setStatus("Variant discovery failed: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-verify-live").addEventListener("click", async () => {
+      if (!hasEdaBus()) {
+        setStatus("Live PCB export requires EasyEDA Pro extension host.");
+        return;
+      }
+      const projectPath = document.getElementById("live-project-path").value.trim();
+      const variant = document.getElementById("live-variant").value.trim() || "default";
+      setStatus("Exporting Gerber/BOM/CPL & running local verification...");
+      try {
+        const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.verifyLive", {
+          projectPath: projectPath || undefined,
+          variant,
+          overlayFormat: "png",
+        }, 120000);
+        applyReport(res);
+      } catch (err) {
+        setStatus("Live verification failed: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-verify-ext").addEventListener("click", async () => {
+      const projectPath = document.getElementById("ext-project-path").value.trim();
+      const packagePath = document.getElementById("ext-package-path").value.trim();
+      const variant = document.getElementById("ext-variant").value || "default";
+      const strict = Boolean(document.getElementById("ext-strict").checked);
+      if (!projectPath || !packagePath) {
+        setStatus("Both .eprj3 path and fabrication package path are required.");
+        return;
+      }
+      setStatus("Running full cross-source verification on local bridge...");
+      try {
+        let rep;
+        if (hasEdaBus()) {
+          rep = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.verifyExternal", {
+            projectPath,
+            packagePath,
+            variant,
+            strict,
+            overlayFormat: "png",
+          }, 120000);
+        } else {
+          const resp = await fetch(bridgeUrl + "/verify", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              project_path: projectPath,
+              package_path: packagePath,
+              variant,
+              strict,
+              overlay_format: "png",
+            }),
+          });
+          const data = await resp.json();
+          if (!resp.ok) throw new Error(data.error || ("HTTP " + resp.status));
+          rep = data.report;
+        }
+        applyReport(rep);
+      } catch (err) {
+        setStatus("Verification failed: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-load-eda").addEventListener("click", async () => {
+      if (!hasEdaBus()) {
+        setStatus("Open via EasyEDA Pro host to use native dialog, or use Choose File.");
+        return;
+      }
+      try {
+        const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.loadFile", undefined, 300000);
         if (res) applyReport(res);
       } catch (err) {
-        statusEl.textContent = "Failed to load JSON via EDA: " + String(err);
+        setStatus("Failed to load JSON via EDA: " + String(err));
       }
     });
 
@@ -210,17 +557,40 @@
       try {
         applyReport(JSON.parse(await f.text()));
       } catch (err) {
-        statusEl.textContent = "Invalid JSON file: " + String(err);
+        setStatus("Invalid JSON file: " + String(err));
       }
     });
 
     document.getElementById("btn-sync-bridge").addEventListener("click", async () => {
       try {
-        const resp = await fetch("http://127.0.0.1:49635/report/findings");
-        if (!resp.ok) throw new Error("HTTP " + resp.status);
-        applyReport(await resp.json());
+        const res = hasEdaBus()
+          ? await eda.sys_MessageBus.rpcCall("jlc_fab_verify.syncBridge")
+          : await (async () => {
+              const resp = await fetch(bridgeUrl + "/report/findings");
+              if (!resp.ok) throw new Error("HTTP " + resp.status);
+              return await resp.json();
+            })();
+        applyReport(res);
       } catch (err) {
-        statusEl.textContent = "Bridge sync failed: " + String(err);
+        setStatus("Bridge sync failed: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-copy-full-ai").addEventListener("click", () => {
+      copyText(buildLocalPrompt(null), "Copied full AI Fix Prompt to clipboard.");
+    });
+
+    document.getElementById("btn-toggle-bridge").addEventListener("click", async () => {
+      if (!hasEdaBus()) {
+        setStatus("Bridge event loop requires EasyEDA Pro host.");
+        return;
+      }
+      try {
+        const st = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.toggleBridgeLink");
+        updateBridgeBadge(st);
+        setStatus(st.running ? "Live AI Bridge listener active." : "Live AI Bridge listener stopped.");
+      } catch (err) {
+        setStatus("Bridge toggle error: " + String(err));
       }
     });
 
@@ -228,9 +598,9 @@
       if (!hasEdaBus()) return;
       try {
         await eda.sys_MessageBus.rpcCall("jlc_fab_verify.clear");
-        statusEl.textContent = "Cleared PCB highlights & indicators.";
+        setStatus("Cleared PCB highlights & indicators.");
       } catch (err) {
-        statusEl.textContent = "Clear error: " + String(err);
+        setStatus("Clear error: " + String(err));
       }
     });
 
@@ -252,9 +622,26 @@
         eda.sys_MessageBus.subscribe("jlc_fab_verify.reportLoaded", (msg) => {
           if (msg) applyReport(msg);
         });
+        eda.sys_MessageBus.subscribe("jlc_fab_verify.bridgeState", (st) => {
+          updateBridgeBadge(st);
+        });
+        eda.sys_MessageBus.subscribe("jlc_fab_verify.bridgeEvent", (ev) => {
+          if (ev && ev.finding_id) setStatus("AI Bridge highlighted " + ev.finding_id + " on canvas.");
+        });
       }
       eda.sys_MessageBus.rpcCall("jlc_fab_verify.getLastReport")
         .then((res) => { if (res) applyReport(res); })
+        .catch(() => {});
+      eda.sys_MessageBus.rpcCall("jlc_fab_verify.getBridgeState")
+        .then((st) => { updateBridgeBadge(st); })
+        .catch(() => {});
+      eda.sys_MessageBus.rpcCall("jlc_fab_verify.getProjectContext")
+        .then((ctx) => {
+          if (ctx && ctx.lastProjectPath) {
+            document.getElementById("live-project-path").value = ctx.lastProjectPath;
+            document.getElementById("ext-project-path").value = ctx.lastProjectPath;
+          }
+        })
         .catch(() => {});
     }
   })();

@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
+import collections
+import contextlib
+import io
 import json
 import re
 import sys
+import tempfile
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -20,16 +28,24 @@ from PIL import Image, ImageDraw
 
 from . import __version__
 from .agent_report import build_remediation_playbook, classify_finding_root_cause
+from .safety import OutputPathConflictError, UnsafeArchiveError, assert_output_dir_isolated, safe_extract_zip
+from .truth_extractor import TruthExtractionError, list_project_variants
 
 MM_TO_MIL = 1.0 / 0.0254
 DEFAULT_GATEWAY_PORTS = tuple(range(49620, 49630))
 DEFAULT_BRIDGE_PORT = 49635
 DEFAULT_EEXT_UUID = "6a6c63666162766572696679696e7370"
 MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
+MAX_LIVE_UPLOAD_BODY_BYTES = 32 * 1024 * 1024
+EXTENSION_ACTIVE_TTL_SEC = 20.0
+MAX_RETAINED_TEMP_DIRS = 3
+_VERIFY_EXEC_LOCK = threading.Lock()
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 _ALLOWED_ORIGIN_RE = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d{1,5})?$", re.IGNORECASE)
 _FIXED_ZIP_TIME = (2026, 12, 10, 0, 0, 0)
+_SAFE_CROP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
+_SAFE_LIVE_EXTS = {".zip", ".xlsx", ".csv", ".tsv", ".txt"}
 _JS_EXPORT_RE = re.compile(
     r"(?:exports\.([A-Za-z_$][A-Za-z0-9_$]*)\s*=|function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(|"
     r"\b([A-Za-z_$][A-Za-z0-9_$]*)\s*:)"
@@ -288,6 +304,165 @@ def load_findings_from_path(report_path: Path) -> dict[str, Any]:
     payload = normalize_findings_payload(raw)
     payload["report_file"] = str(target.resolve())
     return payload
+
+
+def _load_agent_report_if_present(report_path: Path | None) -> dict[str, Any] | None:
+    if report_path is None:
+        return None
+    p = Path(report_path)
+    ag_path = p / "agent_report.json" if p.is_dir() else p
+    if not ag_path.is_file():
+        return None
+    try:
+        data = json.loads(ag_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("report_type") == "jlc_fab_verify_agent_report":
+            return data
+    except (OSError, json.JSONDecodeError):
+        return None
+    return None
+
+
+def _extract_alignment_summary(
+    report_dir: Path | None,
+    agent_report: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    if isinstance(agent_report, dict):
+        board = agent_report.get("board")
+        if isinstance(board, dict) and isinstance(board.get("alignment"), dict):
+            return dict(board["alignment"])
+    if report_dir is not None:
+        idx_path = Path(report_dir) / "fab_package_index.json"
+        if idx_path.is_file():
+            try:
+                idx_data = json.loads(idx_path.read_text(encoding="utf-8"))
+                if isinstance(idx_data, dict) and isinstance(idx_data.get("alignment"), dict):
+                    return dict(idx_data["alignment"])
+            except (OSError, json.JSONDecodeError):
+                return None
+    return None
+
+
+def build_ai_fix_prompt(
+    payload: dict[str, Any],
+    agent_report: dict[str, Any] | None = None,
+    *,
+    finding_id: str | None = None,
+) -> str:
+    """Build a compact, sanitized Markdown diagnosis prompt for any LLM or AI coding agent."""
+    findings = list(payload.get("findings") or [])
+    if finding_id is not None:
+        target_upper = str(finding_id).strip().upper()
+        findings = [f for f in findings if str(f.get("finding_id") or "").strip().upper() == target_upper]
+
+    variant = str(payload.get("variant") or "default")
+    layers = int(payload.get("layer_count") or 2)
+    status = str(payload.get("status") or ("fail" if findings else "pass")).upper()
+    alignment = payload.get("alignment") or _extract_alignment_summary(None, agent_report)
+
+    lines = [
+        "### jlc-fab-verify EasyEDA Pro Diagnosis Context",
+        f"- **Verdict**: `{status}` | **Layers**: `{layers}L` | **Variant**: `{variant}` | **Target Findings**: `{len(findings)}`",
+    ]
+    if isinstance(alignment, dict) and alignment:
+        rms = alignment.get("max_residual_mm")
+        scale = alignment.get("scale_factor")
+        rot = alignment.get("rotation_deg")
+        lines.append(
+            f"- **Rigid Alignment**: `max_residual={rms} mm`, `scale={scale}`, `rotation={rot} deg`"
+        )
+
+    if not findings:
+        lines.append("- **Summary**: All cross-source checks passed with zero manufacturing equivalence defects.")
+        return "\n".join(lines)
+
+    for f in findings[:12]:
+        fid = str(f.get("finding_id") or "F-0000")
+        rcc = str(f.get("root_cause_code") or f.get("check_type") or "UNKNOWN")
+        sev = str(f.get("severity") or "error").upper()
+        layer = str(f.get("layer") or "multi")
+        geom = f.get("mil_geometry") or finding_to_mil_geometry(f)
+        des = ", ".join(str(x) for x in (f.get("designators") or [])) or "-"
+        nets = ", ".join(str(x) for x in (f.get("net_names") or [])) or "-"
+        expected = str(f.get("expected") or "-")
+        actual = str(f.get("actual") or "-")
+        cause = str(f.get("likely_cause") or "").strip()
+        steps = [str(s) for s in (f.get("remediation_steps") or []) if s]
+
+        lines.extend(
+            [
+                "",
+                f"#### {fid} · `{rcc}` ({sev})",
+                f"- **Layer**: `{layer}` | **Location**: `({geom['x_mm']}, {geom['y_mm']}) mm` / `({geom['x_mil']}, {geom['y_mil']}) mil`",
+                f"- **Designators**: `{des}` | **Nets**: `{nets}`",
+                f"- **Expected vs Actual**: `{expected}` -> `{actual}`",
+            ]
+        )
+        if cause:
+            lines.append(f"- **Likely Cause**: {cause}")
+        if steps:
+            lines.append("- **Remediation Steps**:")
+            for idx, step in enumerate(steps[:5], start=1):
+                lines.append(f"  {idx}. {step}")
+
+    lines.extend(
+        [
+            "",
+            "Please explain the root cause in EasyEDA Pro (`PCB` / `Schematic` / `Export Settings`), guide the exact fix, and remind me to re-export and re-verify until `verdict == PASS`.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _attach_report_metadata(
+    payload: dict[str, Any],
+    report_dir: Path | None,
+    agent_report: dict[str, Any] | None = None,
+    *,
+    source_mode: str = "static",
+    report_rev: int | None = None,
+) -> dict[str, Any]:
+    """Attach safe crop URLs, alignment metrics, and copyable AI fix prompts to a normalized report."""
+    enriched = dict(payload)
+    resolved_dir = Path(report_dir).resolve() if report_dir is not None else None
+    crops_dir = (resolved_dir / "crops").resolve() if resolved_dir is not None else None
+    alignment = _extract_alignment_summary(resolved_dir, agent_report)
+    if alignment is not None:
+        enriched["alignment"] = alignment
+    enriched["source_mode"] = source_mode
+    enriched["report_dir"] = str(resolved_dir) if resolved_dir is not None else None
+    if report_rev is not None:
+        enriched["report_rev"] = int(report_rev)
+
+    updated_findings: list[dict[str, Any]] = []
+    for item in payload.get("findings") or []:
+        fcopy = dict(item)
+        crop_url: str | None = None
+        raw_crop = fcopy.get("evidence_crop_path")
+        if raw_crop and resolved_dir is not None and crops_dir is not None and crops_dir.is_dir():
+            cand = (resolved_dir / str(raw_crop)).resolve()
+            if cand.parent == crops_dir and _SAFE_CROP_NAME_RE.match(cand.name) and cand.is_file():
+                crop_url = (
+                    f"/report/crops/{cand.name}?v={int(report_rev)}"
+                    if report_rev is not None
+                    else f"/report/crops/{cand.name}"
+                )
+        fcopy["crop_url"] = crop_url
+        fcopy["ai_fix_prompt"] = build_ai_fix_prompt(
+            {
+                "variant": enriched.get("variant"),
+                "layer_count": enriched.get("layer_count"),
+                "status": enriched.get("status"),
+                "alignment": alignment,
+                "findings": [fcopy],
+            },
+            agent_report,
+            finding_id=str(fcopy.get("finding_id") or ""),
+        )
+        updated_findings.append(fcopy)
+
+    enriched["findings"] = updated_findings
+    enriched["ai_fix_prompt"] = build_ai_fix_prompt(enriched, agent_report)
+    return enriched
 
 
 def build_locate_script(finding: dict[str, Any], *, zoom: bool = True) -> str:
@@ -607,8 +782,228 @@ def _find_finding(payload: dict[str, Any], finding_id: str) -> dict[str, Any] | 
     return None
 
 
+def _is_extension_connected(bridge_state: dict[str, Any]) -> bool:
+    last_ts = float(bridge_state.get("last_extension_poll_ts") or 0.0)
+    return last_ts > 0.0 and (time.monotonic() - last_ts) <= EXTENSION_ACTIVE_TTL_SEC
+
+
+def _publish_event(
+    bridge_state: dict[str, Any],
+    event_type: str,
+    payload: dict[str, Any],
+) -> int:
+    cond: threading.Condition = bridge_state["cond"]
+    with cond:
+        seq = int(bridge_state.get("event_seq") or 0) + 1
+        bridge_state["event_seq"] = seq
+        bridge_state["events"].append(
+            {
+                "seq": seq,
+                "type": str(event_type),
+                "ts": round(time.time(), 3),
+                "payload": payload,
+            }
+        )
+        cond.notify_all()
+        return seq
+
+
+def _wait_for_ack(
+    bridge_state: dict[str, Any],
+    seq: int,
+    *,
+    timeout_sec: float,
+) -> dict[str, Any] | None:
+    timeout = max(0.0, min(5.0, float(timeout_sec)))
+    if timeout <= 0.0:
+        return None
+    cond: threading.Condition = bridge_state["cond"]
+    deadline = time.monotonic() + timeout
+    with cond:
+        while not bridge_state.get("stopping"):
+            acks: dict[int, dict[str, Any]] = bridge_state["acks"]
+            if seq in acks:
+                return dict(acks[seq])
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                break
+            cond.wait(timeout=rem)
+    return None
+
+
+def _update_bridge_report(
+    bridge_state: dict[str, Any],
+    *,
+    payload: dict[str, Any],
+    agent_report: dict[str, Any] | None,
+    report_dir: Path | None,
+    source_mode: str,
+) -> dict[str, Any]:
+    cond: threading.Condition = bridge_state["cond"]
+    with cond:
+        next_rev = int(bridge_state.get("report_rev") or 0) + 1
+        enriched = _attach_report_metadata(
+            payload,
+            report_dir,
+            agent_report,
+            source_mode=source_mode,
+            report_rev=next_rev,
+        )
+        bridge_state["report_rev"] = next_rev
+        bridge_state["payload"] = enriched
+        bridge_state["agent_report"] = agent_report
+        bridge_state["report_dir"] = str(Path(report_dir).resolve()) if report_dir is not None else None
+        bridge_state["last_run_mode"] = source_mode
+    return enriched
+
+
+def _safe_live_filename(raw_name: Any, *, default_name: str) -> str:
+    candidate = str(raw_name or "").strip()
+    if not candidate:
+        return default_name
+    base = Path(candidate).name
+    if not base or base in {".", ".."} or any(ch in base for ch in ("/", "\\", "\x00")):
+        raise ValueError(f"Unsafe live upload filename: {raw_name!r}")
+    if Path(base).suffix.lower() not in _SAFE_LIVE_EXTS:
+        raise ValueError(f"Unsupported live upload file extension for '{base}'.")
+    return base
+
+
+def _canonical_live_table_filename(raw_name: Any, *, kind: str, default_name: str) -> str:
+    """Normalize Chinese or non-standard BOM/CPL filenames to match layer_patterns.yaml."""
+    base = _safe_live_filename(raw_name, default_name=default_name)
+    ext = Path(base).suffix.lower()
+    if ext not in {".xlsx", ".csv"}:
+        raise ValueError(f"Unsupported {kind.upper()} file extension for '{base}': expected .xlsx or .csv.")
+    if kind == "bom":
+        return base if "bom" in base.lower() else f"BOM_live{ext}"
+    if kind == "cpl":
+        if re.search(r"(cpl|pick(and|_)?place|pos|centroid)", base, re.IGNORECASE):
+            return base
+        return f"PickAndPlace_live{ext}"
+    raise ValueError(f"Unknown live table kind: {kind!r}")
+
+
+def _decode_base64_field(raw_b64: Any, *, field_name: str) -> bytes:
+    if not isinstance(raw_b64, str) or not raw_b64.strip():
+        raise ValueError(f"Missing or empty base64 field: {field_name}")
+    cleaned = raw_b64.strip()
+    if "," in cleaned and cleaned.lower().startswith("data:"):
+        cleaned = cleaned.split(",", 1)[1]
+    try:
+        return base64.b64decode(cleaned, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"Invalid base64 payload in '{field_name}': {exc}") from exc
+
+
+def _execute_bridge_verification(
+    bridge_state: dict[str, Any],
+    *,
+    project_path: Path,
+    package_path: Path,
+    variant: str,
+    strict: bool,
+    overlay_format: str,
+    source_mode: str,
+    temp_dir_handle: tempfile.TemporaryDirectory[str] | None = None,
+) -> tuple[int, Path, dict[str, Any]]:
+    from .runner import run_verification
+
+    td = temp_dir_handle or tempfile.TemporaryDirectory(prefix="jlc_bridge_verify_")
+    out_dir = Path(td.name) / "out"
+    assert_output_dir_isolated(out_dir, [project_path, package_path])
+
+    err_capture = io.StringIO()
+    with _VERIFY_EXEC_LOCK:
+        with contextlib.redirect_stdout(sys.stderr), contextlib.redirect_stderr(err_capture):
+            exit_code, verify_findings, _written = run_verification(
+                project_path=project_path,
+                truth_path=None,
+                package_path=package_path,
+                out_dir=out_dir,
+                variant=variant,
+                strict=strict,
+                report_format="all",
+                overlay_format=overlay_format,
+            )
+
+    if verify_findings is None:
+        if temp_dir_handle is None:
+            td.cleanup()
+        detail = err_capture.getvalue().strip() or f"Verification failed with exit code {exit_code}."
+        raise RuntimeError(detail)
+
+    payload = load_findings_from_path(out_dir)
+    agent_report = _load_agent_report_if_present(out_dir)
+    enriched = _update_bridge_report(
+        bridge_state,
+        payload=payload,
+        agent_report=agent_report,
+        report_dir=out_dir,
+        source_mode=source_mode,
+    )
+
+    evicted: list[tempfile.TemporaryDirectory[str]] = []
+    cond: threading.Condition = bridge_state["cond"]
+    with cond:
+        temp_dirs: list[tempfile.TemporaryDirectory[str]] = bridge_state["temp_dirs"]
+        temp_dirs.append(td)
+        while len(temp_dirs) > MAX_RETAINED_TEMP_DIRS:
+            evicted.append(temp_dirs.pop(0))
+    for old_td in evicted:
+        try:
+            old_td.cleanup()
+        except OSError:
+            pass
+
+    return int(exit_code), out_dir, enriched
+
+
+class _BridgeHTTPServer(ThreadingHTTPServer):
+    """Loopback ThreadingHTTPServer that wakes waiting /events listeners cleanly on shutdown."""
+
+    daemon_threads = True
+
+    def __init__(
+        self,
+        server_address: tuple[str, int],
+        RequestHandlerClass: type[BaseHTTPRequestHandler],
+        *,
+        bridge_state: dict[str, Any],
+    ) -> None:
+        self.bridge_state = bridge_state
+        super().__init__(server_address, RequestHandlerClass)
+
+    def shutdown(self) -> None:
+        cond: threading.Condition = self.bridge_state["cond"]
+        with cond:
+            self.bridge_state["stopping"] = True
+            cond.notify_all()
+        super().shutdown()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (ConnectionAbortedError, ConnectionResetError, BrokenPipeError)):
+            return
+        super().handle_error(request, client_address)
+
+    def server_close(self) -> None:
+        cond: threading.Condition = self.bridge_state["cond"]
+        with cond:
+            self.bridge_state["stopping"] = True
+            cond.notify_all()
+            temp_dirs = list(self.bridge_state.get("temp_dirs") or [])
+            self.bridge_state["temp_dirs"] = []
+        for td in temp_dirs:
+            try:
+                td.cleanup()
+            except OSError:
+                pass
+        super().server_close()
+
+
 class _BridgeHTTPHandler(BaseHTTPRequestHandler):
-    """HTTP handler for the local report.html <-> EasyEDA Pro companion bridge."""
+    """HTTP handler for the local report.html / MCP / .eext <-> EasyEDA Pro companion bridge."""
 
     server_version = f"jlc-verify-bridge/{__version__}"
 
@@ -632,26 +1027,39 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
             self.send_header("Access-Control-Allow-Headers", "Content-Type")
 
-    def _send_json(self, status: int, body: dict[str, Any]) -> None:
-        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+    def _send_bytes(
+        self,
+        status: int,
+        body: bytes,
+        *,
+        content_type: str,
+        extra_headers: dict[str, str] | None = None,
+    ) -> None:
         self.send_response(status)
         self._send_cors_headers()
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Content-Length", str(len(raw)))
+        self.send_header("Cache-Control", "no-store")
+        for hk, hv in (extra_headers or {}).items():
+            self.send_header(hk, hv)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(raw)
+        self.wfile.write(body)
 
-    def _read_json_body(self) -> dict[str, Any] | None:
+    def _send_json(self, status: int, body: dict[str, Any]) -> None:
+        raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(status, raw, content_type="application/json; charset=utf-8")
+
+    def _read_json_body(self, *, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> dict[str, Any] | None:
         raw_len = self.headers.get("Content-Length", "0").strip()
         try:
             length = int(raw_len)
         except ValueError:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length header."})
             return None
-        if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+        if length < 0 or length > max_bytes:
             self._send_json(
                 HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                {"ok": False, "error": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."},
+                {"ok": False, "error": f"Request body exceeds {max_bytes} bytes."},
             )
             return None
         raw = self.rfile.read(length) if length > 0 else b"{}"
@@ -672,21 +1080,38 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def do_GET(self) -> None:  # noqa: N802
-        route = urllib.parse.urlparse(self.path).path
+        parsed_url = urllib.parse.urlparse(self.path)
+        route = parsed_url.path
         client: EasyEDABridgeClient = self.bridge_state["client"]
         payload: dict[str, Any] | None = self.bridge_state.get("payload")
 
         if route == "/health":
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            probe_gw = str((qs.get("probe_gateway") or ["1"])[0]).strip().lower() not in {"0", "false", "no"}
+            with self.bridge_state["cond"]:
+                ext_connected = _is_extension_connected(self.bridge_state)
+                event_seq = int(self.bridge_state.get("event_seq") or 0)
+                last_mode = self.bridge_state.get("last_run_mode")
+                loaded = self.bridge_state.get("payload")
+                rep_dir = self.bridge_state.get("report_dir")
+            gateway_info = (
+                client.discover_gateway()
+                if probe_gw
+                else {"connected": False, "gateway_url": client.gateway_url, "skipped": True}
+            )
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "ok": True,
                     "service": "jlc-verify-bridge",
                     "version": __version__,
-                    "report_loaded": payload is not None,
-                    "report_dir": self.bridge_state.get("report_dir"),
-                    "finding_count": len(payload["findings"]) if payload else 0,
-                    "gateway": client.discover_gateway(),
+                    "report_loaded": loaded is not None,
+                    "report_dir": rep_dir,
+                    "finding_count": len(loaded["findings"]) if loaded else 0,
+                    "extension_connected": ext_connected,
+                    "event_seq": event_seq,
+                    "last_run_mode": last_mode,
+                    "gateway": gateway_info,
                 },
             )
             return
@@ -698,18 +1123,92 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.OK, payload)
             return
 
+        if route.startswith("/report/crops/"):
+            crop_name = urllib.parse.unquote(route[len("/report/crops/"):])
+            if not _SAFE_CROP_NAME_RE.match(crop_name):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid crop filename."})
+                return
+            rep_dir_str = self.bridge_state.get("report_dir")
+            if not rep_dir_str:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "No report directory loaded."})
+                return
+            crops_dir = (Path(rep_dir_str) / "crops").resolve()
+            target = (crops_dir / crop_name).resolve()
+            if target.parent != crops_dir or not target.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Crop '{crop_name}' not found."})
+                return
+            self._send_bytes(
+                HTTPStatus.OK,
+                target.read_bytes(),
+                content_type="image/png",
+                extra_headers={"Cross-Origin-Resource-Policy": "cross-origin"},
+            )
+            return
+
+        if route == "/events":
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            try:
+                since = int((qs.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            try:
+                wait_sec = max(0.0, min(15.0, float((qs.get("wait") or ["0"])[0])))
+            except ValueError:
+                wait_sec = 0.0
+            client_tag = str((qs.get("client") or [""])[0]).strip().lower()
+
+            cond: threading.Condition = self.bridge_state["cond"]
+            deadline = time.monotonic() + wait_sec
+            with cond:
+                if client_tag == "eext":
+                    self.bridge_state["last_extension_poll_ts"] = time.monotonic()
+                while not self.bridge_state.get("stopping"):
+                    matching = [ev for ev in self.bridge_state["events"] if int(ev["seq"]) > since]
+                    if matching:
+                        break
+                    rem = deadline - time.monotonic()
+                    if rem <= 0.0:
+                        break
+                    cond.wait(timeout=rem)
+                if client_tag == "eext" and not self.bridge_state.get("stopping"):
+                    self.bridge_state["last_extension_poll_ts"] = time.monotonic()
+                matching = [ev for ev in self.bridge_state["events"] if int(ev["seq"]) > since]
+                cur_seq = int(self.bridge_state.get("event_seq") or 0)
+
+            self._send_json(HTTPStatus.OK, {"ok": True, "seq": cur_seq, "events": matching})
+            return
+
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {route}"})
 
     def do_POST(self) -> None:  # noqa: N802
         route = urllib.parse.urlparse(self.path).path
         client: EasyEDABridgeClient = self.bridge_state["client"]
         payload: dict[str, Any] | None = self.bridge_state.get("payload")
-        body = self._read_json_body()
+        max_bytes = MAX_LIVE_UPLOAD_BODY_BYTES if route == "/verify-live" else MAX_REQUEST_BODY_BYTES
+        body = self._read_json_body(max_bytes=max_bytes)
         if body is None:
             return
 
         dry_run = bool(body.get("dry_run", False))
         if route == "/clear":
+            if not dry_run and _is_extension_connected(self.bridge_state):
+                seq = _publish_event(self.bridge_state, "clear", {})
+                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=body.get("ack_timeout", 1.5))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "readOnly": True,
+                        "clear_script": build_clear_script(),
+                        "dry_run": False,
+                        "dispatch_channel": "eext_bridge",
+                        "bridge_dispatched": True,
+                        "event_seq": seq,
+                        "extension_ack": ack,
+                        "gateway_executed": False,
+                    },
+                )
+                return
             res = client.clear_highlights(dry_run=dry_run)
             self._send_json(HTTPStatus.OK, res)
             return
@@ -737,8 +1236,285 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                         {"ok": False, "error": f"Finding '{fid}' not found in loaded report."},
                     )
                     return
-            res = client.locate_finding(finding, zoom=bool(body.get("zoom", True)), dry_run=dry_run)
+            zoom = bool(body.get("zoom", True))
+            if not dry_run and _is_extension_connected(self.bridge_state):
+                geom = finding.get("mil_geometry") or finding_to_mil_geometry(finding)
+                seq = _publish_event(self.bridge_state, "locate", {"finding": finding, "zoom": zoom})
+                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=body.get("ack_timeout", 1.5))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "finding_id": finding.get("finding_id"),
+                        "mil_geometry": geom,
+                        "locate_script": build_locate_script(finding, zoom=zoom),
+                        "dry_run": False,
+                        "dispatch_channel": "eext_bridge",
+                        "bridge_dispatched": True,
+                        "event_seq": seq,
+                        "extension_ack": ack,
+                        "gateway_executed": False,
+                    },
+                )
+                return
+            res = client.locate_finding(finding, zoom=zoom, dry_run=dry_run)
             self._send_json(HTTPStatus.OK, res)
+            return
+
+        if route == "/events/ack":
+            try:
+                seq = int(body.get("seq") or 0)
+            except (TypeError, ValueError):
+                seq = 0
+            if seq <= 0:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Provide positive integer 'seq'."})
+                return
+            result_obj = body.get("result") if isinstance(body.get("result"), dict) else {"ok": True}
+            cond: threading.Condition = self.bridge_state["cond"]
+            with cond:
+                self.bridge_state["last_extension_poll_ts"] = time.monotonic()
+                acks: dict[int, dict[str, Any]] = self.bridge_state["acks"]
+                acks[seq] = result_obj
+                if len(acks) > 128:
+                    for old_key in sorted(acks.keys())[:-128]:
+                        acks.pop(old_key, None)
+                cond.notify_all()
+            self._send_json(HTTPStatus.OK, {"ok": True, "seq": seq})
+            return
+
+        if route == "/variants":
+            raw_proj = str(body.get("project_path") or "").strip()
+            if not raw_proj:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "project_path is required."})
+                return
+            try:
+                variants = list_project_variants(Path(raw_proj))
+            except (TruthExtractionError, FileNotFoundError, ValueError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "project_path": str(Path(raw_proj).resolve()),
+                    "variants": variants,
+                },
+            )
+            return
+
+        if route == "/verify":
+            raw_proj = str(body.get("project_path") or "").strip()
+            raw_pkg = str(body.get("package_path") or "").strip()
+            if not raw_proj or not raw_pkg:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Both 'project_path' and 'package_path' are required."},
+                )
+                return
+            proj_path = Path(raw_proj)
+            pkg_path = Path(raw_pkg)
+            if not proj_path.exists():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Project path not found: {proj_path}"})
+                return
+            if not pkg_path.exists():
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Package path not found: {pkg_path}"})
+                return
+            variant = str(body.get("variant") or "default").strip() or "default"
+            strict = bool(body.get("strict", False))
+            overlay_format = str(body.get("overlay_format") or "png").strip().lower()
+            if overlay_format not in {"none", "svg", "png", "both"}:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid overlay_format: {overlay_format}"})
+                return
+            try:
+                exit_code, out_dir, enriched = _execute_bridge_verification(
+                    self.bridge_state,
+                    project_path=proj_path,
+                    package_path=pkg_path,
+                    variant=variant,
+                    strict=strict,
+                    overlay_format=overlay_format,
+                    source_mode="verify",
+                )
+            except (ValueError, RuntimeError, OutputPathConflictError, UnsafeArchiveError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+
+            seq = _publish_event(
+                self.bridge_state,
+                "report_updated",
+                {
+                    "source_mode": "verify",
+                    "status": enriched.get("status"),
+                    "finding_count": len(enriched.get("findings") or []),
+                },
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "exit_code": exit_code,
+                    "event_seq": seq,
+                    "report_dir": str(out_dir.resolve()),
+                    "report": enriched,
+                },
+            )
+            return
+
+        if route == "/verify-live":
+            variant = str(body.get("variant") or "default").strip() or "default"
+            strict = bool(body.get("strict", False))
+            overlay_format = str(body.get("overlay_format") or "png").strip().lower()
+            if overlay_format not in {"none", "svg", "png", "both"}:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid overlay_format: {overlay_format}"})
+                return
+
+            td = tempfile.TemporaryDirectory(prefix="jlc_bridge_live_")
+            try:
+                live_root = Path(td.name)
+                raw_proj = str(body.get("project_path") or "").strip()
+                raw_epcb2 = body.get("epcb2_source")
+                raw_proj_zip_b64 = body.get("project_zip_b64")
+
+                if raw_proj:
+                    proj_path = Path(raw_proj)
+                    if not proj_path.exists():
+                        raise ValueError(f"Project path does not exist: {proj_path}")
+                elif isinstance(raw_epcb2, str) and raw_epcb2.strip():
+                    if "DOCHEAD" not in raw_epcb2 or "||" not in raw_epcb2:
+                        raise ValueError(
+                            "Provided epcb2_source does not look like valid EasyEDA Pro .epcb2 stream text; "
+                            "please select your local .eprj3 folder instead."
+                        )
+                    live_pcb = live_root / "live_project" / "pcb" / "live.epcb2"
+                    live_pcb.parent.mkdir(parents=True, exist_ok=True)
+                    live_pcb.write_text(raw_epcb2, encoding="utf-8")
+                    proj_path = live_pcb
+                elif raw_proj_zip_b64:
+                    proj_zip_bytes = _decode_base64_field(raw_proj_zip_b64, field_name="project_zip_b64")
+                    proj_zip_path = live_root / "live_project.zip"
+                    proj_zip_path.write_bytes(proj_zip_bytes)
+                    proj_extract_dir = live_root / "live_project"
+                    safe_extract_zip(proj_zip_path, proj_extract_dir)
+                    if not (list(proj_extract_dir.rglob("*.eprj3")) or list(proj_extract_dir.rglob("*.epcb2"))):
+                        raise ValueError("Uploaded project zip contains neither .eprj3 nor .epcb2.")
+                    proj_path = proj_extract_dir
+                else:
+                    raise ValueError("Provide 'project_path', 'epcb2_source', or 'project_zip_b64'.")
+
+                raw_pkg = str(body.get("package_path") or "").strip()
+                if raw_pkg:
+                    pkg_path = Path(raw_pkg)
+                    if not pkg_path.exists():
+                        raise ValueError(f"Package path does not exist: {pkg_path}")
+                else:
+                    gerber_bytes = _decode_base64_field(body.get("gerber_zip_b64"), field_name="gerber_zip_b64")
+                    live_pkg_dir = live_root / "live_pkg"
+                    live_pkg_dir.mkdir(parents=True, exist_ok=True)
+                    (live_pkg_dir / "Gerber.zip").write_bytes(gerber_bytes)
+                    if body.get("bom_b64"):
+                        bom_name = _canonical_live_table_filename(
+                            body.get("bom_filename"),
+                            kind="bom",
+                            default_name="BOM.xlsx",
+                        )
+                        (live_pkg_dir / bom_name).write_bytes(
+                            _decode_base64_field(body.get("bom_b64"), field_name="bom_b64")
+                        )
+                    if body.get("cpl_b64"):
+                        cpl_name = _canonical_live_table_filename(
+                            body.get("cpl_filename"),
+                            kind="cpl",
+                            default_name="PickAndPlace.csv",
+                        )
+                        (live_pkg_dir / cpl_name).write_bytes(
+                            _decode_base64_field(body.get("cpl_b64"), field_name="cpl_b64")
+                        )
+                    pkg_path = live_pkg_dir
+
+                exit_code, out_dir, enriched = _execute_bridge_verification(
+                    self.bridge_state,
+                    project_path=proj_path,
+                    package_path=pkg_path,
+                    variant=variant,
+                    strict=strict,
+                    overlay_format=overlay_format,
+                    source_mode="verify_live",
+                    temp_dir_handle=td,
+                )
+            except (ValueError, RuntimeError, UnsafeArchiveError, OutputPathConflictError, OSError) as exc:
+                td.cleanup()
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+
+            seq = _publish_event(
+                self.bridge_state,
+                "report_updated",
+                {
+                    "source_mode": "verify_live",
+                    "status": enriched.get("status"),
+                    "finding_count": len(enriched.get("findings") or []),
+                },
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "exit_code": exit_code,
+                    "event_seq": seq,
+                    "report_dir": str(out_dir.resolve()),
+                    "report": enriched,
+                },
+            )
+            return
+
+        if route == "/push-report":
+            raw_dir = str(body.get("report_dir") or "").strip()
+            raw_report = body.get("report")
+            report_dir: Path | None = None
+            agent_report: dict[str, Any] | None = None
+            try:
+                if raw_dir:
+                    report_dir = Path(raw_dir)
+                    loaded = load_findings_from_path(report_dir)
+                    agent_report = _load_agent_report_if_present(report_dir)
+                elif isinstance(raw_report, dict):
+                    loaded = normalize_findings_payload(raw_report)
+                    if raw_report.get("report_type") == "jlc_fab_verify_agent_report":
+                        agent_report = raw_report
+                else:
+                    raise ValueError("Provide 'report_dir' or 'report' object.")
+            except (FileNotFoundError, ValueError, json.JSONDecodeError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+
+            enriched = _update_bridge_report(
+                self.bridge_state,
+                payload=loaded,
+                agent_report=agent_report,
+                report_dir=report_dir,
+                source_mode="mcp_push",
+            )
+            findings = enriched.get("findings") or []
+            seq = _publish_event(
+                self.bridge_state,
+                "report_updated",
+                {
+                    "source_mode": "mcp_push",
+                    "status": enriched.get("status"),
+                    "finding_count": len(findings),
+                },
+            )
+            if bool(body.get("auto_locate_first", False)) and findings:
+                seq = _publish_event(self.bridge_state, "locate", {"finding": findings[0], "zoom": True})
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "event_seq": seq,
+                    "extension_connected": _is_extension_connected(self.bridge_state),
+                    "finding_count": len(findings),
+                },
+            )
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {route}"})
@@ -751,17 +1527,42 @@ def create_bridge_server(
     port: int = DEFAULT_BRIDGE_PORT,
     gateway_url: str | None = None,
 ) -> ThreadingHTTPServer:
-    """Create a loopback-only companion HTTP server for report.html <-> EasyEDA Pro."""
+    """Create a loopback-only companion HTTP server for report.html / MCP / .eext <-> EasyEDA Pro."""
     safe_host = _validate_loopback_host(host)
-    payload = load_findings_from_path(report_path) if report_path is not None else None
+    report_dir: Path | None = None
+    payload: dict[str, Any] | None = None
+    agent_report: dict[str, Any] | None = None
+    if report_path is not None:
+        raw_p = Path(report_path)
+        report_dir = raw_p.resolve() if raw_p.is_dir() else raw_p.resolve().parent
+        agent_report = _load_agent_report_if_present(raw_p)
+        payload = _attach_report_metadata(
+            load_findings_from_path(raw_p),
+            report_dir,
+            agent_report,
+            source_mode="static",
+            report_rev=1,
+        )
     client = EasyEDABridgeClient(gateway_url=gateway_url)
+    lock = threading.Lock()
     bridge_state: dict[str, Any] = {
         "client": client,
         "payload": payload,
-        "report_dir": str(Path(report_path).resolve()) if report_path is not None else None,
+        "agent_report": agent_report,
+        "report_dir": str(report_dir) if report_dir is not None else None,
+        "report_rev": 1 if payload is not None else 0,
+        "last_run_mode": "static" if payload is not None else None,
+        "lock": lock,
+        "cond": threading.Condition(lock),
+        "stopping": False,
+        "event_seq": 0,
+        "events": collections.deque(maxlen=64),
+        "acks": {},
+        "last_extension_poll_ts": 0.0,
+        "temp_dirs": [],
     }
     handler_cls = partial(_BridgeHTTPHandler, bridge_state=bridge_state)
-    return ThreadingHTTPServer((safe_host, int(port)), handler_cls)
+    return _BridgeHTTPServer((safe_host, int(port)), handler_cls, bridge_state=bridge_state)
 
 
 def ensure_extension_logo(logo_path: Path, *, overwrite: bool = False) -> Path:

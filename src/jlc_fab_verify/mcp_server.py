@@ -6,14 +6,23 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Any, BinaryIO
 
 from . import SCHEMA_VERSION, __version__
 from .agent_report import compare_agent_reports
-from .eda_bridge import EasyEDABridgeClient, _find_finding, load_findings_from_path
+from .eda_bridge import (
+    DEFAULT_BRIDGE_PORT,
+    EasyEDABridgeClient,
+    _find_finding,
+    _validate_loopback_url,
+    load_findings_from_path,
+)
 from .exit_codes import (
     EXIT_CLI_UNAVAILABLE,
     EXIT_DEFECT,
@@ -195,6 +204,10 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "type": "string",
                     "description": "Optional explicit loopback EasyEDA API Gateway URL (http://127.0.0.1:<port>).",
                 },
+                "bridge_url": {
+                    "type": "string",
+                    "description": "Optional explicit loopback jlc-verify-bridge URL (http://127.0.0.1:<port>).",
+                },
             },
             "required": ["report_dir", "finding_id"],
             "additionalProperties": False,
@@ -273,6 +286,65 @@ def _validate_project_path(raw: Any) -> Path:
     return proj_path
 
 
+def _resolve_bridge_url(explicit_url: str | None = None) -> str | None:
+    if isinstance(explicit_url, str) and explicit_url.strip():
+        return _validate_loopback_url(explicit_url.strip())
+    if os.environ.get("JLC_VERIFY_DISABLE_BRIDGE_SYNC", "").strip().lower() in {"1", "true", "yes"}:
+        return None
+    env_url = os.environ.get("JLC_VERIFY_BRIDGE_URL", "").strip()
+    candidate = env_url or f"http://127.0.0.1:{DEFAULT_BRIDGE_PORT}"
+    return _validate_loopback_url(candidate)
+
+
+def _bridge_http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    timeout: float = 0.2,
+) -> dict[str, Any] | None:
+    safe_url = _validate_loopback_url(url)
+    data_bytes = (
+        json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if payload is not None
+        else None
+    )
+    headers = {"Accept": "application/json"}
+    if data_bytes is not None:
+        headers["Content-Type"] = "application/json"
+    req = urllib.request.Request(safe_url, data=data_bytes, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {"ok": True}
+            return parsed if isinstance(parsed, dict) else None
+    except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return None
+
+
+def _try_push_report_to_bridge(report_dir: Path) -> dict[str, Any] | None:
+    try:
+        base_url = _resolve_bridge_url(None)
+    except ValueError:
+        return None
+    if not base_url:
+        return None
+    resp = _bridge_http_json(
+        f"{base_url}/push-report",
+        method="POST",
+        payload={"report_dir": str(report_dir.resolve())},
+        timeout=0.25,
+    )
+    if resp and resp.get("ok"):
+        return {
+            "synced": True,
+            "bridge_url": base_url,
+            "extension_connected": bool(resp.get("extension_connected")),
+            "event_seq": resp.get("event_seq"),
+        }
+    return None
+
+
 def _tool_verify_fab_package(args: dict[str, Any]) -> dict[str, Any]:
     proj_path = _validate_project_path(args.get("project_path"))
     raw_pkg = args.get("package_path")
@@ -328,6 +400,9 @@ def _tool_verify_fab_package(args: dict[str, Any]) -> dict[str, Any]:
     payload["out_dir"] = resolved_out
     if isinstance(payload.get("artifacts"), dict):
         payload["artifacts"]["out_dir"] = resolved_out
+    bridge_sync = _try_push_report_to_bridge(out_path)
+    if bridge_sync is not None:
+        payload["bridge_sync"] = bridge_sync
     return _tool_ok(payload)
 
 
@@ -485,8 +560,27 @@ def _tool_locate_finding_in_easyeda(args: dict[str, Any]) -> dict[str, Any]:
 
     raw_gw = args.get("gateway_url")
     gw_url = str(raw_gw).strip() if isinstance(raw_gw, str) and raw_gw.strip() else None
-    client = EasyEDABridgeClient(gateway_url=gw_url)
-    res = client.locate_finding(finding, dry_run=bool(args.get("dry_run", False)))
+    raw_br = args.get("bridge_url")
+    bridge_url = _resolve_bridge_url(str(raw_br).strip() if isinstance(raw_br, str) and raw_br.strip() else None)
+    dry_run = bool(args.get("dry_run", False))
+
+    res: dict[str, Any] | None = None
+    if not dry_run and bridge_url:
+        health = _bridge_http_json(f"{bridge_url}/health?probe_gateway=0", method="GET", timeout=0.3)
+        if health and health.get("ok") and health.get("extension_connected"):
+            bridge_res = _bridge_http_json(
+                f"{bridge_url}/locate",
+                method="POST",
+                payload={"finding": finding, "zoom": True, "dry_run": False, "ack_timeout": 2.0},
+                timeout=2.5,
+            )
+            if bridge_res and bridge_res.get("ok"):
+                res = bridge_res
+
+    if res is None:
+        client = EasyEDABridgeClient(gateway_url=gw_url)
+        res = client.locate_finding(finding, dry_run=dry_run)
+
     res.update(
         {
             "root_cause_code": finding.get("root_cause_code"),

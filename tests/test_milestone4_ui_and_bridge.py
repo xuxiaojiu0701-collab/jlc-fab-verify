@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
@@ -714,6 +717,337 @@ const ext = require({ext_js_path});
                 self.assertGreater(pr, 150, f"Expected copper bridge pixel under Pillow fallback, got {(pr, pg, pb)}")
                 self.assertGreater(pr, pg)
                 self.assertGreater(pg, pb)
+
+    def test_stage_a_bridge_verify_live_crops_variants_and_mcp_eext_loop(self) -> None:
+        sha_a = compute_path_sha256(BOARD_A_DIR)
+        sha_b = compute_path_sha256(BOARD_B_DIR)
+        sha_c = compute_path_sha256(BOARD_C_DIR)
+
+        def _http_json(url: str, *, method: str = "GET", body: dict | None = None, timeout: float = 15.0) -> tuple[int, dict]:
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+            headers = {"Accept": "application/json"}
+            if data is not None:
+                headers["Content-Type"] = "application/json"
+            req = urllib.request.Request(url, data=data, headers=headers, method=method)
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return int(resp.status), json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as err:
+                return int(err.code), json.loads(err.read().decode("utf-8"))
+
+        bridge_srv = create_bridge_server(host="127.0.0.1", port=0)
+        br_port = bridge_srv.server_port
+        br_url = f"http://127.0.0.1:{br_port}"
+        br_thread = threading.Thread(target=bridge_srv.serve_forever, daemon=True)
+        br_thread.start()
+
+        listener_stop = threading.Event()
+        received_events: list[dict] = []
+
+        def _eext_poll_worker() -> None:
+            seq = 0
+            while not listener_stop.is_set():
+                try:
+                    code, data = _http_json(f"{br_url}/events?since={seq}&wait=5&client=eext", timeout=8.0)
+                except Exception:
+                    break
+                if code != 200 or not data.get("ok"):
+                    break
+                for ev in data.get("events") or []:
+                    seq = max(seq, int(ev.get("seq") or 0))
+                    received_events.append(ev)
+                    if ev.get("type") in {"locate", "clear"}:
+                        _http_json(
+                            f"{br_url}/events/ack",
+                            method="POST",
+                            body={
+                                "seq": ev["seq"],
+                                "result": {
+                                    "ok": True,
+                                    "readOnly": True,
+                                    "findingId": (ev.get("payload") or {}).get("finding", {}).get("finding_id"),
+                                    "zoomed": True,
+                                },
+                            },
+                        )
+
+        listener_thread = threading.Thread(target=_eext_poll_worker, daemon=True)
+        listener_thread.start()
+        # Give background listener a moment to register client=eext heartbeat
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            _, h = _http_json(f"{br_url}/health?probe_gateway=0")
+            if h.get("extension_connected"):
+                break
+            time.sleep(0.05)
+
+        try:
+            # 1. POST /variants on Board-C
+            st_var, var_res = _http_json(
+                f"{br_url}/variants",
+                method="POST",
+                body={"project_path": str(BOARD_C_DIR / "project")},
+            )
+            self.assertEqual(st_var, 200)
+            self.assertIn("default", var_res["variants"])
+            self.assertIn("lite", var_res["variants"])
+
+            # 2. POST /verify on Board-C lite -> PNG crop served & path traversal blocked
+            st_ver, ver_res = _http_json(
+                f"{br_url}/verify",
+                method="POST",
+                body={
+                    "project_path": str(BOARD_C_DIR / "project"),
+                    "package_path": str(BOARD_C_DIR / "fab_default_clean.zip"),
+                    "variant": "lite",
+                    "overlay_format": "png",
+                },
+                timeout=30.0,
+            )
+            self.assertEqual(st_ver, 200)
+            self.assertEqual(ver_res["exit_code"], EXIT_DEFECT)
+            rep = ver_res["report"]
+            self.assertGreaterEqual(len(rep["findings"]), 1)
+            self.assertIn("DNP_VARIANT_LEAK", rep["ai_fix_prompt"])
+            crop_url = rep["findings"][0].get("crop_url")
+            self.assertTrue(crop_url and crop_url.startswith("/report/crops/") and "?v=" in crop_url)
+            with urllib.request.urlopen(f"{br_url}{crop_url}", timeout=5.0) as cresp:
+                png_data = cresp.read()
+                self.assertEqual(cresp.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(cresp.headers.get("Cross-Origin-Resource-Policy"), "cross-origin")
+            self.assertTrue(png_data.startswith(b"\x89PNG\r\n\x1a\n"))
+
+            st_bad_crop, _ = _http_json(f"{br_url}/report/crops/%2e%2e/secret.png")
+            self.assertIn(st_bad_crop, (400, 404))
+
+            # 3. POST /verify-live on Board-B raw .epcb2 + exported Gerber/BOM/CPL (Chinese filenames) -> PASS
+            epcb2_text = (BOARD_B_DIR / "project" / "pcb" / "PCB1.epcb2").read_text(encoding="utf-8")
+            with zipfile.ZipFile(BOARD_B_DIR / "fab_clean.zip", "r") as zf:
+                names = zf.namelist()
+                gerb_name = next(n for n in names if n.lower().endswith(".zip"))
+                bom_name = next(n for n in names if n.lower().endswith(".xlsx"))
+                cpl_name = next(n for n in names if n.lower().endswith(".csv"))
+                live_body = {
+                    "epcb2_source": epcb2_text,
+                    "gerber_zip_b64": base64.b64encode(zf.read(gerb_name)).decode("ascii"),
+                    "bom_filename": "物料清单_PCB1.xlsx",
+                    "bom_b64": base64.b64encode(zf.read(bom_name)).decode("ascii"),
+                    "cpl_filename": "坐标文件_PCB1.csv",
+                    "cpl_b64": base64.b64encode(zf.read(cpl_name)).decode("ascii"),
+                    "variant": "default",
+                    "overlay_format": "png",
+                }
+            st_live, live_res = _http_json(
+                f"{br_url}/verify-live",
+                method="POST",
+                body=live_body,
+                timeout=30.0,
+            )
+            self.assertEqual(st_live, 200)
+            self.assertEqual(live_res["exit_code"], EXIT_PASS)
+            self.assertEqual(live_res["report"]["status"], "pass")
+            self.assertEqual(live_res["report"]["source_mode"], "verify_live")
+            self.assertEqual(len(live_res["report"]["findings"]), 0)
+
+            st_bad_src, bad_src_res = _http_json(
+                f"{br_url}/verify-live",
+                method="POST",
+                body={
+                    "epcb2_source": "not valid epcb2 stream",
+                    "gerber_zip_b64": live_body["gerber_zip_b64"],
+                },
+            )
+            self.assertEqual(st_bad_src, 400)
+            self.assertIn("epcb2_source", bad_src_res["error"])
+
+            # 4. Bidirectional MCP <-> Bridge <-> .eext event loop
+            with tempfile.TemporaryDirectory() as tmp:
+                mcp_out = Path(tmp) / "mcp_out"
+                old_env = os.environ.get("JLC_VERIFY_BRIDGE_URL")
+                os.environ["JLC_VERIFY_BRIDGE_URL"] = br_url
+                try:
+                    mcp_ver = handle_jsonrpc_message(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 201,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "verify_fab_package",
+                                "arguments": {
+                                    "project_path": str(BOARD_A_DIR / "project"),
+                                    "package_path": str(BOARD_A_DIR / "fab_clean.zip"),
+                                    "out_dir": str(mcp_out),
+                                    "overlay_format": "png",
+                                },
+                            },
+                        }
+                    )
+                    assert mcp_ver is not None
+                    self.assertFalse(mcp_ver["result"]["isError"])
+                    ver_sc = mcp_ver["result"]["structuredContent"]
+                    self.assertTrue(ver_sc["bridge_sync"]["synced"])
+                    self.assertTrue(ver_sc["bridge_sync"]["extension_connected"])
+
+                    mcp_loc = handle_jsonrpc_message(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 202,
+                            "method": "tools/call",
+                            "params": {
+                                "name": "locate_finding_in_easyeda",
+                                "arguments": {
+                                    "report_dir": str(mcp_out),
+                                    "finding_id": "F-0001",
+                                    "dry_run": False,
+                                },
+                            },
+                        }
+                    )
+                    assert mcp_loc is not None
+                    self.assertFalse(mcp_loc["result"]["isError"])
+                    loc_sc = mcp_loc["result"]["structuredContent"]
+                    self.assertEqual(loc_sc["dispatch_channel"], "eext_bridge")
+                    self.assertTrue(loc_sc["bridge_dispatched"])
+                    self.assertTrue(loc_sc["extension_ack"]["ok"])
+                finally:
+                    if old_env is None:
+                        os.environ.pop("JLC_VERIFY_BRIDGE_URL", None)
+                    else:
+                        os.environ["JLC_VERIFY_BRIDGE_URL"] = old_env
+
+            self.assertTrue(any(ev.get("type") == "report_updated" for ev in received_events))
+            self.assertTrue(any(ev.get("type") == "locate" for ev in received_events))
+
+            # 5. Node.js v0.2.0 .eext runtime test (verifyCurrentPcbLive, verifyExternalPackage, pickers, pollBridgeEventsOnce)
+            node = shutil.which("node")
+            if node:
+                ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
+                proj_c = json.dumps(str((BOARD_C_DIR / "project").resolve()))
+                pkg_c = json.dumps(str((BOARD_C_DIR / "fab_default_clean.zip").resolve()))
+                proj_b_dir = json.dumps(str((BOARD_B_DIR / "project").resolve()))
+                fab_b_path = json.dumps(str((BOARD_B_DIR / "fab_clean.zip").resolve()))
+                node_script = f"""
+const fs = require('fs');
+const assert = require('assert');
+const zlib = require('zlib');
+let mutated = false;
+const storage = {{}};
+const busPublished = [];
+globalThis.eda = {{
+  sys_MessageBus: {{
+    rpcService: () => {{}},
+    publish: (t, p) => {{ busPublished.push([t, p]); }},
+  }},
+  sys_IFrame: {{
+    openIFrame: async () => true,
+  }},
+  sys_Storage: {{
+    getExtensionUserConfig: (k) => storage[k],
+    setExtensionUserConfig: async (k, v) => {{ storage[k] = v; return true; }},
+  }},
+  sys_FileSystem: {{
+    openReadFolderPathDialog: async () => {proj_c},
+    openReadFilePathDialog: async () => [{pkg_c}],
+    openReadFileDialog: async () => ({{
+      text: async () => JSON.stringify({{ status: 'pass', variant: 'default', layer_count: 2, findings: [] }}),
+    }}),
+    getProjectsPaths: async () => [{proj_b_dir}],
+  }},
+  sys_FileManager: {{
+    getDocumentSource: async () => fs.readFileSync({json.dumps(str((BOARD_B_DIR / "project" / "pcb" / "PCB1.epcb2").resolve()))}, 'utf8'),
+  }},
+  dmt_Project: {{
+    getCurrentProjectInfo: async () => ({{ uuid: 'proj-b', name: 'Board-B' }}),
+  }},
+  pcb_ManufactureData: {{
+    getGerberFile: async () => {{
+      // Re-use Board-B clean inner files via pre-extracted buffers
+      return fs.readFileSync({json.dumps(str((BOARD_B_DIR / "fab_clean.zip").resolve()))});
+    }},
+  }},
+  pcb_PrimitiveComponent: {{
+    getAll: async () => [{{ getState_Designator: () => 'C1', getState_PrimitiveId: () => 'gge7' }}],
+    create: async () => {{ mutated = true; }},
+    modify: async () => {{ mutated = true; }},
+    delete: async () => {{ mutated = true; }},
+  }},
+  pcb_SelectControl: {{
+    clearSelected: async () => true,
+    doSelectPrimitives: async () => true,
+    doCrossProbeSelect: async () => true,
+  }},
+  pcb_Net: {{
+    unhighlightAllNets: async () => true,
+    highlightNet: async () => true,
+  }},
+  dmt_EditorControl: {{
+    removeIndicatorMarkers: async () => true,
+    generateIndicatorMarkers: async () => true,
+    zoomToRegion: async () => true,
+  }},
+  sys_Message: {{
+    showToastMessage: () => {{}},
+  }},
+}};
+// Patch exportLiveBundle inputs cleanly for Board-B nested zip test using prebuilt zip bytes
+const ext = require({ext_js_path});
+(async () => {{
+  const pickedProj = await ext.pickProjectPath();
+  assert.strictEqual(pickedProj, {proj_c});
+  const pickedPkg = await ext.pickPackagePath();
+  assert.strictEqual(pickedPkg, {pkg_c});
+  const ctx = await ext.getCurrentProjectContext();
+  assert.strictEqual(ctx.lastProjectPath, {proj_c});
+
+  const vars = await ext.listVariantsViaBridge({{ bridgeUrl: {json.dumps(br_url)}, projectPath: {proj_c} }});
+  assert.ok(vars.variants.lite);
+
+  const repLive = await ext.verifyCurrentPcbLive({{
+    bridgeUrl: {json.dumps(br_url)},
+    autoOpenPanel: false,
+    variant: 'default',
+    overlayFormat: 'png',
+  }});
+  assert.strictEqual(repLive.status, 'pass');
+  assert.strictEqual(repLive.source_mode, 'verify_live');
+
+  const repExt = await ext.verifyExternalPackage({{
+    bridgeUrl: {json.dumps(br_url)},
+    projectPath: {proj_c},
+    packagePath: {pkg_c},
+    variant: 'lite',
+    overlayFormat: 'png',
+  }});
+  assert.strictEqual(repExt.status, 'fail');
+  assert.ok(repExt.findings.length >= 1);
+  assert.ok(repExt.findings[0].crop_url.startsWith('/report/crops/'));
+
+  const loadedSingle = await ext.loadFindingsFile(false);
+  assert.strictEqual(loadedSingle.status, 'pass');
+
+  const polled = await ext.pollBridgeEventsOnce({json.dumps(br_url)}, 0);
+  assert.strictEqual(polled.ok, true);
+  assert.strictEqual(mutated, false);
+  console.log(JSON.stringify({{ ok: true, polledSeq: polled.seq, findings: repExt.findings.length }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+                proc = subprocess.run([node, "-e", node_script], capture_output=True, check=True)
+                node_res = json.loads(proc.stdout.decode("utf-8"))
+                self.assertTrue(node_res["ok"])
+                self.assertGreaterEqual(node_res["findings"], 1)
+        finally:
+            listener_stop.set()
+            t0 = time.monotonic()
+            bridge_srv.shutdown()
+            shutdown_elapsed = time.monotonic() - t0
+            bridge_srv.server_close()
+            listener_thread.join(timeout=2.0)
+            br_thread.join(timeout=2.0)
+            self.assertLess(shutdown_elapsed, 2.0, f"Bridge shutdown hung with active /events poll: {shutdown_elapsed:.2f}s")
+
+        self.assertEqual(sha_a, compute_path_sha256(BOARD_A_DIR))
+        self.assertEqual(sha_b, compute_path_sha256(BOARD_B_DIR))
+        self.assertEqual(sha_c, compute_path_sha256(BOARD_C_DIR))
 
 
 if __name__ == "__main__":

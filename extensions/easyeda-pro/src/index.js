@@ -4,14 +4,33 @@ Object.defineProperty(exports, '__esModule', { value: true });
 
 const MM_TO_MIL = 1.0 / 0.0254;
 const PANEL_ID = 'jlc_fab_verify_inspector_panel';
+const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49635';
+const STORAGE_PROJECT_PATH_KEY = 'jlc_fab_verify_last_project_path';
+const STORAGE_BRIDGE_URL_KEY = 'jlc_fab_verify_bridge_url';
 const RPC_LOCATE = 'jlc_fab_verify.locate';
 const RPC_CLEAR = 'jlc_fab_verify.clear';
 const RPC_LOAD_FILE = 'jlc_fab_verify.loadFile';
 const RPC_GET_LAST = 'jlc_fab_verify.getLastReport';
+const RPC_PICK_PROJECT = 'jlc_fab_verify.pickProjectPath';
+const RPC_PICK_PACKAGE = 'jlc_fab_verify.pickPackagePath';
+const RPC_GET_CONTEXT = 'jlc_fab_verify.getProjectContext';
+const RPC_VERIFY_LIVE = 'jlc_fab_verify.verifyLive';
+const RPC_VERIFY_EXT = 'jlc_fab_verify.verifyExternal';
+const RPC_LIST_VARIANTS = 'jlc_fab_verify.listVariants';
+const RPC_SYNC_BRIDGE = 'jlc_fab_verify.syncBridge';
+const RPC_TOGGLE_BRIDGE = 'jlc_fab_verify.toggleBridgeLink';
+const RPC_GET_BRIDGE_STATE = 'jlc_fab_verify.getBridgeState';
+const RPC_POLL_ONCE = 'jlc_fab_verify.pollBridgeOnce';
 const TOPIC_REPORT_LOADED = 'jlc_fab_verify.reportLoaded';
+const TOPIC_BRIDGE_STATE = 'jlc_fab_verify.bridgeState';
+const TOPIC_BRIDGE_EVENT = 'jlc_fab_verify.bridgeEvent';
 
 let lastNormalizedReport = null;
 let rpcRegistered = false;
+let bridgeLoopRunning = false;
+let bridgeEventSeq = 0;
+let activeBridgeUrl = DEFAULT_BRIDGE_URL;
+let bridgeConnected = false;
 
 function _r3(val) {
   const num = Math.round(Number(val || 0) * 1000) / 1000;
@@ -152,13 +171,17 @@ function normalizeReportPayload(rawJson) {
       return copy;
     });
     return {
-      source_type: 'verify_findings',
-      status: String(summary.status || (items.length ? 'fail' : 'pass')),
+      source_type: rawJson.source_type || 'verify_findings',
+      source_mode: rawJson.source_mode || 'static',
+      status: String(summary.status || rawJson.status || (items.length ? 'fail' : 'pass')),
       variant: String(rawJson.variant || 'default'),
       layer_count: Number(rawJson.layer_count || 2),
+      alignment: rawJson.alignment || null,
+      report_dir: rawJson.report_dir || null,
+      ai_fix_prompt: rawJson.ai_fix_prompt || '',
       counts: Object.assign(
         { fatal: 0, error: 0, warn: 0, total: items.length },
-        summary.counts_by_severity || {}
+        summary.counts_by_severity || rawJson.counts || {}
       ),
       findings: items,
     };
@@ -323,6 +346,372 @@ async function locateFindingOnCanvas(finding) {
   return result;
 }
 
+function _normalizeBridgeUrl(rawUrl) {
+  const cleaned = String(rawUrl || activeBridgeUrl || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, '');
+  if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/i.test(cleaned)) {
+    throw new Error('Bridge URL must target loopback http://127.0.0.1 or http://localhost only.');
+  }
+  return cleaned;
+}
+
+async function _arrayBufferToBase64(data) {
+  if (!data) return '';
+  let ab = data;
+  if (typeof data.arrayBuffer === 'function') {
+    ab = await data.arrayBuffer();
+  } else if (ArrayBuffer.isView(data)) {
+    ab = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength);
+  }
+  const bytes = new Uint8Array(ab);
+  if (typeof Buffer !== 'undefined') {
+    return Buffer.from(bytes).toString('base64');
+  }
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+async function _bridgeFetchJson(url, options) {
+  const opts = options || {};
+  const method = String(opts.method || 'GET').toUpperCase();
+  const bodyStr = opts.body !== undefined && opts.body !== null
+    ? (typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body))
+    : undefined;
+  const headers = Object.assign({ Accept: 'application/json' }, opts.headers || {});
+  if (bodyStr !== undefined && !headers['Content-Type']) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  let resp;
+  if (typeof eda !== 'undefined' && eda.sys_ClientUrl && typeof eda.sys_ClientUrl.request === 'function') {
+    resp = await eda.sys_ClientUrl.request(url, method, bodyStr, { headers });
+  } else if (typeof fetch === 'function') {
+    const fetchOpts = { method, headers };
+    if (bodyStr !== undefined) fetchOpts.body = bodyStr;
+    resp = await fetch(url, fetchOpts);
+  } else {
+    throw new Error('Neither eda.sys_ClientUrl.request nor global fetch is available.');
+  }
+
+  const text = typeof resp.text === 'function'
+    ? await resp.text()
+    : JSON.stringify(typeof resp.json === 'function' ? await resp.json() : resp);
+  let parsed = {};
+  if (text && text.trim()) {
+    try {
+      parsed = JSON.parse(text);
+    } catch (_err) {
+      parsed = { ok: false, error: text };
+    }
+  }
+  const status = Number(resp.status || (resp.ok === false ? 500 : 200));
+  if (resp.ok === false || status >= 400) {
+    throw new Error(parsed.error || ('HTTP ' + status));
+  }
+  return parsed;
+}
+
+function _publishBridgeState() {
+  const snapshot = getBridgeState();
+  if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
+    eda.sys_MessageBus.publish(TOPIC_BRIDGE_STATE, snapshot);
+  }
+  return snapshot;
+}
+
+function getBridgeState() {
+  return {
+    running: bridgeLoopRunning,
+    connected: bridgeConnected,
+    bridgeUrl: activeBridgeUrl,
+    eventSeq: bridgeEventSeq,
+  };
+}
+
+function _publishLoadedReport(rawReport) {
+  const normalized = normalizeReportPayload(rawReport);
+  lastNormalizedReport = normalized;
+  if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
+    eda.sys_MessageBus.publish(TOPIC_REPORT_LOADED, normalized);
+  }
+  return normalized;
+}
+
+async function pickProjectPath() {
+  if (typeof eda === 'undefined' || !eda.sys_FileSystem || typeof eda.sys_FileSystem.openReadFolderPathDialog !== 'function') {
+    throw new Error('eda.sys_FileSystem.openReadFolderPathDialog is unavailable (requires EasyEDA Pro desktop client).');
+  }
+  const picked = await eda.sys_FileSystem.openReadFolderPathDialog();
+  if (picked && eda.sys_Storage && typeof eda.sys_Storage.setExtensionUserConfig === 'function') {
+    try {
+      await eda.sys_Storage.setExtensionUserConfig(STORAGE_PROJECT_PATH_KEY, String(picked));
+    } catch (_err) {
+      // Optional cache
+    }
+  }
+  return picked || null;
+}
+
+async function pickPackagePath() {
+  if (typeof eda === 'undefined' || !eda.sys_FileSystem || typeof eda.sys_FileSystem.openReadFilePathDialog !== 'function') {
+    throw new Error('eda.sys_FileSystem.openReadFilePathDialog is unavailable (requires EasyEDA Pro desktop client).');
+  }
+  const picked = await eda.sys_FileSystem.openReadFilePathDialog(['zip'], false);
+  if (Array.isArray(picked) && picked.length > 0) return picked[0];
+  return typeof picked === 'string' && picked ? picked : null;
+}
+
+async function getCurrentProjectContext() {
+  const ctx = {
+    projectInfo: null,
+    projectsPaths: [],
+    lastProjectPath: null,
+    bridgeUrl: activeBridgeUrl,
+  };
+  if (typeof eda === 'undefined') return ctx;
+  try {
+    if (eda.dmt_Project && typeof eda.dmt_Project.getCurrentProjectInfo === 'function') {
+      ctx.projectInfo = (await eda.dmt_Project.getCurrentProjectInfo()) || null;
+    }
+  } catch (_err) {
+    // Ignore when no project focused
+  }
+  try {
+    if (eda.sys_FileSystem && typeof eda.sys_FileSystem.getProjectsPaths === 'function') {
+      const paths = await eda.sys_FileSystem.getProjectsPaths();
+      if (Array.isArray(paths)) ctx.projectsPaths = paths;
+    }
+  } catch (_err) {
+    // Web client fallback
+  }
+  try {
+    if (eda.sys_Storage && typeof eda.sys_Storage.getExtensionUserConfig === 'function') {
+      const savedProj = eda.sys_Storage.getExtensionUserConfig(STORAGE_PROJECT_PATH_KEY);
+      if (savedProj) ctx.lastProjectPath = String(savedProj);
+      const savedUrl = eda.sys_Storage.getExtensionUserConfig(STORAGE_BRIDGE_URL_KEY);
+      if (savedUrl) {
+        activeBridgeUrl = _normalizeBridgeUrl(savedUrl);
+        ctx.bridgeUrl = activeBridgeUrl;
+      }
+    }
+  } catch (_err) {
+    // Ignore storage read failure
+  }
+  return ctx;
+}
+
+async function exportLiveBundle(options) {
+  if (typeof eda === 'undefined') {
+    throw new Error('EasyEDA global `eda` runtime is not available.');
+  }
+  const opts = options || {};
+  const mfg = eda.pcb_ManufactureData;
+  if (!mfg || typeof mfg.getGerberFile !== 'function') {
+    throw new Error('eda.pcb_ManufactureData.getGerberFile is unavailable. Open a PCB document first.');
+  }
+  const gerberFile = await mfg.getGerberFile();
+  if (!gerberFile) {
+    throw new Error('Failed to export Gerber package from active PCB document.');
+  }
+
+  let bomFile = null;
+  let bomFilename = 'BOM_live.xlsx';
+  if (typeof mfg.getBomFile === 'function') {
+    try {
+      bomFile = await mfg.getBomFile('BOM_live', 'xlsx');
+    } catch (_err) {
+      bomFile = null;
+    }
+    if (!bomFile) {
+      try {
+        bomFile = await mfg.getBomFile('BOM_live', 'csv');
+        if (bomFile) bomFilename = 'BOM_live.csv';
+      } catch (_err2) {
+        bomFile = null;
+      }
+    }
+  }
+
+  let cplFile = null;
+  const cplFilename = 'PickAndPlace_live.csv';
+  if (typeof mfg.getPickAndPlaceFile === 'function') {
+    try {
+      cplFile = await mfg.getPickAndPlaceFile('PickAndPlace_live', 'csv');
+    } catch (_err) {
+      cplFile = null;
+    }
+  }
+
+  const projectPath = String(opts.projectPath || opts.project_path || '').trim();
+  let epcb2Source = null;
+  if (!projectPath && eda.sys_FileManager && typeof eda.sys_FileManager.getDocumentSource === 'function') {
+    epcb2Source = await eda.sys_FileManager.getDocumentSource();
+  }
+
+  const bundle = {
+    variant: String(opts.variant || 'default').trim() || 'default',
+    strict: Boolean(opts.strict),
+    overlay_format: String(opts.overlayFormat || opts.overlay_format || 'png'),
+    gerber_zip_b64: await _arrayBufferToBase64(gerberFile),
+  };
+  if (projectPath) {
+    bundle.project_path = projectPath;
+  } else if (epcb2Source) {
+    bundle.epcb2_source = String(epcb2Source);
+  }
+  if (bomFile) {
+    bundle.bom_filename = (bomFile && bomFile.name) ? String(bomFile.name) : bomFilename;
+    bundle.bom_b64 = await _arrayBufferToBase64(bomFile);
+  }
+  if (cplFile) {
+    bundle.cpl_filename = (cplFile && cplFile.name) ? String(cplFile.name) : cplFilename;
+    bundle.cpl_b64 = await _arrayBufferToBase64(cplFile);
+  }
+  return bundle;
+}
+
+async function verifyCurrentPcbLive(options) {
+  ensureRpcServices();
+  const opts = options || {};
+  const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
+  const bundle = await exportLiveBundle(opts);
+  const resp = await _bridgeFetchJson(bridgeUrl + '/verify-live', {
+    method: 'POST',
+    body: bundle,
+  });
+  const normalized = _publishLoadedReport(resp.report);
+  if (opts.autoOpenPanel !== false) {
+    await openVerifyPanel();
+  }
+  return normalized;
+}
+
+async function verifyExternalPackage(params) {
+  ensureRpcServices();
+  const opts = params || {};
+  const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
+  const resp = await _bridgeFetchJson(bridgeUrl + '/verify', {
+    method: 'POST',
+    body: {
+      project_path: opts.projectPath || opts.project_path,
+      package_path: opts.packagePath || opts.package_path,
+      variant: String(opts.variant || 'default'),
+      strict: Boolean(opts.strict),
+      overlay_format: String(opts.overlayFormat || opts.overlay_format || 'png'),
+    },
+  });
+  return _publishLoadedReport(resp.report);
+}
+
+async function listVariantsViaBridge(params) {
+  const opts = params || {};
+  const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
+  return await _bridgeFetchJson(bridgeUrl + '/variants', {
+    method: 'POST',
+    body: { project_path: opts.projectPath || opts.project_path },
+  });
+}
+
+async function syncFromBridge(bridgeUrl) {
+  const baseUrl = _normalizeBridgeUrl(bridgeUrl);
+  const payload = await _bridgeFetchJson(baseUrl + '/report/findings', { method: 'GET' });
+  return _publishLoadedReport(payload);
+}
+
+async function pollBridgeEventsOnce(bridgeUrl, waitSec) {
+  const baseUrl = _normalizeBridgeUrl(bridgeUrl);
+  const wait = Number.isFinite(Number(waitSec)) ? Number(waitSec) : 0;
+  const data = await _bridgeFetchJson(
+    baseUrl + '/events?since=' + bridgeEventSeq + '&wait=' + wait + '&client=eext',
+    { method: 'GET' }
+  );
+  bridgeConnected = true;
+  let handledCount = 0;
+  const events = Array.isArray(data.events) ? data.events : [];
+  for (const ev of events) {
+    const evSeq = Number(ev.seq || 0);
+    if (evSeq > bridgeEventSeq) bridgeEventSeq = evSeq;
+    const evType = String(ev.type || '');
+    const evPayload = ev.payload || {};
+    if (evType === 'report_updated') {
+      try {
+        await syncFromBridge(baseUrl);
+      } catch (_err) {
+        // Ignore transient sync failure
+      }
+      handledCount += 1;
+    } else if (evType === 'locate' && evPayload.finding) {
+      const locRes = await locateFindingOnCanvas(evPayload.finding);
+      await _bridgeFetchJson(baseUrl + '/events/ack', {
+        method: 'POST',
+        body: { seq: evSeq, result: locRes },
+      });
+      if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
+        eda.sys_MessageBus.publish(TOPIC_BRIDGE_EVENT, { type: 'locate', seq: evSeq, finding_id: locRes.findingId });
+      }
+      handledCount += 1;
+    } else if (evType === 'clear') {
+      const clrRes = await clearHighlights();
+      await _bridgeFetchJson(baseUrl + '/events/ack', {
+        method: 'POST',
+        body: { seq: evSeq, result: clrRes },
+      });
+      handledCount += 1;
+    }
+  }
+  if (Number(data.seq || 0) > bridgeEventSeq) {
+    bridgeEventSeq = Number(data.seq);
+  }
+  _publishBridgeState();
+  return { ok: true, seq: bridgeEventSeq, handledCount };
+}
+
+function stopBridgeEventLoop() {
+  bridgeLoopRunning = false;
+  bridgeConnected = false;
+  return _publishBridgeState();
+}
+
+function startBridgeEventLoop(bridgeUrl) {
+  activeBridgeUrl = _normalizeBridgeUrl(bridgeUrl);
+  if (bridgeLoopRunning) return getBridgeState();
+  bridgeLoopRunning = true;
+  _publishBridgeState();
+
+  (async () => {
+    while (bridgeLoopRunning) {
+      try {
+        await pollBridgeEventsOnce(activeBridgeUrl, 10);
+      } catch (_err) {
+        bridgeConnected = false;
+        _publishBridgeState();
+        if (!bridgeLoopRunning) break;
+        await new Promise((resolve) => setTimeout(resolve, 2000));
+      }
+    }
+  })();
+  return getBridgeState();
+}
+
+async function toggleBridgeLink(bridgeUrl) {
+  ensureRpcServices();
+  if (bridgeLoopRunning) {
+    const state = stopBridgeEventLoop();
+    if (typeof eda !== 'undefined' && eda.sys_Message && typeof eda.sys_Message.showToastMessage === 'function') {
+      eda.sys_Message.showToastMessage('jlc-fab-verify Live AI Bridge stopped.', 'info', 2500);
+    }
+    return state;
+  }
+  const state = startBridgeEventLoop(bridgeUrl);
+  if (typeof eda !== 'undefined' && eda.sys_Message && typeof eda.sys_Message.showToastMessage === 'function') {
+    eda.sys_Message.showToastMessage('jlc-fab-verify Live AI Bridge linked: ' + activeBridgeUrl, 'info', 2500);
+  }
+  return state;
+}
+
 function ensureRpcServices() {
   if (rpcRegistered || typeof eda === 'undefined') return;
   if (!eda.sys_MessageBus || typeof eda.sys_MessageBus.rpcService !== 'function') return;
@@ -332,6 +721,20 @@ function ensureRpcServices() {
   eda.sys_MessageBus.rpcService(RPC_CLEAR, async () => clearHighlights());
   eda.sys_MessageBus.rpcService(RPC_GET_LAST, async () => lastNormalizedReport);
   eda.sys_MessageBus.rpcService(RPC_LOAD_FILE, async () => loadFindingsFile(false));
+  eda.sys_MessageBus.rpcService(RPC_PICK_PROJECT, async () => pickProjectPath());
+  eda.sys_MessageBus.rpcService(RPC_PICK_PACKAGE, async () => pickPackagePath());
+  eda.sys_MessageBus.rpcService(RPC_GET_CONTEXT, async () => getCurrentProjectContext());
+  eda.sys_MessageBus.rpcService(RPC_VERIFY_LIVE, async (opts) =>
+    verifyCurrentPcbLive(Object.assign({ autoOpenPanel: false }, opts || {}))
+  );
+  eda.sys_MessageBus.rpcService(RPC_VERIFY_EXT, async (opts) => verifyExternalPackage(opts));
+  eda.sys_MessageBus.rpcService(RPC_LIST_VARIANTS, async (opts) => listVariantsViaBridge(opts));
+  eda.sys_MessageBus.rpcService(RPC_SYNC_BRIDGE, async (opts) => syncFromBridge(opts && opts.bridgeUrl));
+  eda.sys_MessageBus.rpcService(RPC_TOGGLE_BRIDGE, async (opts) => toggleBridgeLink(opts && opts.bridgeUrl));
+  eda.sys_MessageBus.rpcService(RPC_GET_BRIDGE_STATE, async () => getBridgeState());
+  eda.sys_MessageBus.rpcService(RPC_POLL_ONCE, async (opts) =>
+    pollBridgeEventsOnce(opts && opts.bridgeUrl, opts && opts.waitSec)
+  );
 }
 
 async function openVerifyPanel() {
@@ -339,8 +742,8 @@ async function openVerifyPanel() {
   if (typeof eda !== 'undefined' && eda.sys_IFrame && typeof eda.sys_IFrame.openIFrame === 'function') {
     return await eda.sys_IFrame.openIFrame(
       '/iframe/index.html',
-      540,
-      720,
+      620,
+      780,
       PANEL_ID,
       {
         title: 'jlc-fab-verify Inspector',
@@ -357,15 +760,12 @@ async function loadFindingsFile(autoOpenPanel) {
   if (typeof eda === 'undefined' || !eda.sys_FileSystem || typeof eda.sys_FileSystem.openReadFileDialog !== 'function') {
     throw new Error('eda.sys_FileSystem.openReadFileDialog is unavailable.');
   }
-  const files = await eda.sys_FileSystem.openReadFileDialog(['json']);
-  if (!files || files.length === 0) return null;
-  const text = await files[0].text();
+  const picked = await eda.sys_FileSystem.openReadFileDialog(['json'], false);
+  const file = Array.isArray(picked) ? picked[0] : picked;
+  if (!file) return null;
+  const text = await file.text();
   const parsed = JSON.parse(text);
-  const normalized = normalizeReportPayload(parsed);
-  lastNormalizedReport = normalized;
-  if (eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
-    eda.sys_MessageBus.publish(TOPIC_REPORT_LOADED, normalized);
-  }
+  const normalized = _publishLoadedReport(parsed);
   if (autoOpenPanel !== false) {
     await openVerifyPanel();
   }
@@ -384,3 +784,16 @@ exports.locateFindingOnCanvas = locateFindingOnCanvas;
 exports.normalizeReportPayload = normalizeReportPayload;
 exports.findingToMilGeometry = findingToMilGeometry;
 exports.extractRawPrimitiveIds = extractRawPrimitiveIds;
+exports.pickProjectPath = pickProjectPath;
+exports.pickPackagePath = pickPackagePath;
+exports.getCurrentProjectContext = getCurrentProjectContext;
+exports.exportLiveBundle = exportLiveBundle;
+exports.verifyCurrentPcbLive = verifyCurrentPcbLive;
+exports.verifyExternalPackage = verifyExternalPackage;
+exports.listVariantsViaBridge = listVariantsViaBridge;
+exports.syncFromBridge = syncFromBridge;
+exports.pollBridgeEventsOnce = pollBridgeEventsOnce;
+exports.startBridgeEventLoop = startBridgeEventLoop;
+exports.stopBridgeEventLoop = stopBridgeEventLoop;
+exports.toggleBridgeLink = toggleBridgeLink;
+exports.getBridgeState = getBridgeState;

@@ -2,8 +2,8 @@
   "name": "jlc-fab-verify-inspector",
   "uuid": "6a6c63666162766572696679696e7370",
   "displayName": "jlc-fab-verify Inspector",
-  "description": "Read-only EasyEDA Pro PCB inspector that loads verify_findings.json or agent_report.json and locates defects in mil coordinates.",
-  "version": "0.1.0",
+  "description": "Read-only EasyEDA Pro PCB inspector: one-click live Gerber/BOM/CPL export verification, external fab package & .evar variant checks, Gerber copper crop viewer, and live AI MCP <-> EDA canvas sync.",
+  "version": "0.2.0",
   "publisher": "jlc-fab-verify",
   "engines": {
     "eda": "^2.2.0"
@@ -32,6 +32,11 @@
             "id": "jlcFabVerifyLoadHome",
             "title": "Load Findings JSON...",
             "registerFn": "loadFindingsFile"
+          },
+          {
+            "id": "jlcFabVerifyToggleBridgeHome",
+            "title": "Toggle Live AI Bridge (:49635)",
+            "registerFn": "toggleBridgeLink"
           }
         ]
       }
@@ -42,6 +47,11 @@
         "title": "jlc-fab-verify",
         "menuItems": [
           {
+            "id": "jlcFabVerifyLivePcb",
+            "title": "One-Click Export & Verify Current PCB",
+            "registerFn": "verifyCurrentPcbLive"
+          },
+          {
             "id": "jlcFabVerifyOpenPanelPcb",
             "title": "Open Verification Inspector...",
             "registerFn": "openVerifyPanel"
@@ -50,6 +60,11 @@
             "id": "jlcFabVerifyLoadPcb",
             "title": "Load Findings JSON...",
             "registerFn": "loadFindingsFile"
+          },
+          {
+            "id": "jlcFabVerifyToggleBridgePcb",
+            "title": "Toggle Live AI Bridge (:49635)",
+            "registerFn": "toggleBridgeLink"
           },
           {
             "id": "jlcFabVerifyClearPcb",
