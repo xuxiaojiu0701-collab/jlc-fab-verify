@@ -51,6 +51,8 @@ def _severity_color(severity: str) -> str:
 
 def _finding_matches_side(finding: dict[str, Any], side: str) -> bool:
     layer = finding.get("layer")
+    if isinstance(layer, str) and layer.startswith("inner"):
+        return True
     return layer in {side, "multi", "outline", None}
 
 

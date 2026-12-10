@@ -13,6 +13,7 @@ from . import __version__
 from .aligner import AlignmentError, compute_rigid_alignment
 from .checks import (
     check_bom_cpl,
+    check_connectivity,
     check_cpl,
     check_drill,
     check_outline,
@@ -40,11 +41,11 @@ DEFAULT_COVERAGE = [
     "stencil",
     "cpl",
     "bom_cpl",
+    "connectivity",
 ]
 DEFAULT_LIMITATIONS = [
     "Supports 2-layer and 4-layer rigid single boards with through-hole PTH/NPTH only.",
     "Blind/buried vias, panelization (.epan2), rigid-flex, and ODB++/IPC-2581 are not supported.",
-    "1-bit raster copper connectivity (net_open/net_short) is scheduled for Phase 3 (Milestone 2C).",
 ]
 
 
@@ -111,7 +112,7 @@ def run_verification(
     report_format: str = "all",
     overlay_format: str = "both",
 ) -> tuple[int, dict[str, Any] | None, list[Path]]:
-    """Run read-only extraction, parsing, alignment, 6 checks, and visualization."""
+    """Run read-only extraction, parsing, alignment, 7 checks, and visualization."""
     t_start = time.perf_counter()
     was_tracing = tracemalloc.is_tracing()
     if not was_tracing:
@@ -171,11 +172,13 @@ def run_verification(
         effective_variant = str(design_truth["meta"].get("variant") or variant)
         layer_count = int(design_truth["meta"]["layer_count"])
 
-        # 4. Alignment gate vs 6 deterministic checks
+        # 4. Alignment gate vs 7 deterministic checks
         degraded_checks: list[dict[str, Any]] = []
         raw_findings: list[dict[str, Any]] = []
         coverage: list[str]
 
+        raster_coarse_um: float | None = None
+        raster_fine_um: float | None = None
         if not alignment["passed"]:
             coverage = ["alignment"]
             tb = _outline_bbox(design_truth)
@@ -240,6 +243,21 @@ def run_verification(
                     }
                 )
 
+            if not getattr(parsed_fab, "copper_ops_by_layer", {}):
+                degraded_checks.append(
+                    {
+                        "check_name": "connectivity",
+                        "reason": "No copper Gerber layers available for 1-bit raster connectivity.",
+                        "affected_files": [],
+                        "fallback_applied": "Skipped raster connectivity check.",
+                    }
+                )
+            else:
+                raster_coarse_um = check_connectivity.DEFAULT_COARSE_UM_PER_PX
+                raster_fine_um = check_connectivity.DEFAULT_FINE_UM_PER_PX
+                fab_bundle["raster_coarse_um_per_px"] = raster_coarse_um
+                fab_bundle["raster_fine_um_per_px"] = raster_fine_um
+
             for mod in (
                 check_outline,
                 check_drill,
@@ -247,6 +265,7 @@ def run_verification(
                 check_stencil,
                 check_cpl,
                 check_bom_cpl,
+                check_connectivity,
             ):
                 raw_findings.extend(mod.run_check(design_truth, fab_bundle))
 
@@ -291,8 +310,8 @@ def run_verification(
                 "counts_by_severity": counts,
                 "runtime_ms": runtime_ms,
                 "peak_memory_mb": r6(peak_memory_mb),
-                "raster_coarse_um_per_px": None,
-                "raster_fine_um_per_px": None,
+                "raster_coarse_um_per_px": raster_coarse_um,
+                "raster_fine_um_per_px": raster_fine_um,
                 "threshold_used": alignment["threshold_used"],
                 "degraded_checks": degraded_checks,
             },

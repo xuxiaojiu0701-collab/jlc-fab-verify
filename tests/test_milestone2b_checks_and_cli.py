@@ -540,7 +540,7 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
             self.assertEqual(validate_contracts.validate_instance("verify_findings", vf_al_path), [])
             vf_al = json.loads(vf_al_path.read_text(encoding="utf-8"))
             self.assertEqual(vf_al["coverage"], ["alignment"])
-            self.assertEqual(len(vf_al["summary"]["degraded_checks"]), 6)
+            self.assertEqual(len(vf_al["summary"]["degraded_checks"]), 7)
             self.assertEqual(vf_al["findings"][0]["check_type"], "alignment")
             self.assertEqual(vf_al["findings"][0]["severity"], "fatal")
 

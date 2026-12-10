@@ -80,6 +80,23 @@ class GerberFlash:
     area_mm2: float | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class GerberDrawOp:
+    """Ordered rasterization primitive decoded from a Gerber layer."""
+
+    kind: str  # "flash" | "line" | "arc" | "region"
+    polarity: str = "DARK"  # "DARK" | "CLEAR"
+    x0_mm: float = 0.0
+    y0_mm: float = 0.0
+    x1_mm: float = 0.0
+    y1_mm: float = 0.0
+    width_mm: float = 0.0
+    height_mm: float = 0.0
+    shape: str = "circle"
+    points_mm: tuple[tuple[float, float], ...] = ()
+    contours_mm: tuple[tuple[tuple[float, float], ...], ...] = ()
+
+
 @dataclass(frozen=True)
 class DrillHole:
     """Plated or non-plated drilled hole or G85 slot."""
@@ -137,6 +154,8 @@ class ParsedFabPackage:
     outline_points: list[tuple[float, float]] = field(default_factory=list)
     outline_bbox_mm: tuple[float, float, float, float] | None = None
     flashes_by_layer: dict[str, list[GerberFlash]] = field(default_factory=dict)
+    copper_ops_by_layer: dict[str, list[GerberDrawOp]] = field(default_factory=dict)
+    copper_bboxes_mm: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     drills_pth: list[DrillHole] = field(default_factory=list)
     drills_npth: list[DrillHole] = field(default_factory=list)
     pth_via_deduped_count: int = 0
@@ -336,6 +355,96 @@ def _parse_standard_apertures(text: str, unit_scale: float) -> dict[int, tuple[f
     return apertures
 
 
+def _parse_standard_aperture_draw_ops(
+    text: str,
+    unit_scale: float,
+) -> dict[int, list[GerberDrawOp]]:
+    """Build local-space draw ops for standard apertures with holes or polygons."""
+    local_ops: dict[int, list[GerberDrawOp]] = {}
+    for m in GERBER_ADD_RE.finditer(text):
+        dcode = int(m.group(1))
+        shape_code = m.group(2).upper()
+        params_raw = m.group(3).split(",")[0]
+        raw_parts = [float(x) for x in params_raw.split("X") if x]
+        if not raw_parts:
+            continue
+
+        if shape_code == "C":
+            d_mm = _r_mm(raw_parts[0] * unit_scale)
+            hole_mm = _r_mm(raw_parts[1] * unit_scale) if len(raw_parts) >= 2 else 0.0
+            if hole_mm > 0.0:
+                local_ops[dcode] = [
+                    GerberDrawOp(
+                        kind="flash",
+                        polarity="DARK",
+                        width_mm=d_mm,
+                        height_mm=d_mm,
+                        shape="circle",
+                    ),
+                    GerberDrawOp(
+                        kind="flash",
+                        polarity="CLEAR",
+                        width_mm=hole_mm,
+                        height_mm=hole_mm,
+                        shape="circle",
+                    ),
+                ]
+        elif shape_code in {"R", "O"} and len(raw_parts) >= 2:
+            w_mm = _r_mm(raw_parts[0] * unit_scale)
+            h_mm = _r_mm(raw_parts[1] * unit_scale)
+            hole_mm = _r_mm(raw_parts[2] * unit_scale) if len(raw_parts) >= 3 else 0.0
+            if hole_mm > 0.0:
+                local_ops[dcode] = [
+                    GerberDrawOp(
+                        kind="flash",
+                        polarity="DARK",
+                        width_mm=w_mm,
+                        height_mm=h_mm,
+                        shape="rect" if shape_code == "R" else "oval",
+                    ),
+                    GerberDrawOp(
+                        kind="flash",
+                        polarity="CLEAR",
+                        width_mm=hole_mm,
+                        height_mm=hole_mm,
+                        shape="circle",
+                    ),
+                ]
+        elif shape_code == "P":
+            dia_mm = raw_parts[0] * unit_scale
+            n_verts = max(3, int(round(raw_parts[1]))) if len(raw_parts) >= 2 else 6
+            rot_deg = raw_parts[2] if len(raw_parts) >= 3 else 0.0
+            hole_mm = _r_mm(raw_parts[3] * unit_scale) if len(raw_parts) >= 4 else 0.0
+            radius = max(1e-4, dia_mm * 0.5)
+            rot_rad = math.radians(rot_deg)
+            contour = tuple(
+                (
+                    _r_mm(radius * math.cos(rot_rad + 2.0 * math.pi * k / n_verts)),
+                    _r_mm(radius * math.sin(rot_rad + 2.0 * math.pi * k / n_verts)),
+                )
+                for k in range(n_verts)
+            )
+            ops = [
+                GerberDrawOp(
+                    kind="region",
+                    polarity="DARK",
+                    contours_mm=(contour,),
+                )
+            ]
+            if hole_mm > 0.0:
+                ops.append(
+                    GerberDrawOp(
+                        kind="flash",
+                        polarity="CLEAR",
+                        width_mm=hole_mm,
+                        height_mm=hole_mm,
+                        shape="circle",
+                    )
+                )
+            local_ops[dcode] = ops
+    return local_ops
+
+
 def _arc_bbox(
     start: tuple[float, float],
     end: tuple[float, float],
@@ -451,15 +560,35 @@ def _rotate_macro_pt(x: float, y: float, rot_deg: float) -> tuple[float, float]:
     return (x * ca - y * sa, x * sa + y * ca)
 
 
-def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[float, float, str]]:
-    """Pure-Python bounding box evaluator for Gerber %AM aperture macros."""
+def _rect_poly_local(
+    cx: float,
+    cy: float,
+    w: float,
+    h: float,
+    rot_deg: float,
+    unit_scale: float,
+) -> tuple[tuple[float, float], ...]:
+    hw, hh = w * 0.5, h * 0.5
+    pts: list[tuple[float, float]] = []
+    for px0, py0 in ((cx - hw, cy - hh), (cx + hw, cy - hh), (cx + hw, cy + hh), (cx - hw, cy + hh)):
+        rx, ry = _rotate_macro_pt(px0, py0, rot_deg)
+        pts.append((_r_mm(rx * unit_scale), _r_mm(ry * unit_scale)))
+    return tuple(pts)
+
+
+def _parse_macro_apertures_detailed(
+    text: str,
+    unit_scale: float,
+) -> tuple[dict[int, tuple[float, float, str]], dict[int, list[GerberDrawOp]]]:
+    """Pure-Python bounding box and exact primitive evaluator for Gerber %AM aperture macros."""
     macro_defs: dict[str, str] = {}
     for m in GERBER_AM_RE.finditer(text):
         macro_defs[m.group(1).strip()] = m.group(2)
     if not macro_defs:
-        return {}
+        return {}, {}
 
     macro_apertures: dict[int, tuple[float, float, str]] = {}
+    macro_local_ops: dict[int, list[GerberDrawOp]] = {}
     for m in GERBER_ADD_ANY_RE.finditer(text):
         dcode = int(m.group(1))
         name = m.group(2).strip()
@@ -472,6 +601,7 @@ def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[floa
 
         xs: list[float] = []
         ys: list[float] = []
+        local_ops: list[GerberDrawOp] = []
         try:
             for raw_block in macro_defs[name].split("*"):
                 block = raw_block.strip()
@@ -486,17 +616,83 @@ def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[floa
                 if len(vals) < 2:
                     continue
                 code = int(round(vals[0]))
-                exposure = vals[1]
-                if exposure == 0.0:
+                if code == 7 and len(vals) >= 7:
+                    # Thermal primitive has no explicit exposure arg: cx, cy, outer_d, inner_d, gap, rot
+                    cx, cy = vals[1], vals[2]
+                    outer_d, inner_d, gap = abs(vals[3]), abs(vals[4]), abs(vals[5])
+                    rot = vals[6]
+                    rx, ry = _rotate_macro_pt(cx, cy, rot)
+                    r_out = outer_d * 0.5
+                    xs.extend([rx - r_out, rx + r_out])
+                    ys.extend([ry - r_out, ry + r_out])
+                    outer_mm = _r_mm(outer_d * unit_scale)
+                    inner_mm = _r_mm(inner_d * unit_scale)
+                    if outer_mm > 0.0:
+                        local_ops.append(
+                            GerberDrawOp(
+                                kind="flash",
+                                polarity="DARK",
+                                x0_mm=_r_mm(rx * unit_scale),
+                                y0_mm=_r_mm(ry * unit_scale),
+                                width_mm=outer_mm,
+                                height_mm=outer_mm,
+                                shape="circle",
+                            )
+                        )
+                    if inner_mm > 0.0:
+                        local_ops.append(
+                            GerberDrawOp(
+                                kind="flash",
+                                polarity="CLEAR",
+                                x0_mm=_r_mm(rx * unit_scale),
+                                y0_mm=_r_mm(ry * unit_scale),
+                                width_mm=inner_mm,
+                                height_mm=inner_mm,
+                                shape="circle",
+                            )
+                        )
+                    if gap > 0.0 and outer_d > 0.0:
+                        span = outer_d + 0.05
+                        local_ops.append(
+                            GerberDrawOp(
+                                kind="region",
+                                polarity="CLEAR",
+                                contours_mm=(_rect_poly_local(cx, cy, span, gap, rot, unit_scale),),
+                            )
+                        )
+                        local_ops.append(
+                            GerberDrawOp(
+                                kind="region",
+                                polarity="CLEAR",
+                                contours_mm=(_rect_poly_local(cx, cy, gap, span, rot, unit_scale),),
+                            )
+                        )
                     continue
+
+                exposure = vals[1]
+                polarity = "CLEAR" if exposure == 0.0 else "DARK"
 
                 if code == 1 and len(vals) >= 5:
                     dia, cx, cy = abs(vals[2]), vals[3], vals[4]
                     rot = vals[5] if len(vals) >= 6 else 0.0
                     rx, ry = _rotate_macro_pt(cx, cy, rot)
                     r = dia * 0.5
-                    xs.extend([rx - r, rx + r])
-                    ys.extend([ry - r, ry + r])
+                    if exposure != 0.0:
+                        xs.extend([rx - r, rx + r])
+                        ys.extend([ry - r, ry + r])
+                    dia_mm = _r_mm(dia * unit_scale)
+                    if dia_mm > 0.0:
+                        local_ops.append(
+                            GerberDrawOp(
+                                kind="flash",
+                                polarity=polarity,
+                                x0_mm=_r_mm(rx * unit_scale),
+                                y0_mm=_r_mm(ry * unit_scale),
+                                width_mm=dia_mm,
+                                height_mm=dia_mm,
+                                shape="circle",
+                            )
+                        )
                 elif code in {2, 20} and len(vals) >= 7:
                     w, sx, sy, ex, ey = abs(vals[2]), vals[3], vals[4], vals[5], vals[6]
                     rot = vals[7] if len(vals) >= 8 else 0.0
@@ -513,14 +709,21 @@ def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[floa
                             (ex - px, ey - py),
                             (ex + px, ey + py),
                         ]
+                    rot_pts_mm: list[tuple[float, float]] = []
                     for px0, py0 in pts:
                         rx, ry = _rotate_macro_pt(px0, py0, rot)
-                        xs.append(rx)
-                        ys.append(ry)
+                        if exposure != 0.0:
+                            xs.append(rx)
+                            ys.append(ry)
+                        rot_pts_mm.append((_r_mm(rx * unit_scale), _r_mm(ry * unit_scale)))
+                    local_ops.append(
+                        GerberDrawOp(kind="region", polarity=polarity, contours_mm=(tuple(rot_pts_mm),))
+                    )
                 elif code == 21 and len(vals) >= 6:
                     w, h, cx, cy = abs(vals[2]), abs(vals[3]), vals[4], vals[5]
                     rot = vals[6] if len(vals) >= 7 else 0.0
                     hw, hh = w * 0.5, h * 0.5
+                    rot_pts_mm = []
                     for px0, py0 in (
                         (cx - hw, cy - hh),
                         (cx + hw, cy - hh),
@@ -528,11 +731,17 @@ def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[floa
                         (cx - hw, cy + hh),
                     ):
                         rx, ry = _rotate_macro_pt(px0, py0, rot)
-                        xs.append(rx)
-                        ys.append(ry)
+                        if exposure != 0.0:
+                            xs.append(rx)
+                            ys.append(ry)
+                        rot_pts_mm.append((_r_mm(rx * unit_scale), _r_mm(ry * unit_scale)))
+                    local_ops.append(
+                        GerberDrawOp(kind="region", polarity=polarity, contours_mm=(tuple(rot_pts_mm),))
+                    )
                 elif code == 22 and len(vals) >= 6:
                     w, h, lx, ly = abs(vals[2]), abs(vals[3]), vals[4], vals[5]
                     rot = vals[6] if len(vals) >= 7 else 0.0
+                    rot_pts_mm = []
                     for px0, py0 in (
                         (lx, ly),
                         (lx + w, ly),
@@ -540,32 +749,51 @@ def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[floa
                         (lx, ly + h),
                     ):
                         rx, ry = _rotate_macro_pt(px0, py0, rot)
-                        xs.append(rx)
-                        ys.append(ry)
+                        if exposure != 0.0:
+                            xs.append(rx)
+                            ys.append(ry)
+                        rot_pts_mm.append((_r_mm(rx * unit_scale), _r_mm(ry * unit_scale)))
+                    local_ops.append(
+                        GerberDrawOp(kind="region", polarity=polarity, contours_mm=(tuple(rot_pts_mm),))
+                    )
                 elif code == 4 and len(vals) >= 5:
                     n_verts = int(round(vals[2]))
                     needed = 3 + 2 * (n_verts + 1)
                     if n_verts >= 3 and len(vals) >= needed:
                         rot = vals[needed] if len(vals) > needed else 0.0
+                        rot_pts_mm = []
                         for idx in range(n_verts + 1):
                             px0 = vals[3 + 2 * idx]
                             py0 = vals[3 + 2 * idx + 1]
                             rx, ry = _rotate_macro_pt(px0, py0, rot)
-                            xs.append(rx)
-                            ys.append(ry)
+                            if exposure != 0.0:
+                                xs.append(rx)
+                                ys.append(ry)
+                            if idx < n_verts:
+                                rot_pts_mm.append((_r_mm(rx * unit_scale), _r_mm(ry * unit_scale)))
+                        if len(rot_pts_mm) >= 3:
+                            local_ops.append(
+                                GerberDrawOp(kind="region", polarity=polarity, contours_mm=(tuple(rot_pts_mm),))
+                            )
                 elif code == 5 and len(vals) >= 6:
                     n_verts = int(round(vals[2]))
                     cx, cy, dia = vals[3], vals[4], abs(vals[5])
                     rot = vals[6] if len(vals) >= 7 else 0.0
                     r = dia * 0.5
                     if n_verts >= 3:
+                        rot_pts_mm = []
                         for k in range(n_verts):
                             ang = 2.0 * math.pi * k / n_verts
                             px0 = cx + r * math.cos(ang)
                             py0 = cy + r * math.sin(ang)
                             rx, ry = _rotate_macro_pt(px0, py0, rot)
-                            xs.append(rx)
-                            ys.append(ry)
+                            if exposure != 0.0:
+                                xs.append(rx)
+                                ys.append(ry)
+                            rot_pts_mm.append((_r_mm(rx * unit_scale), _r_mm(ry * unit_scale)))
+                        local_ops.append(
+                            GerberDrawOp(kind="region", polarity=polarity, contours_mm=(tuple(rot_pts_mm),))
+                        )
         except (ValueError, SyntaxError, ZeroDivisionError):
             continue
 
@@ -573,6 +801,14 @@ def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[floa
             w_mm = max(1e-4, _r_mm((max(xs) - min(xs)) * unit_scale))
             h_mm = max(1e-4, _r_mm((max(ys) - min(ys)) * unit_scale))
             macro_apertures[dcode] = (w_mm, h_mm, "macro")
+            if local_ops:
+                macro_local_ops[dcode] = local_ops
+    return macro_apertures, macro_local_ops
+
+
+def _parse_macro_apertures(text: str, unit_scale: float) -> dict[int, tuple[float, float, str]]:
+    """Pure-Python bounding box evaluator for Gerber %AM aperture macros."""
+    macro_apertures, _ = _parse_macro_apertures_detailed(text, unit_scale)
     return macro_apertures
 
 
@@ -639,6 +875,27 @@ def parse_gerber_geometry(
     tuple[float, float, float, float] | None,
 ]:
     """Pure-Python RS-274X parser (macros, %LPD/%LPC, G36/G37) with optional gerbonara fallback."""
+    unit, segments, flashes, bbox, _ = parse_gerber_full(
+        text,
+        use_gerbonara_path=use_gerbonara_path,
+        collect_draw_ops=False,
+    )
+    return unit, segments, flashes, bbox
+
+
+def parse_gerber_full(
+    text: str,
+    *,
+    use_gerbonara_path: Path | None = None,
+    collect_draw_ops: bool = True,
+) -> tuple[
+    str,
+    list[OutlineSegment],
+    list[GerberFlash],
+    tuple[float, float, float, float] | None,
+    list[GerberDrawOp],
+]:
+    """Parse RS-274X Gerber into segments, flashes, bbox, and ordered DARK/CLEAR draw ops."""
     unit = "inch" if "%MOIN*" in text else "mm"
     unit_scale = 25.4 if unit == "inch" else 1.0
 
@@ -656,7 +913,14 @@ def parse_gerber_geometry(
 
     apertures = _parse_standard_apertures(text, unit_scale)
     has_macro = "%AM" in text
-    pure_macros = _parse_macro_apertures(text, unit_scale) if has_macro else {}
+    pure_macros, macro_local_ops = (
+        _parse_macro_apertures_detailed(text, unit_scale) if has_macro else ({}, {})
+    )
+    aperture_local_ops: dict[int, list[GerberDrawOp]] = (
+        {**_parse_standard_aperture_draw_ops(text, unit_scale), **macro_local_ops}
+        if collect_draw_ops
+        else {}
+    )
 
     # Optional gerbonara fallback ONLY when an %ADD macro wasn't resolved in pure Python
     gerbonara_macros: dict[int, tuple[float, float, str]] = {}
@@ -692,6 +956,7 @@ def parse_gerber_geometry(
 
     segments: list[OutlineSegment] = []
     flashes: list[GerberFlash] = []
+    draw_ops: list[GerberDrawOp] = []
     min_x, min_y = float("inf"), float("inf")
     max_x, max_y = float("-inf"), float("-inf")
 
@@ -707,15 +972,77 @@ def parse_gerber_geometry(
     interp_mode = 1  # 1=linear, 2=cw arc, 3=ccw arc
     multi_quadrant = True
     cur_dcode = 10
+    last_d_op: int | None = None
     polarity_dark = True
     in_region = False
     region_contours: list[list[tuple[float, float]]] = []
     cur_contour: list[tuple[float, float]] = []
 
+    def _emit_flash_draw_ops(cx: float, cy: float, w_mm: float, h_mm: float, sh: str) -> None:
+        if not collect_draw_ops:
+            return
+        local_ops = aperture_local_ops.get(cur_dcode)
+        if local_ops:
+            for lop in local_ops:
+                if not polarity_dark:
+                    if lop.polarity == "CLEAR":
+                        continue
+                    eff_pol = "CLEAR"
+                else:
+                    eff_pol = lop.polarity
+                if lop.kind == "region":
+                    draw_ops.append(
+                        GerberDrawOp(
+                            kind="region",
+                            polarity=eff_pol,
+                            contours_mm=tuple(
+                                tuple((_r_mm(cx + px), _r_mm(cy + py)) for px, py in contour)
+                                for contour in lop.contours_mm
+                            ),
+                        )
+                    )
+                else:
+                    draw_ops.append(
+                        GerberDrawOp(
+                            kind=lop.kind,
+                            polarity=eff_pol,
+                            x0_mm=_r_mm(cx + lop.x0_mm),
+                            y0_mm=_r_mm(cy + lop.y0_mm),
+                            width_mm=lop.width_mm,
+                            height_mm=lop.height_mm,
+                            shape=lop.shape,
+                        )
+                    )
+            return
+        draw_ops.append(
+            GerberDrawOp(
+                kind="flash",
+                polarity="DARK" if polarity_dark else "CLEAR",
+                x0_mm=_r_mm(cx),
+                y0_mm=_r_mm(cy),
+                width_mm=w_mm,
+                height_mm=h_mm,
+                shape=sh,
+            )
+        )
+
     def _emit_region_flash() -> None:
         if len(cur_contour) >= 3:
             region_contours.append(list(cur_contour))
-        if not polarity_dark or not region_contours:
+        if not region_contours:
+            return
+        if collect_draw_ops:
+            draw_ops.append(
+                GerberDrawOp(
+                    kind="region",
+                    polarity="DARK" if polarity_dark else "CLEAR",
+                    contours_mm=tuple(
+                        tuple((_r_mm(pt[0]), _r_mm(pt[1])) for pt in contour)
+                        for contour in region_contours
+                    ),
+                )
+            )
+        if not polarity_dark:
             return
         all_pts = [pt for contour in region_contours for pt in contour]
         if not all_pts:
@@ -841,24 +1168,26 @@ def parse_gerber_geometry(
                     dval = int(val_str)
                     if dval >= 10:
                         cur_dcode = dval
-                    elif dval == 3 and (not in_region) and polarity_dark:
+                    elif dval == 3 and (not in_region):
                         w_mm, h_mm, sh = all_apertures.get(cur_dcode, (0.0, 0.0, "unknown"))
-                        flashes.append(
-                            GerberFlash(
-                                x_mm=_r_mm(cur_x),
-                                y_mm=_r_mm(cur_y),
-                                width_mm=w_mm,
-                                height_mm=h_mm,
-                                shape=sh,
-                                area_mm2=_shape_area_mm2(w_mm, h_mm, sh),
+                        _emit_flash_draw_ops(cur_x, cur_y, w_mm, h_mm, sh)
+                        if polarity_dark:
+                            flashes.append(
+                                GerberFlash(
+                                    x_mm=_r_mm(cur_x),
+                                    y_mm=_r_mm(cur_y),
+                                    width_mm=w_mm,
+                                    height_mm=h_mm,
+                                    shape=sh,
+                                    area_mm2=_shape_area_mm2(w_mm, h_mm, sh),
+                                )
                             )
-                        )
-                        _expand_bbox(
-                            cur_x - w_mm * 0.5,
-                            cur_y - h_mm * 0.5,
-                            cur_x + w_mm * 0.5,
-                            cur_y + h_mm * 0.5,
-                        )
+                            _expand_bbox(
+                                cur_x - w_mm * 0.5,
+                                cur_y - h_mm * 0.5,
+                                cur_x + w_mm * 0.5,
+                                cur_y + h_mm * 0.5,
+                            )
             continue
 
         tokens = GERBER_BLOCK_COORD_RE.findall(cmd)
@@ -870,11 +1199,17 @@ def parse_gerber_geometry(
         oi = 0.0
         oj = 0.0
         d_op: int | None = None
+        g36_inline = False
+        g37_inline = False
         for prefix, val_str in tokens:
             if prefix == "G":
                 gcode = int(val_str)
                 if gcode in {1, 2, 3}:
                     interp_mode = gcode
+                elif gcode == 36:
+                    g36_inline = True
+                elif gcode == 37:
+                    g37_inline = True
                 elif gcode == 74:
                     multi_quadrant = False
                 elif gcode == 75:
@@ -904,6 +1239,16 @@ def parse_gerber_geometry(
                 else:
                     d_op = dval
 
+        if g36_inline and not in_region:
+            in_region = True
+            region_contours = []
+            cur_contour = []
+
+        if d_op in {1, 2, 3}:
+            last_d_op = d_op
+        elif d_op is None and (nx is not None or ny is not None) and last_d_op in {1, 2}:
+            d_op = last_d_op
+
         tx = cur_x if nx is None else nx
         ty = cur_y if ny is None else ny
 
@@ -932,11 +1277,19 @@ def parse_gerber_geometry(
                         _tessellate_arc_pts((cur_x, cur_y), (tx, ty), (cx, cy), radius, direction)
                     )
                 cur_x, cur_y = tx, ty
+            if g37_inline:
+                _emit_region_flash()
+                in_region = False
+                region_contours = []
+                cur_contour = []
             continue
 
         if d_op == 2:
             cur_x, cur_y = tx, ty
         elif d_op == 1:
+            w_mm, h_mm, sh = all_apertures.get(cur_dcode, (0.0, 0.0, "circle"))
+            stroke_w = max(w_mm, h_mm)
+            pol = "DARK" if polarity_dark else "CLEAR"
             if interp_mode == 1:
                 segments.append(
                     OutlineSegment(
@@ -945,6 +1298,19 @@ def parse_gerber_geometry(
                         end_mm=(_r_mm(tx), _r_mm(ty)),
                     )
                 )
+                if collect_draw_ops:
+                    draw_ops.append(
+                        GerberDrawOp(
+                            kind="line",
+                            polarity=pol,
+                            x0_mm=_r_mm(cur_x),
+                            y0_mm=_r_mm(cur_y),
+                            x1_mm=_r_mm(tx),
+                            y1_mm=_r_mm(ty),
+                            width_mm=stroke_w,
+                            shape=sh,
+                        )
+                    )
                 _expand_bbox(cur_x, cur_y, tx, ty)
             else:
                 clockwise = interp_mode == 2
@@ -966,6 +1332,19 @@ def parse_gerber_geometry(
                         direction=direction,
                     )
                 )
+                if collect_draw_ops:
+                    arc_pts = [(cur_x, cur_y)] + _tessellate_arc_pts(
+                        (cur_x, cur_y), (tx, ty), (cx, cy), radius, direction
+                    )
+                    draw_ops.append(
+                        GerberDrawOp(
+                            kind="arc",
+                            polarity=pol,
+                            width_mm=stroke_w,
+                            shape=sh,
+                            points_mm=tuple((_r_mm(px), _r_mm(py)) for px, py in arc_pts),
+                        )
+                    )
                 ax0, ay0, ax1, ay1 = _arc_bbox(
                     (cur_x, cur_y), (tx, ty), (cx, cy), radius, direction
                 )
@@ -973,8 +1352,9 @@ def parse_gerber_geometry(
             cur_x, cur_y = tx, ty
         elif d_op == 3:
             cur_x, cur_y = tx, ty
+            w_mm, h_mm, sh = all_apertures.get(cur_dcode, (0.0, 0.0, "unknown"))
+            _emit_flash_draw_ops(cur_x, cur_y, w_mm, h_mm, sh)
             if polarity_dark:
-                w_mm, h_mm, sh = all_apertures.get(cur_dcode, (0.0, 0.0, "unknown"))
                 flashes.append(
                     GerberFlash(
                         x_mm=_r_mm(cur_x),
@@ -990,7 +1370,7 @@ def parse_gerber_geometry(
     bbox = None
     if min_x < float("inf"):
         bbox = (_r_mm(min_x), _r_mm(min_y), _r_mm(max_x), _r_mm(max_y))
-    return unit, segments, flashes, bbox
+    return unit, segments, flashes, bbox, draw_ops
 
 
 def _parse_excellon_coord(
@@ -1472,6 +1852,9 @@ def load_fabrication_package(
         "top_paste": [],
         "bottom_paste": [],
     }
+    copper_ops_by_layer: dict[str, list[GerberDrawOp]] = {}
+    copper_bboxes_mm: dict[str, tuple[float, float, float, float]] = {}
+    inner_copper_raw: dict[str, tuple[list[GerberDrawOp], tuple[float, float, float, float] | None]] = {}
     outline_segments: list[OutlineSegment] = []
     outline_points: list[tuple[float, float]] = []
     outline_bbox_mm: tuple[float, float, float, float] | None = None
@@ -1533,6 +1916,28 @@ def load_fabrication_package(
                     outline_segments = segs
                     outline_points = _outline_points_from_segments(segs)
                     outline_bbox_mm = bbox
+            elif role in {"top_copper", "bottom_copper", "inner_copper"}:
+                if role == "top_copper" and "top" in copper_ops_by_layer:
+                    continue
+                if role == "bottom_copper" and "bottom" in copper_ops_by_layer:
+                    continue
+                if role == "inner_copper" and rel in inner_copper_raw:
+                    continue
+                text = file_path.read_text(encoding="utf-8", errors="replace")
+                unit, _, _, bbox, draw_ops = parse_gerber_full(
+                    text, use_gerbonara_path=file_path, collect_draw_ops=True
+                )
+                units_seen.append(unit)
+                if role == "top_copper":
+                    copper_ops_by_layer["top"] = draw_ops
+                    if bbox is not None:
+                        copper_bboxes_mm["top"] = bbox
+                elif role == "bottom_copper":
+                    copper_ops_by_layer["bottom"] = draw_ops
+                    if bbox is not None:
+                        copper_bboxes_mm["bottom"] = bbox
+                elif role == "inner_copper":
+                    inner_copper_raw[rel] = (draw_ops, bbox)
             elif role in {"top_mask", "bottom_mask", "top_paste", "bottom_paste"}:
                 text = file_path.read_text(encoding="utf-8", errors="replace")
                 unit, _, flashes, _ = parse_gerber_geometry(text, use_gerbonara_path=file_path)
@@ -1570,7 +1975,15 @@ def load_fabrication_package(
             elif role == "cpl_file" and not cpl_rows:
                 cpl_rows = _parse_cpl_file(file_path)
 
-        files_index["inner_coppers"] = sorted(inner_copper_candidates, key=_inner_layer_sort_key)
+        sorted_inners = sorted(inner_copper_candidates, key=_inner_layer_sort_key)
+        files_index["inner_coppers"] = sorted_inners
+        for idx, rel_inner in enumerate(sorted_inners, start=1):
+            if rel_inner in inner_copper_raw:
+                ops_inner, bbox_inner = inner_copper_raw[rel_inner]
+                layer_key = f"inner{idx}"
+                copper_ops_by_layer[layer_key] = ops_inner
+                if bbox_inner is not None:
+                    copper_bboxes_mm[layer_key] = bbox_inner
 
     # Deduplicate drill_pth_via hits already covered by drill_pth
     pth_via_deduped_count = 0
@@ -1606,6 +2019,8 @@ def load_fabrication_package(
         outline_points=outline_points,
         outline_bbox_mm=outline_bbox_mm,
         flashes_by_layer=flashes_by_layer,
+        copper_ops_by_layer=copper_ops_by_layer,
+        copper_bboxes_mm=copper_bboxes_mm,
         drills_pth=drills_pth,
         drills_npth=drills_npth,
         pth_via_deduped_count=pth_via_deduped_count,
