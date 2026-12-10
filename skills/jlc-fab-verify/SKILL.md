@@ -42,10 +42,10 @@ Do NOT dump raw Gerber/BOM files into context. Read `root_cause_groups[]` in `ag
 - `affected_locations_mm`: exact `(x, y)` mm coordinates and `expected` vs `actual`
 - `remediation_steps` & `easyeda_pro_target`: where to fix (`pcb`, `schematic`, or `export`)
 
-For deeper raw evidence on a specific defect, call `explain_finding(report_dir, finding_id=...)` (optionally re-run with `overlay_format="png"` to generate zoomed `crops/*.png`).
+For deeper raw evidence on a specific defect, call `explain_finding(report_dir, finding_id=...)` (optionally re-run with `overlay_format="png"` to generate zoomed `crops/*.png`), or call `locate_finding_in_easyeda(report_dir, finding_id=...)` to highlight/zoom the defect read-only inside an active EasyEDA Pro session (`dry_run=True` returns the JS snippet if no GUI is open).
 
 ### Step 4: Fix in EasyEDA Pro & Re-Export
-Guide or apply the fix in EasyEDA Pro (`pcb`, `schematic`, or `export` dialog) and re-export the updated Gerber/Drill/BOM/CPL package cleanly.
+Guide or apply the fix in EasyEDA Pro (`pcb`, `schematic`, or `export` dialog) — optionally using `locate_finding_in_easyeda` to focus the target component, net, or region — and re-export the updated Gerber/Drill/BOM/CPL package cleanly.
 
 ### Step 5: Closed-Loop Re-Verification
 Run `verify_fab_package` into a new `after_report_dir`, then call `compare_verification_runs(before_report_dir, after_report_dir)`:

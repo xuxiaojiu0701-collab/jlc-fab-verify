@@ -607,6 +607,48 @@ def mutate_bom_xlsx_remove_designator(raw_bytes: bytes, designator: str) -> byte
     return buf.getvalue()
 
 
+def mutate_cpl_remove_designators(raw_bytes: bytes, designators: set[str] | tuple[str, ...] | list[str]) -> bytes:
+    """Remove rows matching any designator in `designators` from a CPL CSV/TSV."""
+    targets = {str(d).strip() for d in designators}
+    enc = _detect_text_encoding(raw_bytes)
+    text = raw_bytes.decode(enc)
+    lines = text.splitlines()
+    if not lines:
+        raise ValueError("Empty CPL file.")
+    delim = "\t" if "\t" in lines[0] else ","
+    headers = [_strip_quotes(h)[0].lower() for h in lines[0].split(delim)]
+    try:
+        des_idx = next(i for i, h in enumerate(headers) if h in {"designator", "ref", "reference"})
+    except StopIteration as exc:
+        raise ValueError(f"CPL missing Designator column: {headers}") from exc
+
+    kept: list[str] = [lines[0]]
+    removed_count = 0
+    for ln in lines[1:]:
+        if not ln.strip():
+            continue
+        parts = ln.split(delim)
+        if len(parts) > des_idx:
+            cur_des, _ = _strip_quotes(parts[des_idx])
+            if cur_des in targets:
+                removed_count += 1
+                continue
+        kept.append(ln)
+
+    if removed_count == 0:
+        raise ValueError(f"None of designators {sorted(targets)} found in CPL.")
+    trailing = "\n" if text.endswith("\n") else ""
+    return ("\n".join(kept) + trailing).encode(enc)
+
+
+def mutate_bom_xlsx_remove_designators(raw_bytes: bytes, designators: set[str] | tuple[str, ...] | list[str]) -> bytes:
+    """Remove multiple designators sequentially from an .xlsx BOM."""
+    out = raw_bytes
+    for des in designators:
+        out = mutate_bom_xlsx_remove_designator(out, des)
+    return out
+
+
 def build_mutated_zip(
     base_zip: Path,
     dest_zip: Path,
@@ -622,43 +664,77 @@ def build_mutated_zip(
     pygerber_checked = 0
     validate_pg = (pygerber_mode == "on") or (pygerber_mode == "auto" and _pygerber_available())
 
-    with zipfile.ZipFile(base_zip, "r") as zin, zipfile.ZipFile(dest_zip, "w", zipfile.ZIP_DEFLATED) as zout:
-        for info in zin.infolist():
-            raw = zin.read(info.filename)
-            low = info.filename.lower()
-            if low.endswith(".zip"):
-                inner_files: dict[str, bytes] = {}
-                order: list[str] = []
-                with zipfile.ZipFile(io.BytesIO(raw), "r") as nzin:
-                    for ninfo in nzin.infolist():
-                        if ninfo.filename in drop_set:
-                            continue
-                        order.append(ninfo.filename)
-                        inner_files[ninfo.filename] = nzin.read(ninfo.filename)
+    with zipfile.ZipFile(base_zip, "r") as zin:
+        infos = zin.infolist()
+        has_nested_zip = any(info.filename.lower().endswith(".zip") for info in infos)
+        top_entries: list[tuple[str, bytes]] = [(info.filename, zin.read(info.filename)) for info in infos]
 
-                before_hashes = {k: hashlib.sha256(v).digest() for k, v in inner_files.items()}
-                if nested_mutator is not None:
-                    nested_mutator(inner_files)
+    if has_nested_zip:
+        with zipfile.ZipFile(dest_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+            for fname, raw in top_entries:
+                low = fname.lower()
+                if low.endswith(".zip"):
+                    inner_files: dict[str, bytes] = {}
+                    order: list[str] = []
+                    with zipfile.ZipFile(io.BytesIO(raw), "r") as nzin:
+                        for ninfo in nzin.infolist():
+                            if ninfo.filename in drop_set:
+                                continue
+                            order.append(ninfo.filename)
+                            inner_files[ninfo.filename] = nzin.read(ninfo.filename)
 
-                inner_buf = io.BytesIO()
-                with zipfile.ZipFile(inner_buf, "w", zipfile.ZIP_DEFLATED) as nzout:
-                    for fname in order:
-                        payload = inner_files[fname]
-                        if (
-                            validate_pg
-                            and payload != before_hashes.get(fname)
-                            and hashlib.sha256(payload).digest() != before_hashes.get(fname)
-                            and Path(fname).suffix.lower() in GERBER_EXTS
-                        ):
-                            validate_gerber_with_pygerber(payload.decode("utf-8"))
-                            pygerber_checked += 1
-                        nzout.writestr(fname, payload)
-                raw = inner_buf.getvalue()
-            elif (low.startswith("pick") or "cpl" in low) and low.endswith(".csv") and cpl_mutator is not None:
+                    before_hashes = {k: hashlib.sha256(v).digest() for k, v in inner_files.items()}
+                    if nested_mutator is not None:
+                        nested_mutator(inner_files)
+
+                    inner_buf = io.BytesIO()
+                    with zipfile.ZipFile(inner_buf, "w", zipfile.ZIP_DEFLATED) as nzout:
+                        for inner_name in order:
+                            payload = inner_files[inner_name]
+                            if (
+                                validate_pg
+                                and hashlib.sha256(payload).digest() != before_hashes.get(inner_name)
+                                and Path(inner_name).suffix.lower() in GERBER_EXTS
+                            ):
+                                validate_gerber_with_pygerber(payload.decode("utf-8"))
+                                pygerber_checked += 1
+                            nzout.writestr(inner_name, payload)
+                    raw = inner_buf.getvalue()
+                elif (low.startswith("pick") or "cpl" in low) and low.endswith(".csv") and cpl_mutator is not None:
+                    raw = cpl_mutator(raw)
+                elif "bom" in low and low.endswith(".xlsx") and bom_mutator is not None:
+                    raw = bom_mutator(raw)
+                zout.writestr(fname, raw)
+    else:
+        flat_files: dict[str, bytes] = {}
+        flat_order: list[str] = []
+        before_hashes = {}
+        for fname, raw in top_entries:
+            if fname in drop_set:
+                continue
+            low = fname.lower()
+            if (low.startswith("pick") or "cpl" in low) and low.endswith(".csv") and cpl_mutator is not None:
                 raw = cpl_mutator(raw)
             elif "bom" in low and low.endswith(".xlsx") and bom_mutator is not None:
                 raw = bom_mutator(raw)
-            zout.writestr(info.filename, raw)
+            flat_order.append(fname)
+            flat_files[fname] = raw
+            before_hashes[fname] = hashlib.sha256(raw).digest()
+
+        if nested_mutator is not None:
+            nested_mutator(flat_files)
+
+        with zipfile.ZipFile(dest_zip, "w", zipfile.ZIP_DEFLATED) as zout:
+            for fname in flat_order:
+                payload = flat_files[fname]
+                if (
+                    validate_pg
+                    and hashlib.sha256(payload).digest() != before_hashes.get(fname)
+                    and Path(fname).suffix.lower() in GERBER_EXTS
+                ):
+                    validate_gerber_with_pygerber(payload.decode("utf-8"))
+                    pygerber_checked += 1
+                zout.writestr(fname, payload)
 
     return {"pygerber_checked_files": pygerber_checked}
 
@@ -1344,11 +1420,249 @@ def _apply_move_npth(files: dict[str, bytes], x_mm: float, y_mm: float) -> None:
     files["Drill_PTH_Through.DRL"] = new_pth.encode("utf-8")
 
 
+def _make_board_c_cases(board_dir: Path) -> tuple[list[MutationCaseSpec], list[MutationCaseSpec]]:
+    dnp_lite = ("C1", "R1", "R2")
+    cases: list[MutationCaseSpec] = [
+        MutationCaseSpec(
+            case_id="BC01_lite_mismatch_default_pack",
+            defect_class="bom_dnp",
+            description="Run --variant lite on default package -> catch R1/R2/C1 DNP leak in BOM & CPL",
+            is_core_fatal=True,
+            expected_exit_code=EXIT_DEFECT,
+            variant="lite",
+            primary_matcher=lambda f: (
+                f["check_type"] == "bom_cpl"
+                and f["severity"] == "fatal"
+                and bool(set(f.get("designators") or []) & {"C1", "R1", "R2"})
+                and "DNP" in f["actual"]
+            ),
+            causal_matcher=lambda f: (
+                f["check_type"] == "bom_cpl"
+                and f["severity"] == "error"
+                and bool(set(f.get("designators") or []) & {"C1", "R1", "R2"})
+                and "DNP" in f["actual"]
+            ),
+        ),
+        MutationCaseSpec(
+            case_id="BC02_lite_clean_derived_pack",
+            defect_class="bom_dnp",
+            description="Verify derived lite clean export (R1/R2/C1 removed from BOM+CPL) passes --variant lite cleanly",
+            is_core_fatal=True,
+            expected_exit_code=EXIT_PASS,
+            variant="lite",
+            bom_mutator=lambda raw: mutate_bom_xlsx_remove_designators(raw, dnp_lite),
+            cpl_mutator=lambda raw: mutate_cpl_remove_designators(raw, dnp_lite),
+            primary_matcher=lambda _f: False,
+        ),
+        MutationCaseSpec(
+            case_id="BC03_default_vs_lite_pack",
+            defect_class="bom_dnp",
+            description="Run --variant default on lite package -> catch missing R1/R2/C1 in BOM & CPL",
+            is_core_fatal=False,
+            expected_exit_code=EXIT_DEFECT,
+            variant="default",
+            bom_mutator=lambda raw: mutate_bom_xlsx_remove_designators(raw, dnp_lite),
+            cpl_mutator=lambda raw: mutate_cpl_remove_designators(raw, dnp_lite),
+            primary_matcher=lambda f: (
+                f["check_type"] == "bom_cpl"
+                and bool(set(f.get("designators") or []) & {"C1", "R1", "R2"})
+                and "missing from" in f["actual"]
+            ),
+        ),
+        MutationCaseSpec(
+            case_id="BC04_lite_single_dnp_leak_r1_cpl",
+            defect_class="bom_dnp",
+            description="Remove C1/R1/R2 from BOM and C1/R2 from CPL while leaving R1 in CPL under --variant lite",
+            is_core_fatal=True,
+            expected_exit_code=EXIT_DEFECT,
+            variant="lite",
+            bom_mutator=lambda raw: mutate_bom_xlsx_remove_designators(raw, dnp_lite),
+            cpl_mutator=lambda raw: mutate_cpl_remove_designators(raw, ("C1", "R2")),
+            primary_matcher=lambda f: (
+                f["check_type"] == "bom_cpl"
+                and f["severity"] == "fatal"
+                and "R1" in (f.get("designators") or [])
+                and "DNP" in f["actual"]
+            ),
+        ),
+    ]
+    return cases, []
+
+
+def _make_board_a_cases(board_dir: Path) -> tuple[list[MutationCaseSpec], list[MutationCaseSpec]]:
+    project_dir = board_dir / "project"
+    dt = extract_design_truth(project_dir)
+    pads_by_key = {(str(p["designator"]), str(p["pad_number"])): p for p in dt["pads"]}
+    pkg_idx = align_package_to_truth(
+        dt,
+        __import__("jlc_fab_verify.fab_parser", fromlist=["load_fabrication_package"]).load_fabrication_package(
+            board_dir / "fab_clean.zip"
+        ),
+    )
+    al = pkg_idx["alignment"]
+    dx, dy = float(al["dx_mm"]), float(al["dy_mm"])
+
+    p_c1_1 = pads_by_key[("C1", "1")]
+    p_c1_2 = pads_by_key[("C1", "2")]
+    p_r6_1 = pads_by_key[("R6", "1")]
+    p_r6_2 = pads_by_key[("R6", "2")]
+    pth_pad = next(p for p in dt["pads"] if float(p.get("hole_diameter_mm") or 0.0) > 0 and p.get("is_plated"))
+
+    def _mutate_gerber(filename: str, fn: Callable[[str], str]) -> Callable[[dict[str, bytes]], None]:
+        def _apply(files: dict[str, bytes]) -> None:
+            files[filename] = fn(files[filename].decode("utf-8")).encode("utf-8")
+
+        return _apply
+
+    def _mutate_pth(fn: Callable[[str], tuple[str, int]]) -> Callable[[dict[str, bytes]], None]:
+        def _apply(files: dict[str, bytes]) -> None:
+            new_txt, cnt = fn(files["Drill_PTH_Through.DRL"].decode("utf-8"))
+            if cnt == 0:
+                raise ValueError("Expected Board-A PTH drill mutation hit >= 1.")
+            files["Drill_PTH_Through.DRL"] = new_txt.encode("utf-8")
+
+        return _apply
+
+    # Natural GND/VCC unrouted ratlines already exist in Board-A's original .epcb2
+    natural_open = lambda f: (  # noqa: E731
+        f["check_type"] == "net_open" and set(f.get("net_names") or []) <= {"GND", "VCC"}
+    )
+
+    cases: list[MutationCaseSpec] = [
+        MutationCaseSpec(
+            case_id="BA01_drill_delete_pth",
+            defect_class="drill_delete",
+            description="Delete Board-A 0.9144mm PTH hole",
+            is_core_fatal=True,
+            expected_exit_code=EXIT_DEFECT,
+            nested_mutator=_mutate_pth(
+                lambda txt, x=pth_pad["x_mm"] - dx, y=pth_pad["y_mm"] - dy: mutate_excellon_delete_hole(txt, x, y)
+            ),
+            primary_matcher=lambda f, p=pth_pad: (
+                f["check_type"] == "drill"
+                and f["severity"] == "fatal"
+                and "Missing PTH" in f["actual"]
+                and _near_xy(f, p["x_mm"], p["y_mm"])
+            ),
+            causal_matcher=natural_open,
+        ),
+        MutationCaseSpec(
+            case_id="BA02_drill_enlarge_pth",
+            defect_class="drill_enlarge",
+            description="Enlarge Board-A 0.9144mm PTH hole by +0.30mm",
+            is_core_fatal=True,
+            expected_exit_code=EXIT_DEFECT,
+            nested_mutator=_mutate_pth(
+                lambda txt, x=pth_pad["x_mm"] - dx, y=pth_pad["y_mm"] - dy: mutate_excellon_enlarge_hole(txt, x, y, 0.30)
+            ),
+            primary_matcher=lambda f, p=pth_pad: (
+                f["check_type"] == "drill"
+                and _near_xy(f, p["x_mm"], p["y_mm"])
+                and ("diameter" in f["actual"].lower() or "annular" in f["actual"].lower())
+            ),
+            causal_matcher=natural_open,
+        ),
+        MutationCaseSpec(
+            case_id="BA03_cpl_rotate_90_l1",
+            defect_class="cpl_rotate_90",
+            description="Rotate L1 by +90 deg in Board-A CPL",
+            is_core_fatal=True,
+            expected_exit_code=EXIT_DEFECT,
+            cpl_mutator=lambda raw: mutate_cpl_rotate_component(raw, "L1", 90.0),
+            primary_matcher=lambda f: (
+                f["check_type"] == "cpl"
+                and f["severity"] == "fatal"
+                and "L1" in (f.get("designators") or [])
+            ),
+            causal_matcher=natural_open,
+        ),
+        MutationCaseSpec(
+            case_id="BA04_mask_delete_c1_2",
+            defect_class="mask_delete",
+            description="Delete C1:2 solder mask opening in Board-A GTS",
+            is_core_fatal=False,
+            expected_exit_code=EXIT_DEFECT,
+            nested_mutator=_mutate_gerber(
+                "Gerber_TopSolderMaskLayer.GTS",
+                lambda txt, p=p_c1_2: mutate_gerber_delete_flash_or_region(
+                    txt, p["x_mm"] - dx, p["y_mm"] - dy, tol_mm=0.10
+                ),
+            ),
+            primary_matcher=lambda f: (
+                f["check_type"] == "pad_mask"
+                and f["severity"] == "fatal"
+                and "C1" in (f.get("designators") or [])
+            ),
+            causal_matcher=natural_open,
+        ),
+        MutationCaseSpec(
+            case_id="BA05_stencil_delete_c1_2",
+            defect_class="stencil_delete",
+            description="Delete C1:2 paste opening in Board-A GTP",
+            is_core_fatal=False,
+            expected_exit_code=EXIT_DEFECT,
+            nested_mutator=_mutate_gerber(
+                "Gerber_TopPasteMaskLayer.GTP",
+                lambda txt, p=p_c1_2: mutate_gerber_delete_flash_or_region(
+                    txt, p["x_mm"] - dx, p["y_mm"] - dy, tol_mm=0.10
+                ),
+            ),
+            primary_matcher=lambda f: (
+                f["check_type"] == "stencil"
+                and f["severity"] == "error"
+                and "C1" in (f.get("designators") or [])
+            ),
+            causal_matcher=natural_open,
+        ),
+        MutationCaseSpec(
+            case_id="BA06_copper_short_r6",
+            defect_class="copper_short",
+            description="Bridge R6:1 (GND) and R6:2 (VCC) in Board-A TopLayer.GTL",
+            is_core_fatal=True,
+            expected_exit_code=EXIT_DEFECT,
+            nested_mutator=_mutate_gerber(
+                "Gerber_TopLayer.GTL",
+                lambda txt: mutate_gerber_add_bridge(
+                    txt,
+                    p_r6_1["x_mm"] - dx,
+                    p_r6_1["y_mm"] - dy,
+                    p_r6_2["x_mm"] - dx,
+                    p_r6_2["y_mm"] - dy,
+                ),
+            ),
+            primary_matcher=lambda f: (
+                f["check_type"] == "net_short"
+                and f["severity"] == "fatal"
+                and {"GND", "VCC"} <= set(f.get("net_names") or [])
+            ),
+            causal_matcher=natural_open,
+        ),
+    ]
+    return cases, []
+
+
 BOARD_CONFIGS: dict[str, dict[str, Any]] = {
     "board_b_4layer": {
         "dir": ROOT_DIR / "examples" / "board_b_4layer",
+        "zip_name": "fab_clean.zip",
         "build_cases": _make_board_b_cases,
-    }
+        "require_min_24": True,
+        "allow_natural_net_open": False,
+    },
+    "board_c_variant": {
+        "dir": ROOT_DIR / "examples" / "board_c_variant",
+        "zip_name": "fab_default_clean.zip",
+        "build_cases": _make_board_c_cases,
+        "require_min_24": False,
+        "allow_natural_net_open": False,
+    },
+    "board_a_2layer": {
+        "dir": ROOT_DIR / "examples" / "board_a_2layer",
+        "zip_name": "fab_clean.zip",
+        "build_cases": _make_board_a_cases,
+        "require_min_24": False,
+        "allow_natural_net_open": True,
+    },
 }
 
 
@@ -1361,11 +1675,12 @@ def run_single_mutation_case(
     board_dir: Path,
     spec: MutationCaseSpec,
     *,
+    base_zip_name: str = "fab_clean.zip",
     pygerber_mode: str = "auto",
 ) -> MutationCaseResult:
     """Build mutated temporary inputs, execute run_verification(), and score findings."""
     base_project = board_dir / "project"
-    base_zip = board_dir / "fab_clean.zip"
+    base_zip = board_dir / base_zip_name
 
     with tempfile.TemporaryDirectory(prefix=f"jlc_mut_{spec.case_id}_") as tmp:
         tmp_path = Path(tmp)
@@ -1408,17 +1723,27 @@ def run_single_mutation_case(
         primary_hits = 0
         causal_hits = 0
         unexpected: list[str] = []
-        for f in findings:
-            if spec.primary_matcher(f):
-                primary_hits += 1
-            elif spec.causal_matcher is not None and spec.causal_matcher(f):
-                causal_hits += 1
-            else:
-                unexpected.append(
-                    f"{f.get('check_type')}/{f.get('severity')}: {f.get('designators')} {f.get('net_names')} - {f.get('actual')}"
-                )
-
-        recalled = (exit_code == spec.expected_exit_code) and (primary_hits >= 1)
+        if spec.expected_exit_code == EXIT_PASS:
+            for f in findings:
+                if spec.causal_matcher is not None and spec.causal_matcher(f):
+                    causal_hits += 1
+                else:
+                    unexpected.append(
+                        f"{f.get('check_type')}/{f.get('severity')}: {f.get('designators')} {f.get('net_names')} - {f.get('actual')}"
+                    )
+            recalled = (exit_code == EXIT_PASS) and (len(unexpected) == 0)
+            primary_hits = 1 if recalled else 0
+        else:
+            for f in findings:
+                if spec.primary_matcher(f):
+                    primary_hits += 1
+                elif spec.causal_matcher is not None and spec.causal_matcher(f):
+                    causal_hits += 1
+                else:
+                    unexpected.append(
+                        f"{f.get('check_type')}/{f.get('severity')}: {f.get('designators')} {f.get('net_names')} - {f.get('actual')}"
+                    )
+            recalled = (exit_code == spec.expected_exit_code) and (primary_hits >= 1)
         runtime_ms = float((verify_findings or {}).get("summary", {}).get("runtime_ms") or 0.0)
 
         return MutationCaseResult(
@@ -1451,12 +1776,13 @@ def evaluate_mutation_summary(
     peak_working_set_mb: float,
     total_suite_wall_ms: float,
     pygerber_available: bool,
+    require_min_24: bool = True,
 ) -> dict[str, Any]:
     """Aggregate G6 metrics and verify acceptance gates."""
     total_injected = len(case_results)
     total_tp = sum(1 for r in case_results if r.recalled)
     total_fn = total_injected - total_tp
-    clean_fp = int(clean_baseline.get("findings_count") or 0)
+    clean_fp = int(clean_baseline.get("unexpected_fp_count", clean_baseline.get("findings_count")) or 0)
     case_fp = sum(r.unexpected_fp_count for r in case_results) + sum(r.unexpected_fp_count for r in guard_results)
     total_fp = clean_fp + case_fp
 
@@ -1504,9 +1830,9 @@ def evaluate_mutation_summary(
     gates = {
         "clean_zero_fp": bool(clean_baseline.get("passed")) and clean_fp == 0,
         "readonly_preserved": bool(project_unchanged and package_unchanged),
-        "min_24_injections": total_injected >= 24,
+        "min_24_injections": (total_injected >= 24) if require_min_24 else (total_injected >= 1),
         "overall_recall_ge_95": recall >= 0.95,
-        "core_fatal_recall_100": core_recall == 1.0,
+        "core_fatal_recall_100": (core_recall == 1.0) if core_cases else True,
         "zero_unexpected_fp": total_fp == 0,
         "structural_guards_100": guards_passed,
         "peak_memory_lt_500mb": peak_working_set_mb < 500.0,
@@ -1627,8 +1953,11 @@ def run_mutation_suite(
 
     cfg = BOARD_CONFIGS[board]
     board_dir: Path = cfg["dir"]
+    zip_name = str(cfg.get("zip_name") or "fab_clean.zip")
+    allow_nat_open = bool(cfg.get("allow_natural_net_open", False))
+    require_min_24 = bool(cfg.get("require_min_24", True))
     project_dir = board_dir / "project"
-    package_zip = board_dir / "fab_clean.zip"
+    package_zip = board_dir / zip_name
 
     proj_sha_before = compute_path_sha256(project_dir)
     pkg_sha_before = compute_path_sha256(package_zip)
@@ -1655,23 +1984,36 @@ def run_mutation_suite(
         )
         c_findings = (c_vf or {}).get("findings") or []
         c_summary = (c_vf or {}).get("summary") or {}
+        if allow_nat_open:
+            expected_nat = [
+                f for f in c_findings
+                if f.get("check_type") == "net_open" and set(f.get("net_names") or []) <= {"GND", "VCC"}
+            ]
+            unexpected_base = len(c_findings) - len(expected_nat)
+            base_passed = (c_code == EXIT_DEFECT and len(expected_nat) == 2 and unexpected_base == 0)
+        else:
+            unexpected_base = len(c_findings)
+            base_passed = (c_code == EXIT_PASS and c_summary.get("status") == "pass" and len(c_findings) == 0)
         clean_baseline = {
-            "case_id": "N00_board_b_clean",
-            "passed": (c_code == EXIT_PASS and c_summary.get("status") == "pass" and len(c_findings) == 0),
+            "case_id": f"N00_{board}_clean",
+            "passed": base_passed,
             "exit_code": c_code,
             "findings_count": len(c_findings),
+            "unexpected_fp_count": unexpected_base,
             "runtime_ms": float(c_summary.get("runtime_ms") or 0.0),
             "peak_memory_mb": float(c_summary.get("peak_memory_mb") or 0.0),
             "contracts_valid": contracts_ok,
         }
 
-    # 2. 8-class injections + structural guards
+    # 2. Injections + structural guards
     case_specs, guard_specs = cfg["build_cases"](board_dir)
     case_results = [
-        run_single_mutation_case(board_dir, spec, pygerber_mode=pygerber_mode) for spec in case_specs
+        run_single_mutation_case(board_dir, spec, base_zip_name=zip_name, pygerber_mode=pygerber_mode)
+        for spec in case_specs
     ]
     guard_results = [
-        run_single_mutation_case(board_dir, spec, pygerber_mode=pygerber_mode) for spec in guard_specs
+        run_single_mutation_case(board_dir, spec, base_zip_name=zip_name, pygerber_mode=pygerber_mode)
+        for spec in guard_specs
     ]
 
     total_wall_ms = (time.perf_counter() - t_suite_start) * 1000.0
@@ -1689,6 +2031,7 @@ def run_mutation_suite(
         peak_working_set_mb=peak_ws_mb,
         total_suite_wall_ms=total_wall_ms,
         pygerber_available=_pygerber_available(),
+        require_min_24=require_min_24,
     )
 
     if out_dir is not None:
@@ -1707,7 +2050,11 @@ def run_mutation_suite(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run G6 8-class mutation suite & benchmark.")
-    parser.add_argument("--board", default="board_b_4layer", choices=sorted(BOARD_CONFIGS))
+    parser.add_argument(
+        "--board",
+        default="board_b_4layer",
+        choices=sorted(list(BOARD_CONFIGS.keys()) + ["all"]),
+    )
     parser.add_argument("--out", type=Path, default=None, help="Output directory for JSON/Markdown reports.")
     parser.add_argument(
         "--validate-pygerber",
@@ -1717,13 +2064,45 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    summary = run_mutation_suite(
-        board=args.board,
-        out_dir=args.out,
-        pygerber_mode=args.validate_pygerber,
-    )
-    print(_render_markdown_report(summary))
-    return 0 if summary["passed"] else 1
+    if args.board != "all":
+        summary = run_mutation_suite(
+            board=args.board,
+            out_dir=args.out,
+            pygerber_mode=args.validate_pygerber,
+        )
+        print(_render_markdown_report(summary))
+        return 0 if summary["passed"] else 1
+
+    boards = ["board_b_4layer", "board_c_variant", "board_a_2layer"]
+    summaries: list[dict[str, Any]] = []
+    md_parts: list[str] = ["# G6 Multi-Board Mutation Suite Summary\n"]
+    for bname in boards:
+        sub_out = (args.out / bname) if args.out is not None else None
+        res = run_mutation_suite(
+            board=bname,
+            out_dir=sub_out,
+            pygerber_mode=args.validate_pygerber,
+        )
+        summaries.append(res)
+        md_parts.append(_render_markdown_report(res))
+
+    all_passed = all(bool(s.get("passed")) for s in summaries)
+    combined = {
+        "schema_version": "1.0",
+        "board": "all",
+        "passed": all_passed,
+        "boards": {s["board"]: s for s in summaries},
+    }
+    combined_md = "\n---\n\n".join(md_parts)
+    if args.out is not None:
+        args.out.mkdir(parents=True, exist_ok=True)
+        (args.out / "mutation_report_all.json").write_text(
+            json.dumps(combined, indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        (args.out / "mutation_report_all.md").write_text(combined_md, encoding="utf-8")
+    print(combined_md)
+    return 0 if all_passed else 1
 
 
 if __name__ == "__main__":

@@ -1,8 +1,12 @@
 # jlc-fab-verify — 以 `.eprj3` 为设计意图真值的嘉立创生产包跨源一致性核验引擎
 
-> `#嘉立创EDA AI生态热身赛` | 工具生态赛道（制造几何反向提取与生产包一致性核验引擎）
+[![Fab Verify CI](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml/badge.svg)](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro-.eprj3%20V4.1.70%2B-orange)
+![Track](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%20AI%E7%94%9F%E6%80%81%E7%83%AD%E8%BA%AB%E8%B5%9B-%E5%B7%A5%E5%85%B7%E7%94%9F%E6%80%81%E8%B5%9B%E9%81%93-red)
 
-`jlc-fab-verify` 是一款面向嘉立创 EDA 专业版（`.eprj3`）的**纯只读、零 GUI 依赖**跨源生产包一致性核验引擎。它直接以 `.eprj3` 源工程（`.epcb2` / `.evar`）为设计意图真值，对导出的 Gerber、Excellon 钻孔、钢网、BOM 与 CPL 进行跨源等价核验与 1-bit 无抗锯齿连通域检查，拦截打样与 SMT 贴片前的致命生产错漏。
+`jlc-fab-verify` 是一款面向嘉立创 EDA 专业版（`.eprj3`）的**纯只读、零 GUI 依赖、100% 确定性**跨源生产包一致性核验引擎。它直接以 `.eprj3` 源工程（`.epcb2` / `.esch2` / `.evar`）为设计意图真值，对导出的 Gerber RS-274X、Excellon 钻孔（含 `G85` 槽孔与负片内电层）、钢网开孔、BOM `.xlsx` 与 UTF-16 CPL 进行反向几何提取、反作弊刚体配准与 1-bit 无抗锯齿光栅连通域重建，在打样与 SMT 贴片下单前拦截致命交付错漏，并通过单文件交互式 `report.html`、EasyEDA Pro 原生扩展（`.eext` + `jlc-verify-bridge`）与原生 MCP Server（`jlc-verify-mcp`）打通人工复检与 AI Agent 闭环修复。
 
 ---
 
@@ -12,33 +16,207 @@
 
 - **EasyEDA Pro DRC** 证明的是：**「你在软件里画的图符合设计规则」**（仅在导出前做内部自查）。
 - **嘉立创下单页 DFM** 证明的是：**「你上传的 Gerber 满足工厂工艺下限」**（不知道你的原始设计意图，只能按上传文件做工艺检查）。
-- **`jlc-fab-verify`** 证明的是：**「你最终打包发给工厂的 Gerber + 钻孔 + BOM + CPL，100% 忠实还原了 `.eprj3` 设计真值」**。
+- **`jlc-fab-verify`** 证明的是：**「你最终打包发给工厂的 Gerber + 钻孔 + 钢网 + BOM + CPL，100% 忠实还原了 `.eprj3` 设计真值」**。
 
 | 常见翻车场景（打板 / 贴片直接报废） | EasyEDA DRC | 嘉立创 DFM | `jlc-fab-verify` | 职责差异说明 |
 | :--- | :---: | :---: | :---: | :--- |
 | **混包 / 忘重导**：改了 PCB 只重导 Gerber，混入旧版 BOM、CPL 或钻孔 | 查不到 | 查不到 | **能查** | DRC 不看导出文件；DFM 不知道哪个版本才是设计真值 |
 | **导出弹窗误操作**：漏勾内电层 / 阻焊 / 钢网层，或误开镜像与缩放 | 查不到 | 部分漏层可能放行 | **能查** | DRC 运行在导出之前，管不到导出器配置与打包结果 |
-| **BOM ↔ CPL ↔ PCB 错配**：BOM 漏位号，或 DNP 器件仍留在 CPL 里被贴片厂照贴 | 查不到 | 查不到 | **能查** | PCB DRC 不管 BOM / CPL 表格与 `.evar` 变体穿透 |
-| **CPL 旋转角 / 坐标 / 正反面偏错**：坐标文件里的角度或坐标与设计不一致 | 查不到 | 查不到 | **能查** | 需与 `.epcb2` 器件中心及 1 脚焊盘真实变换交叉比对 |
-| **槽孔 / 钻孔导出异常**：Type-C `G85` 槽孔丢失、PTH/NPTH 分错、孔径漂移 | 查不到 | 查不到（按文件照钻） | **能查** | 需解析 `.DRL` 并反向对齐 `.epcb2` 焊盘与过孔 |
-| **阻焊 / 钢网实际开窗缺失**：导出的 `GTS` / `GTP` 漏开窗或面积严重缩水 | 查不到 | 查不到 | **能查** | DRC 只验规则，不验证最终光绘开窗面积与几何存在性 |
-| **最终铜皮物理断线 / 短路**：忘重铺铜就导出、内层 Anti-pad 或极性导错 | 查不到导出态 | 查不到（无设计网表） | **能查** | 从最终 Gerber + 钻孔 1-bit 光栅化反推连通域，对比 `.epcb2` 网表 |
+| **BOM ↔ CPL ↔ PCB 错配**：BOM 漏位号，或 `.evar` DNP 器件仍留在 CPL 照贴 | 查不到 | 查不到 | **能查** | PCB DRC 不校验 BOM / CPL 表格与 `.evar` 装配变体 |
+| **CPL 旋转角 / 坐标 / 正反面偏错**：坐标或旋转角与设计不一致 | 查不到 | 查不到 | **能查** | 需与 `.epcb2` 封装中心、背面镜像（`x -> -x`）及角度校准交叉比对 |
+| **槽孔 / 钻孔导出异常**：Type-C `G85` 槽孔丢失、PTH/NPTH 分错、孔径漂移 | 查不到 | 查不到（按文件照钻） | **能查** | 需解析 `.DRL`（含 Via 去重）并反向对齐 `.epcb2` 焊盘与过孔 |
+| **阻焊 / 钢网实际开窗缺失**：导出的 `GTS`/`GBS`/`GTP`/`GBP` 漏开窗或桥接 | 查不到 | 查不到 | **能查** | DRC 只验规则，不验证最终光绘开窗面积与存在性 |
+| **最终铜皮物理断线 / 短路**：忘重铺铜导出、内层 Anti-pad 或负片极性导错 | 查不到导出态 | 查不到（无网表） | **能查** | 从最终 Gerber（正/负片）+ PTH 钻孔 1-bit 光栅反推连通域对比网表 |
 | **线宽 / 线距 / 最小孔径 / 丝印压焊盘** | **强项** | **强项** | 不重复造轮子 | 属于设计规则与工艺规范检查，交回 DRC 与 DFM 处理 |
 
 > 在 **AI Agent 自动画板 + CLI 自动导出** 的流水线中，不再有人眼逐层扫 Gerber Viewer 兜底，最危险的正是“软件内 DRC 0 报错、但交付包静默缺层或错包”。`jlc-fab-verify` 正是卡在 CI 与下单前的最后一道自动化 Sign-off 门禁。
 
 ---
 
-## 核心特性与安全铁律
+## 系统架构与交付形态
 
-- **纯只读零污染**：绝不修改源工程目录与输入生产包（校验前后目录/压缩包 SHA-256 100% 不变）；拒绝 `--out` 指向输入目录内部；`.zip` 解压强制防御 Zip Slip（路径穿越）与 Zip Bomb（解压体积超限）。
-- **无头 CI 原生支持**：默认采用 `direct` 模式直接只读解析 `.eprj3` 文件夹中的 `.epcb2`（`head||body|` 多文档记录）与 `.evar` 文件，无需启动桌面编辑器即可在 GitHub Actions Linux Runner 上 100% 离线运行。
-- **反自证刚体配准与动态错误预算**：仅允许刚体变换（平移 + 微小旋转），严禁通过 `> 0.1%` 缩放强行对齐板框；按配准残差动态计算 `threshold_used`。
-- **1-bit 无抗锯齿栅格连通域**：避免抗锯齿灰阶引起细间距伪短路；基于环形采样与并查集防止 4 层板内电层 Anti-pad 误报。
+```mermaid
+flowchart LR
+    PROJ[".eprj3 / .epcb2 / .evar 设计真值"] --> ENG["确定性配准与七维核验引擎"]
+    FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
+    ENG --> CLI["CLI 与无头 CI 门禁 (Exit 0/1/2/3/4)"]
+    ENG --> HTML["单文件交互式 report.html 工作台"]
+    ENG --> EDA["EasyEDA Pro 双模联动 (.eext + jlc-verify-bridge)"]
+    ENG --> MCP["AI Agent 闭环 (jlc-verify-mcp + --report-format agent + SKILL.md)"]
+```
+
+### 核心引擎能力
+
+1. **纯只读真值抽取（`truth_extractor.py`）**：直读 `.epcb2` 多文档 `head||body|` 数据流与 tombstone 语义、嵌入式 `FOOTPRINT` 镜像变换、11 层板框/挖槽圆弧以及原生 `.evar` + `.esch2` 变体 DNP 穿透映射。Board-B（294 器件）与 EasyEDA Pro 真实导出的 CPL 比对误差 `<= 0.0004 mm`。
+2. **全方言生产包解析与反作弊刚体配准（`fab_parser.py` / `aligner.py`）**：原生兼容 EasyEDA Pro `G04 Layer:`、Gerber X2 `%TF.FileFunction` 与 Protel 命名；支持嵌套 Gerber `.zip` 解压、`%AM` 宏（含 Primitive 7 热焊盘与旋转图形）、`G36/G37` 多轮廓区域、`%IPNEG*` / `%TF.FilePolarity,Negative*` 负片极性、Excellon `G85` 槽孔与 `Drill_PTH_Through_Via.DRL` 去重、带横幅 `.xlsx` BOM、UTF-16 LE TSV CPL；严格锁定 `|scale - 1.0| <= 0.001` 与 `max_residual_mm <= 0.05 mm`。
+3. **七维确定性核验与 1-bit 无抗锯齿光栅连通域（`src/jlc_fab_verify/checks/`）**：
+   - `check_outline`（板框几何、挖槽轮廓、2L/4L 铜层完整性）
+   - `check_drill`（PTH/NPTH 分类、孔径、最低环宽、`G85` 槽孔长度与角度）
+   - `check_pad_mask`（焊盘阻焊开窗存在性、面积比与相邻阻焊桥风险）
+   - `check_stencil`（SMD 钢网开孔、分窗栅格面积合计、DNP 禁出开窗）
+   - `check_cpl`（中点/正反面/旋转角偏置规则校准与多行重复拦截）
+   - `check_bom_cpl`（Design truth ↔ BOM ↔ CPL 三向对账及 `.evar` DNP 漏网拦截）
+   - `check_connectivity`（`20 um/px` 粗扫 + `5 um/px` `1px` 重叠瓦片精扫，`LINE_8` 无抗锯齿光栅化，`OpenCV` 与 `Pillow` 双后端，支持 4L 正片与 `%IPNEG*` / `%TF.FilePolarity,Negative*` 负片内电层 Anti-pad / 热焊盘 / 分割平面重建）。
 
 ---
 
-## 退出码规范
+## 实测视觉证据（Board-B 官方 4 层板）
+
+以下图片由 [generate_readme_assets.py](file:///f:/Gemini/EDA1/scripts/generate_readme_assets.py) 在只读模式下基于真实 4 层板 `examples/board_b_4layer` 生成：
+
+| 干净基线叠图（`exit=0`, `0` 缺陷） | 复合缺陷注入整板红框（短路 + 缺孔 + 旋偏） | 局部放大证据裁剪（`U1:32-33` 铜皮桥接） |
+| :---: | :---: | :---: |
+| ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | ![Board-B Defect Overlay](docs/assets/board_b_defect_overlay.png) | ![Board-B Defect Crop](docs/assets/board_b_defect_crop.png) |
+
+- **交互式离线 `report.html` 工作台**（[html_report.py](file:///f:/Gemini/EDA1/src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 双面 SVG 交互视口，滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端联动跳转。
+- **EasyEDA Pro 客户端双模联动**（[eda_bridge.py](file:///f:/Gemini/EDA1/src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](file:///f:/Gemini/EDA1/extensions/easyeda-pro/README.md)）：
+  - **Mode A（原生 `.eext` 扩展）**：在 EasyEDA Pro 扩展管理器导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`，离线载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
+  - **Mode B（`jlc-verify-bridge` + `Run API Gateway`）**：在 `report.html` 或 AI MCP 会话中直接驱动本地回环网桥（`127.0.0.1`），实现从质检报告直达编辑器画布的闭环定位。
+
+---
+
+## 目标验收表（Roadmap & Acceptance Criteria）
+
+### 必达核心目标（G1–G6）
+
+| 编号 | 目标模块 | 验收标准 | 权重 | 实测状态 |
+| :---: | :--- | :--- | :---: | :---: |
+| **G1** | `.eprj3` 纯只读真值抽取与安全边界 | 解析 `.eprj3`/`.epcb2`/`.evar` 输出 Schema v1.0 `design_truth.json`；Board-B 实测误差 `<= 0.0004 mm`；输入 SHA-256 100% 不变；拦截路径冲突与 Zip Slip | 15% | ✅ **已验收** |
+| **G2** | 生产包解析、刚体配准与动态错误预算 | 兼容 `G04` / X2 / Protel、嵌套 `.zip`、Via 去重、`G85` 槽孔、横幅 `.xlsx` 及 UTF-16 TSV CPL；`|scale - 1.0| <= 0.001` 且 `max_residual_mm <= 0.05 mm` | 15% | ✅ **已验收** |
+| **G3** | 七大确定性跨源一致性核验器 | 覆盖板框/层数、钻孔/槽孔、焊盘/阻焊、钢网开孔、CPL 坐标/正反面/旋转角、BOM/CPL/`.evar` 三向对账 | 30% | ✅ **已验收** |
+| **G4** | 2L/4L 1-bit 无抗锯齿光栅连通域核验 | 检出铜层断路（`net_open`）与跨网短接（`net_short`），峰值内存 `< 500 MB` | 15% | ✅ **已验收** |
+| **G5** | 可视化叠图报告与纯离线 CI 门禁 | 输出 `verify_findings.json`、`report.md`、交互式 `report.html`、红框叠图（SVG/PNG）、`crops/*.png` 与 GitHub Actions CI | 10% | ✅ **已验收** |
+| **G6** | 多套开源测试板 + 8 类缺陷注入自测套件 | Board-B 4L 干净基线 0 误报；8 类 27 用例总体召回率 `100%`、6 项核心致命缺陷召回率 `100%`、FP `= 0`；覆盖 Board-A/B/C 多板回归 | 15% | ✅ **已验收** |
+
+### 拓展目标（S1–S2）
+
+| 编号 | 拓展能力 | 实测交付 | 当前状态 |
+| :---: | :--- | :--- | :---: |
+| **S1** | 4 层正/负片内电层连通域与 ROI 精扫 | 支持正片与 `%IPNEG*` / `%TF.FilePolarity,Negative*` 负片热焊盘/Anti-pad/分割平面、`5 um/px` 瓦片 ROI 复核 | ✅ **已验收** |
+| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、`jlc-verify-mcp`（6 工具 + 资源 + 提示词）、`SKILL.md`、交互式 `report.html` + `.eext` + `jlc-verify-bridge` | ✅ **已验收** |
+
+---
+
+## 基准实测矩阵
+
+### 1. 真实开源工程与高复杂度压力测试板
+
+| 工程矩阵 | 层数 / 器件 / 封装特征 | 核验结论与覆盖点 |
+| :--- | :--- | :--- |
+| **Board-A（`board_a_2layer`）** | 2L / 12 SMT / 1 PTH | 精确捕获原板天然 2 处未连完 `net_open`（`GND`/`VCC`），其余 6 项核验 0 误报；6 类注入缺陷 `6/6`（`100%`）召回 |
+| **Board-B（`board_b_4layer`）** | 4L / 294 器件 / 380 过孔 / 4 `G85` 槽孔 | 干净包 `exit=0`、`0 fatal / 0 error / 0 warn`；8 类 27 注入 + 3 结构门禁全部通过 |
+| **Board-C（`board_c_variant`）** | 4L / 原生 `.evar` `lite` 变体（禁装 `C1,R1,R2`） | `default` 干净包 `exit=0`；`--variant lite` 误传默认包拦截 `C1/R1/R2` 漏网；`lite` 干净导出 `exit=0` 通过 |
+| **双面混装 2L 压测板** | 2L / Top+Bottom 镜像旋转（`0°/90°/180°/270°`）+ 挖槽 + `G85` 槽孔 | 干净包 `exit=0`；覆盖背面 CPL 旋偏、正反面误翻、`GBS` 漏开窗、`GBP` 漏钢网、`GBL` 断路/短路 `7/7` 拦截 |
+| **4L 负片内电层压测板** | 4L / `%IPNEG*`（`Inner1`）+ `%TF.FilePolarity,Negative*`（`Inner2` 分割） | 干净包 `exit=0`（OpenCV 与 Pillow 离线回退双后端一致）；精准拦截删 Anti-pad 短路、删热焊盘断路、删分割线短路 |
+| **大尺寸高密度细间距压测板** | `140×90 mm` 4L / `0.40 mm` 间距 QFN + 120+ 过孔 + 负片内电层 | 干净包 `exit=0`（0 伪短路），`Peak Working Set < 500 MB`（实测 `~283 MB`） |
+
+### 2. G6 8 类缺陷注入门禁摘要（Board-B 4L）
+
+- **干净基线**：`exit_code=0`，`findings=0`，Schema v1.0 契约全通过，`project_unchanged=True`，`package_unchanged=True`
+- **注入召回**：`27/27`（`Recall=100.00%`、`Precision=100.00%`、`F1=100.00%`、`FP=0`）
+- **核心 6 类致命缺陷召回**：`18/18`（`100.00%`），结构与反作弊门禁 `3/3 PASS`
+- **资源预算**：Peak Working Set `< 205 MB`（远低于 `< 500 MB` 阈值）
+
+### 3. 多模型生态兼容性套件（`benchmarks/multi_model_eval.py`）
+
+内置统一 5 任务真板与闭环修复评测基准（涵盖 `T1_board_b_clean` 防幻觉、`T2_board_a_net_open`、`T3_board_c_variant_lite`、`T4_board_b_cpl_rot90`、`T5_board_b_compound_fatal`），配置 10 家全球模型厂商协议模板（Google Gemini、OpenAI、Anthropic、DeepSeek、Alibaba Qwen、Moonshot Kimi、Zhipu GLM、MiniMax、xAI Grok、ByteDance Doubao 及本地 Ollama）。
+
+- **离线 CI 确定性基准（`--mode mock`）**：`agent-report` `5/5`（`avg_score=100.0`, `COMPATIBLE`）、`mcp-closed-loop` `5/5`（`avg_score=100.0`, `COMPATIBLE`）。
+- **多厂商实测命令**（配置对应 API Key 环境变量后运行）：
+
+```bash
+PYTHONPATH=src python benchmarks/multi_model_eval.py \
+  --mode live \
+  --eval-protocol mcp-closed-loop \
+  --providers all-configured \
+  --out ./tmp_out/eval_live
+```
+
+---
+
+## 快速开始
+
+### 1. 安装依赖与开发模式安装
+
+```bash
+pip install -r requirements.txt
+pip install -e .
+```
+
+> 核心校验零依赖 GUI 即可运行；`pygerber` / `gerbonara` / `opencv-python-headless` 为增强可选项，未安装时自动无缝切换内置纯 Python RS-274X 与 Pillow 1-bit 回退引擎。
+
+### 2. CLI 一键核验与交互式 `report.html`
+
+```bash
+# 运行真实 4 层参考板 Board-B 并生成交互式 report.html + agent_report.json + 证据叠图
+jlc-verify --project ./examples/board_b_4layer/project \
+           --package ./examples/board_b_4layer/fab_clean.zip \
+           --out ./out/board_b \
+           --variant default
+
+# 若未 pip install -e .，可使用模块方式调用：
+PYTHONPATH=src python -m jlc_fab_verify \
+  --project ./examples/board_c_variant/project \
+  --package ./examples/board_c_variant/fab_default_clean.zip \
+  --variant lite \
+  --out ./out/board_c_lite
+```
+
+输出目录下可直接双击打开 `report.html` 查看双面交互叠图与高清证据裁剪图。
+
+### 3. EasyEDA Pro 客户端双模联动
+
+```bash
+# 方式 A：构建离线扩展 .eext 并在 EasyEDA Pro 扩展管理器导入
+python scripts/build_eext.py
+# 输出：extensions/easyeda-pro/jlc-fab-verify-inspector.eext
+
+# 方式 B：启用 EasyEDA Pro「Run API Gateway (127.0.0.1:49620-49629)」后启动本地只读网桥
+jlc-verify-bridge serve --report ./out/board_b --port 49635
+# CLI 快速探测与干跑测试：
+jlc-verify-bridge status
+jlc-verify-bridge locate --report ./out/board_b --finding-id F-0001 --dry-run
+```
+
+详见 [交互式报告与客户端桥接指南](docs/INTERACTIVE_REPORT_AND_EDA_BRIDGE.md)。
+
+### 4. AI Agent 与原生 MCP 闭环接入
+
+- **MCP Server（`jlc-verify-mcp`）**：提供 6 个工具（`verify_fab_package`、`inspect_project_variants`、`explain_finding`、`compare_verification_runs`、`get_verification_capabilities`、`locate_finding_in_easyeda`）、技能资源 `jlc-fab-verify://skill/SKILL.md` 与闭环 Prompt 模板。客户端配置详见 [MCP 与 Skill 接入指南](docs/MCP_AND_SKILL_GUIDE.md) 及 [SKILL.md](skills/jlc-fab-verify/SKILL.md)。
+- **轻量 CLI Agent 输出模式**（最小上下文占用，纯净 JSON 输出至 stdout）：
+
+```bash
+PYTHONPATH=src python -m jlc_fab_verify \
+  --project ./examples/board_a_2layer/project \
+  --package ./examples/board_a_2layer/fab_clean.zip \
+  --out ./out/board_a_agent \
+  --report-format agent \
+  --overlay-format none \
+  --stdout
+```
+
+### 5. 运行测试、契约校验与多板压测
+
+```bash
+# 1) Schema v1.0 契约与黄金样例校验
+python validate_contracts.py
+
+# 2) 全量自动化单元/端到端/压测测试套件
+python -m unittest discover -s tests -v
+
+# 3) G6 多板缺陷注入与结构门禁全套回归（Board-B / Board-C / Board-A）
+PYTHONPATH=src python tests/mutation_suite.py --board all --out ./tmp_out/mutation_all
+
+# 4) 离线多模型协议兼容性评测
+PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol agent-report --out ./tmp_out/eval_agent
+PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./tmp_out/eval_mcp
+```
+
+---
+
+## 退出码、安全铁律与当前边界
+
+### 退出码规范
 
 | 退出码 | 含义 |
 | :---: | :--- |
@@ -46,83 +224,12 @@
 | `1` | 检出阻断级生产缺陷 |
 | `2` | 命令行参数错误、输出目录与输入路径冲突、恶意压缩包或缺少必需文件 |
 | `3` | `lceda-pro` CLI 不可用或版本低于 V4.1.70（仅 `--truth-mode cli`） |
-| `4` | 源工程格式不受支持（如未传 `--truth-mode cli` 的旧版 `.eprj`/`.eprj2`）、解析或配准失败 |
+| `4` | 源工程格式不受支持、解析失败或反作弊配准阻断 |
 
----
+### 安全边界与当前明确局限
 
-## 目标验收表（Roadmap & Acceptance Criteria）
-
-### 必达核心目标（Core Goals）
-
-| 编号 | 目标模块 | 验收标准 | 权重 | 当前状态 |
-| :---: | :--- | :--- | :---: | :--- |
-| **G1** | `.eprj3` 纯只读真值抽取与安全边界 | 解析 `.eprj3`/`.epcb2`/`.evar` 输出符合 Schema v1.0 的 `design_truth.json`；与 EasyEDA Pro 导出的真实制造文件交叉比对坐标误差 `<= 0.01 mm`（Board-B 实测 `<= 0.0004 mm`）；输入 SHA-256 100% 不变；拦截输出路径冲突与 Zip Slip | 15% | Phase 0 实测验证通过，契约就绪 |
-| **G2** | 生产包解析、刚体配准与动态错误预算 | 兼容 EasyEDA Pro `G04 Layer` 头、Gerber X2 与 Protel 命名，支持嵌套 Gerber 压缩包、PTH/NPTH/Via 钻孔去重与 `G85` 槽孔、`.xlsx` 横幅表头及 UTF-16 TSV CPL 展开；正常包 `max_residual_mm <= 0.05 mm` 且 `|scale - 1.0| <= 0.001` | 15% | Phase 0 Board-B 实测通过 |
-| **G3** | 六大确定性跨源一致性核验器 | 覆盖 ①板框与层数 ②钻孔 ③焊盘与阻焊 ④钢网开孔 ⑤CPL 坐标/正反面/旋转 ⑥BOM/CPL/DNP 变体三向对账 | 30% | 待 Phase 2 实现 |
-| **G4** | 2 层板 1-bit 无抗锯齿栅格连通域核验 | 检出铜层断路（`net_open`）与跨网短接（`net_short`），峰值内存 `< 500 MB` | 15% | Spike 原型已验证 |
-| **G5** | 可视化叠图报告与纯离线 CI 门禁 | 输出 `verify_findings.json`、`report.md`、`report.html`、红框叠图与 `crops/*.png` 证据图及 GitHub Actions 工作流 | 10% | CI 基础门禁已就绪 |
-| **G6** | 3 套开源测试板 + 8 类缺陷注入自测套件 | 3 块干净板 0 `fatal`/0 `error`；8 类 ≥24 个缺陷注入总体召回率 `>= 95%`，6 项核心致命缺陷召回率 `= 100%` | 15% | Board-B 已就绪，待补 Board-A/C 与变异套件 |
-
-### 拓展目标（Stretch Goals） & 明确局限（Limitations）
-
-- **S1（4 层内电层 Anti-pad 连通域与 ROI 精扫）**：过孔环形采样判别 Anti-pad，2–5 µm/px 局部 `2mm × 2mm` ROI 重渲复核。
-- **S2（AI Agent 闭环桥接）**：提供 `--format agent` 与 `SKILL.md`，支持 AI Agent 导出生产包后自动质检修复。
-- **当前明确局限**：本期仅面向 **2 层与 4 层常规刚性单板（通孔 PTH/NPTH）**；**暂不支持** ODB++ / IPC-2581、盲埋孔、刚挠结合板与复杂拼板（`.epan2`），且工具严格只读不修改源文件。
-
----
-
-## 快速开始（当前 Phase 0/1 可运行验证）
-
-### 1. 环境检查与依赖安装
-
-```bash
-# 核心依赖（合同校验、表格解析、安全机制、基础栅格原型）
-pip install -r requirements.txt
-
-# 仅运行核心契约与安全校验（当前仓库已可零额外依赖直接运行）
-python validate_contracts.py
-python -m unittest discover -s tests -v
-```
-
-### 2. 运行 Phase 0 技术 Spike 验证
-
-```bash
-# 1) 仓库内已包含官方 4 层参考板 Board-B（可直接跑通全套 Spike 实测）
-python scripts/spike/run_all_spikes.py --project ./examples/board_b_4layer/project --package ./examples/board_b_4layer/fab_clean.zip --out ./spike_out
-
-# 2) 当你从 EasyEDA Pro V4.1.70+ 导出 Board-A（2 层板）后，实测解析：
-python scripts/spike/spike_01_inspect_eprj3.py --project ./examples/board_a_2layer/project --out ./spike_out
-python scripts/spike/spike_02_inspect_fab_package.py --package ./examples/board_a_2layer/fab_clean.zip --out ./spike_out
-```
-
-### 3. CLI 命令形态预览（Phase 2 完成后全量开放）
-
-```bash
-PYTHONPATH=src python -m jlc_fab_verify --version
-PYTHONPATH=src python -m jlc_fab_verify --help
-
-# 目标完整调用形态：
-# jlc-verify --project ./examples/board_a_2layer/project \
-#            --package ./examples/board_a_2layer/fab_clean.zip \
-#            --out ./report/ \
-#            --variant default
-```
-
----
-
-## 测试用例规划矩阵
-
-| 用例编号 | 类型 | 覆盖场景 | 预期结果 |
-| :--- | :--- | :--- | :--- |
-| `N-01` | 正常 | Board-A：2 层 555 Type-C 充电呼吸灯板干净生产包 | 退出码 `0`，`fatal=0, error=0` |
-| `N-02` | 正常 | Board-B：4 层官方参考板干净生产包 | 退出码 `0`，4 层铜层与板框/钻孔全匹配 |
-| `N-03` | 正常 | Board-C：含 `.evar` 变体与圆角/槽孔干净生产包 | 退出码 `0`，DNP 器件不误报缺件 |
-| `E-01` | 异常 | 删 1 钻孔 + 改大 1 孔径 `0.3 mm` | 退出码 `1`，检出 `drill` 告警并附局部红框图 |
-| `E-02` | 异常 | 铜层断路（`net_open`）+ 跨网短接（`net_short`） | 退出码 `1`，定位网络名并标红 |
-| `E-03` | 异常 | CPL 旋偏 `90°` + DNP 器件误入 CPL | 退出码 `1`，检出 `cpl` 与 `bom_cpl` 致命缺陷 |
-| `E-04` | 异常 | 绿油覆盖焊盘 + 钢网漏开孔 | 退出码 `1`，定位到 `designator` 与 `pad_number` |
-| `E-05` | 异常 | 漏 1 层内电层 / 外框放缩 `1%` | 漏层报 `outline_layers`（退出码 `1`）；放缩报 `alignment`（退出码 `4`） |
-| `E-06` | 安全 | Zip Slip 路径穿越压缩包 / `--out` 置于输入目录内 | 退出码 `2`，输入目录 SHA-256 零变化 |
+- **纯只读零污染**：校验前后输入目录与压缩包 SHA-256 100% 不变；拒绝 `--out` 指向输入目录内部；`.zip` 解压防御 Zip Slip 与 Zip Bomb；客户端联动仅允许回环地址 `127.0.0.1` / `localhost` 与只读选择/高亮 API。
+- **明确局限**：当前面向 **2 层与 4 层常规刚性单板（通孔 PTH/NPTH）**；**暂不支持** ODB++ / IPC-2581、盲埋孔、刚挠结合板与拼板（`.epan2`），以上边界均会在输出 JSON 与交互报告中显式声明。
 
 ---
 
@@ -130,23 +237,28 @@ PYTHONPATH=src python -m jlc_fab_verify --help
 
 ```text
 jlc-fab-verify/
-├── .github/workflows/fab-verify.yml     # 无头 Linux CI 门禁工作流
+├── .github/workflows/fab-verify.yml          # 无头 Linux CI 全量门禁工作流
+├── benchmarks/                               # 多模型兼容性 5 任务标准评测与厂商注册表
 ├── config/
-│   ├── layer_patterns.yaml              # Gerber X2 / 嘉立创 / Protel 层识别规则
-│   └── jlc_cpl_rotation_offsets.yaml    # CPL 封装旋转角偏移校准配置
+│   ├── layer_patterns.yaml                   # Gerber X2 / 嘉立创 / Protel 层识别规则
+│   └── jlc_cpl_rotation_offsets.yaml         # CPL 封装旋转角偏移校准配置
 ├── docs/
-│   └── PHASE0_SPIKE_GUIDE.md            # Phase 0 真实板导出与 Spike 验证指南
-├── examples/                            # 3 套开源脱敏测试工程与生产包占位说明
-├── schema/v1.0/                         # Schema v1.0 契约与 golden 样例
-│   ├── design_truth.schema.json
-│   ├── fab_package_index.schema.json
-│   ├── verify_findings.schema.json
-│   └── golden/
-├── scripts/spike/                       # Phase 0 技术探针脚本
-├── src/jlc_fab_verify/                  # 核心引擎包（含 safety / cli / 模块桩）
-├── tests/                               # 契约、安全与 Spike 自动化测试套件
-├── validate_contracts.py                # Schema v1.0 与语义不变量独立校验器
+│   ├── assets/                               # README 实测叠加图与证据裁剪图
+│   ├── INTERACTIVE_REPORT_AND_EDA_BRIDGE.md  # 单文件工作台与双模客户端联动指南
+│   ├── MCP_AND_SKILL_GUIDE.md                # MCP Server 与多客户端挂载指南
+│   └── PHASE0_SPIKE_GUIDE.md                 # 真实工程导出与技术排雷指南
+├── examples/                                 # 3 套开源参考板（Board-A / Board-B / Board-C）
+├── extensions/easyeda-pro/                   # EasyEDA Pro 原生 .eext 插件源码与打包产物
+├── schema/v1.0/                              # Schema v1.0 契约、语义不变量与 golden 样例
+├── scripts/
+│   ├── build_eext.py                         # 确定性打包 jlc-fab-verify-inspector.eext
+│   ├── generate_readme_assets.py             # 只读生成 README 展示 PNG 证据图
+│   └── spike/                                # Phase 0 技术探针脚本
+├── skills/jlc-fab-verify/SKILL.md            # 标准 AI Agent Skill 规范
+├── src/jlc_fab_verify/                       # 核心核验引擎、交互报告、桥接器与 MCP Server
+├── tests/                                    # 契约、内核、UI/桥接、压测与 G6 变异测试套件
+├── validate_contracts.py                     # Schema v1.0 与语义不变量独立校验器
 ├── pyproject.toml
 ├── requirements.txt
-└── LICENSE                              # MIT License
+└── LICENSE                                   # MIT License
 ```

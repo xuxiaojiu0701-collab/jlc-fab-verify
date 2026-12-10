@@ -50,9 +50,9 @@ jobs:
           python validate_contracts.py --schema agent_report ./ci_report/agent_report.json
           rm -rf ./ci_report
 
-      - name: Run G6 8-class mutation suite on Board-B
+      - name: Run G6 multi-board mutation suite (Board-B, Board-C, Board-A)
         run: |
-          PYTHONPATH=src python tests/mutation_suite.py --out ./ci_mutation_report
+          PYTHONPATH=src python tests/mutation_suite.py --board all --out ./ci_mutation_report
           rm -rf ./ci_mutation_report
 
       - name: Run Milestone 3 multi-model offline compatibility benchmark (agent-report & mcp-closed-loop)

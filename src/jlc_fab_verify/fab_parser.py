@@ -155,6 +155,7 @@ class ParsedFabPackage:
     outline_bbox_mm: tuple[float, float, float, float] | None = None
     flashes_by_layer: dict[str, list[GerberFlash]] = field(default_factory=dict)
     copper_ops_by_layer: dict[str, list[GerberDrawOp]] = field(default_factory=dict)
+    copper_polarity_by_layer: dict[str, str] = field(default_factory=dict)
     copper_bboxes_mm: dict[str, tuple[float, float, float, float]] = field(default_factory=dict)
     drills_pth: list[DrillHole] = field(default_factory=list)
     drills_npth: list[DrillHole] = field(default_factory=list)
@@ -652,7 +653,7 @@ def _parse_macro_apertures_detailed(
                             )
                         )
                     if gap > 0.0 and outer_d > 0.0:
-                        span = outer_d + 0.05
+                        span = outer_d + 0.002
                         local_ops.append(
                             GerberDrawOp(
                                 kind="region",
@@ -862,6 +863,26 @@ def _tessellate_arc_pts(
         pts.append((cx + radius * math.cos(ang), cy + radius * math.sin(ang)))
     pts.append(end)
     return pts
+
+
+def _detect_gerber_image_polarity(text: str) -> str:
+    """Detect copper Gerber image polarity ('POS' or 'NEG') from %IPNEG/%IPPOS and X2 FilePolarity."""
+    polarity = "POS"
+    for ext_m in re.finditer(r"%([^%]*)%", text, re.DOTALL):
+        for raw_sub in ext_m.group(1).split("*"):
+            sub = raw_sub.strip()
+            if not sub:
+                continue
+            upper = sub.upper()
+            if upper == "IPNEG":
+                polarity = "NEG"
+            elif upper == "IPPOS":
+                polarity = "POS"
+            elif re.match(r"^TF\.FILEPOLARITY\s*,\s*NEGATIVE$", upper):
+                polarity = "NEG"
+            elif re.match(r"^TF\.FILEPOLARITY\s*,\s*POSITIVE$", upper):
+                polarity = "POS"
+    return polarity
 
 
 def parse_gerber_geometry(
@@ -1853,8 +1874,10 @@ def load_fabrication_package(
         "bottom_paste": [],
     }
     copper_ops_by_layer: dict[str, list[GerberDrawOp]] = {}
+    copper_polarity_by_layer: dict[str, str] = {}
     copper_bboxes_mm: dict[str, tuple[float, float, float, float]] = {}
     inner_copper_raw: dict[str, tuple[list[GerberDrawOp], tuple[float, float, float, float] | None]] = {}
+    inner_copper_polarity_raw: dict[str, str] = {}
     outline_segments: list[OutlineSegment] = []
     outline_points: list[tuple[float, float]] = []
     outline_bbox_mm: tuple[float, float, float, float] | None = None
@@ -1924,20 +1947,24 @@ def load_fabrication_package(
                 if role == "inner_copper" and rel in inner_copper_raw:
                     continue
                 text = file_path.read_text(encoding="utf-8", errors="replace")
+                img_pol = _detect_gerber_image_polarity(text)
                 unit, _, _, bbox, draw_ops = parse_gerber_full(
                     text, use_gerbonara_path=file_path, collect_draw_ops=True
                 )
                 units_seen.append(unit)
                 if role == "top_copper":
                     copper_ops_by_layer["top"] = draw_ops
+                    copper_polarity_by_layer["top"] = img_pol
                     if bbox is not None:
                         copper_bboxes_mm["top"] = bbox
                 elif role == "bottom_copper":
                     copper_ops_by_layer["bottom"] = draw_ops
+                    copper_polarity_by_layer["bottom"] = img_pol
                     if bbox is not None:
                         copper_bboxes_mm["bottom"] = bbox
                 elif role == "inner_copper":
                     inner_copper_raw[rel] = (draw_ops, bbox)
+                    inner_copper_polarity_raw[rel] = img_pol
             elif role in {"top_mask", "bottom_mask", "top_paste", "bottom_paste"}:
                 text = file_path.read_text(encoding="utf-8", errors="replace")
                 unit, _, flashes, _ = parse_gerber_geometry(text, use_gerbonara_path=file_path)
@@ -1982,6 +2009,7 @@ def load_fabrication_package(
                 ops_inner, bbox_inner = inner_copper_raw[rel_inner]
                 layer_key = f"inner{idx}"
                 copper_ops_by_layer[layer_key] = ops_inner
+                copper_polarity_by_layer[layer_key] = inner_copper_polarity_raw.get(rel_inner, "POS")
                 if bbox_inner is not None:
                     copper_bboxes_mm[layer_key] = bbox_inner
 
@@ -2020,6 +2048,7 @@ def load_fabrication_package(
         outline_bbox_mm=outline_bbox_mm,
         flashes_by_layer=flashes_by_layer,
         copper_ops_by_layer=copper_ops_by_layer,
+        copper_polarity_by_layer=copper_polarity_by_layer,
         copper_bboxes_mm=copper_bboxes_mm,
         drills_pth=drills_pth,
         drills_npth=drills_npth,

@@ -152,6 +152,29 @@ def _pil_draw_even_odd_region(
         img.paste(fill, (bx0, by0), Image.fromarray(xor_mask))
 
 
+def _extract_board_polygons_mm(
+    design_truth: dict[str, Any],
+) -> tuple[list[tuple[float, float]], list[list[tuple[float, float]]]]:
+    """Extract board outer polygon and internal cutout polygons in mm."""
+    outline = [
+        (float(p[0]), float(p[1]))
+        for p in (design_truth.get("board_outline_mm") or [])
+        if isinstance(p, (list, tuple)) and len(p) >= 2
+    ]
+    cutouts: list[list[tuple[float, float]]] = []
+    for loop in design_truth.get("cutouts") or []:
+        if not isinstance(loop, list):
+            continue
+        pts = [
+            (float(p[0]), float(p[1]))
+            for p in loop
+            if isinstance(p, (list, tuple)) and len(p) >= 2
+        ]
+        if len(pts) >= 3:
+            cutouts.append(pts)
+    return outline, cutouts
+
+
 def _render_copper_layer_1bit(
     width_px: int,
     height_px: int,
@@ -163,15 +186,44 @@ def _render_copper_layer_1bit(
     *,
     px_offset_x: int = 0,
     px_offset_y: int = 0,
+    image_polarity: str = "POS",
+    board_outline_mm: list[tuple[float, float]] | None = None,
+    board_cutouts_mm: list[list[tuple[float, float]]] | None = None,
 ) -> np.ndarray:
     """Render ordered DARK/CLEAR Gerber draw ops onto a strict 1-bit (no-AA) uint8 canvas."""
     px_per_mm = 1000.0 / um_per_px
     rot_deg = float(alignment.get("rotation_deg", 0.0))
+    is_negative = str(image_polarity or "POS").upper() == "NEG"
 
     if cv2 is not None:
-        canvas = np.zeros((height_px, width_px), dtype=np.uint8)
+        if is_negative:
+            if board_outline_mm and len(board_outline_mm) >= 3:
+                canvas = np.zeros((height_px, width_px), dtype=np.uint8)
+                out_px = np.array(
+                    [
+                        _mm_to_px(px_m, py_m, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+                        for px_m, py_m in board_outline_mm
+                    ],
+                    dtype=np.int32,
+                )
+                cv2.fillPoly(canvas, [out_px], 255, lineType=cv2.LINE_8)
+            else:
+                canvas = np.full((height_px, width_px), 255, dtype=np.uint8)
+            for cutout in board_cutouts_mm or ():
+                if len(cutout) >= 3:
+                    cut_px = np.array(
+                        [
+                            _mm_to_px(px_m, py_m, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+                            for px_m, py_m in cutout
+                        ],
+                        dtype=np.int32,
+                    )
+                    cv2.fillPoly(canvas, [cut_px], 0, lineType=cv2.LINE_8)
+        else:
+            canvas = np.zeros((height_px, width_px), dtype=np.uint8)
         for op in ops:
-            color = 255 if op.polarity == "DARK" else 0
+            is_copper = (op.polarity == "CLEAR") if is_negative else (op.polarity == "DARK")
+            color = 255 if is_copper else 0
             kind = op.kind
             if kind == "flash":
                 cx_mm, cy_mm = transform_point(op.x0_mm, op.y0_mm, alignment)
@@ -276,10 +328,31 @@ def _render_copper_layer_1bit(
         return canvas
 
     # Fallback: Pillow 1-bit canvas with exact stadium ovals, capsule strokes, and even-odd regions
-    img = Image.new("1", (width_px, height_px), 0)
-    draw = ImageDraw.Draw(img)
+    if is_negative:
+        if board_outline_mm and len(board_outline_mm) >= 3:
+            img = Image.new("1", (width_px, height_px), 0)
+            draw = ImageDraw.Draw(img)
+            out_px = [
+                _mm_to_px(px_m, py_m, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+                for px_m, py_m in board_outline_mm
+            ]
+            draw.polygon(out_px, fill=1)
+        else:
+            img = Image.new("1", (width_px, height_px), 1)
+            draw = ImageDraw.Draw(img)
+        for cutout in board_cutouts_mm or ():
+            if len(cutout) >= 3:
+                cut_px = [
+                    _mm_to_px(px_m, py_m, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+                    for px_m, py_m in cutout
+                ]
+                draw.polygon(cut_px, fill=0)
+    else:
+        img = Image.new("1", (width_px, height_px), 0)
+        draw = ImageDraw.Draw(img)
     for op in ops:
-        fill = 1 if op.polarity == "DARK" else 0
+        is_copper = (op.polarity == "CLEAR") if is_negative else (op.polarity == "DARK")
+        fill = 1 if is_copper else 0
         kind = op.kind
         if kind == "flash":
             cx_mm, cy_mm = transform_point(op.x0_mm, op.y0_mm, alignment)
@@ -694,6 +767,9 @@ def _verify_shorts_tiled_fine(
     *,
     layers: list[str],
     copper_ops: dict[str, list[GerberDrawOp]],
+    copper_polarity_by_layer: dict[str, str],
+    board_outline_mm: list[tuple[float, float]],
+    board_cutouts_mm: list[list[tuple[float, float]]],
     alignment: dict[str, Any],
     pads: list[dict[str, Any]],
     pth_drills: list[DrillHole],
@@ -752,6 +828,7 @@ def _verify_shorts_tiled_fine(
             continue
         roi_x0, roi_y0, roi_x1, roi_y1 = roi
         ops = copper_ops[layer_name]
+        img_pol = copper_polarity_by_layer.get(layer_name, "POS")
         op_bboxes = [_op_bbox_mm(op, alignment) for op in ops]
 
         total_w = max(64, int(math.ceil((roi_x1 - roi_x0) * fine_px_per_mm)))
@@ -807,7 +884,7 @@ def _verify_shorts_tiled_fine(
                     for op, (ox0, oy0, ox1, oy1) in zip(ops, op_bboxes)
                     if not (ox1 < mm_x0 or ox0 > mm_x1 or oy1 < mm_y0 or oy0 > mm_y1)
                 ]
-                if not tile_ops:
+                if not tile_ops and img_pol != "NEG":
                     left_edge = None
                     prev_row_bottom[tx] = None
                     continue
@@ -822,6 +899,9 @@ def _verify_shorts_tiled_fine(
                     alignment,
                     px_offset_x=tx0,
                     px_offset_y=ty0,
+                    image_polarity=img_pol,
+                    board_outline_mm=board_outline_mm,
+                    board_cutouts_mm=board_cutouts_mm,
                 )
                 tile_labels, _ = _connected_components_1bit(tile_bmp)
                 del tile_bmp
@@ -993,6 +1073,8 @@ def run_check(design_truth: dict[str, Any], fab_data: dict[str, Any]) -> list[di
     """Detect net_open and net_short via 1-bit raster connected components and PTH union-find."""
     parsed_fab, _, alignment, _ = resolve_fab_context(fab_data)
     copper_ops = getattr(parsed_fab, "copper_ops_by_layer", {}) or {}
+    copper_polarity = getattr(parsed_fab, "copper_polarity_by_layer", {}) or {}
+    board_outline_mm, board_cutouts_mm = _extract_board_polygons_mm(design_truth)
     layers = _expected_copper_layers(design_truth, copper_ops)
     if not layers:
         return []
@@ -1033,6 +1115,9 @@ def run_check(design_truth: dict[str, Any], fab_data: dict[str, Any]) -> list[di
             coarse_um,
             ops,
             alignment,
+            image_polarity=copper_polarity.get(layer_name, "POS"),
+            board_outline_mm=board_outline_mm,
+            board_cutouts_mm=board_cutouts_mm,
         )
         labels, layer_bboxes = _connected_components_1bit(bitmap)
         del bitmap
@@ -1139,6 +1224,9 @@ def run_check(design_truth: dict[str, Any], fab_data: dict[str, Any]) -> list[di
             _verify_shorts_tiled_fine(
                 layers=layers,
                 copper_ops=copper_ops,
+                copper_polarity_by_layer=copper_polarity,
+                board_outline_mm=board_outline_mm,
+                board_cutouts_mm=board_cutouts_mm,
                 alignment=alignment,
                 pads=pads,
                 pth_drills=pth_drills,

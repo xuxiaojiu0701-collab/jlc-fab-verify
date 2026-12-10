@@ -10,8 +10,11 @@
   - `explain_finding`: Inspect specific `finding_id` / `root_cause_code` locations and zoomed `crops/*.png` evidence.
   - `compare_verification_runs`: Diff before/after runs to confirm `RESOLVED` and zero regressions.
   - `get_verification_capabilities`: Query active checks, exit codes, and scope boundaries.
+  - `locate_finding_in_easyeda`: Read-only highlight/zoom locating inside a running EasyEDA Pro session via `Run API Gateway` (or return dry-run JS payload).
 - **Resource**: `jlc-fab-verify://skill/SKILL.md`
 - **Prompts**: `verify_and_diagnose`, `closed_loop_reverify`
+
+> See also [INTERACTIVE_REPORT_AND_EDA_BRIDGE.md](INTERACTIVE_REPORT_AND_EDA_BRIDGE.md) for the offline `report.html` workbench, `.eext` extension, and `jlc-verify-bridge` setup.
 
 ---
 
