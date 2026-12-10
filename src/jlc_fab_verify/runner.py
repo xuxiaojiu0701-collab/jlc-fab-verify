@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
 import sys
 import time
-import tracemalloc
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +47,50 @@ DEFAULT_LIMITATIONS = [
     "Supports 2-layer and 4-layer rigid single boards with through-hole PTH/NPTH only.",
     "Blind/buried vias, panelization (.epan2), rigid-flex, and ODB++/IPC-2581 are not supported.",
 ]
+
+
+class _ProcessMemoryCounters(ctypes.Structure):
+    _fields_ = [
+        ("cb", ctypes.c_uint32),
+        ("PageFaultCount", ctypes.c_uint32),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+def get_peak_working_set_mb() -> float:
+    """Return process peak working set / RSS in MiB with zero tracing overhead."""
+    try:
+        if sys.platform == "win32":
+            kernel32 = ctypes.windll.kernel32
+            kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+            hproc = kernel32.GetCurrentProcess()
+            pmc = _ProcessMemoryCounters()
+            pmc.cb = ctypes.sizeof(_ProcessMemoryCounters)
+
+            fn = getattr(kernel32, "K32GetProcessMemoryInfo", None)
+            if fn is None:
+                fn = ctypes.windll.psapi.GetProcessMemoryInfo
+            fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+            fn.restype = ctypes.c_int
+            if fn(hproc, ctypes.byref(pmc), pmc.cb):
+                return round(float(pmc.PeakWorkingSetSize) / (1024.0 * 1024.0), 3)
+            return 0.0
+
+        import resource
+
+        ru_maxrss = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if sys.platform == "darwin":
+            return round(ru_maxrss / (1024.0 * 1024.0), 3)
+        return round(ru_maxrss / 1024.0, 3)
+    except Exception:
+        return 0.0
 
 
 def _load_precomputed_truth(truth_path: Path) -> dict[str, Any]:
@@ -114,223 +158,215 @@ def run_verification(
 ) -> tuple[int, dict[str, Any] | None, list[Path]]:
     """Run read-only extraction, parsing, alignment, 7 checks, and visualization."""
     t_start = time.perf_counter()
-    was_tracing = tracemalloc.is_tracing()
-    if not was_tracing:
-        tracemalloc.start()
 
+    # 1. Design truth extraction / loading
+    effective_mode = "precomputed" if truth_path is not None else truth_mode
+    if truth_path is not None:
+        try:
+            design_truth = _load_precomputed_truth(truth_path)
+        except TruthExtractionError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return EXIT_PARSE_OR_ALIGN_ERROR, None, []
+    else:
+        if truth_mode == "cli":
+            if cli_path is None or not cli_path.exists():
+                print(
+                    "[ERROR] --truth-mode cli requested, but lceda-pro CLI executable is unavailable.",
+                    file=sys.stderr,
+                )
+                return EXIT_CLI_UNAVAILABLE, None, []
+        assert project_path is not None
+        try:
+            design_truth = extract_design_truth(
+                project_path,
+                variant=variant,
+                truth_mode=truth_mode,
+                cli_path=cli_path,
+            )
+        except TruthExtractionError as exc:
+            print(f"[ERROR] {exc}", file=sys.stderr)
+            return EXIT_PARSE_OR_ALIGN_ERROR, None, []
+
+    # 2. Fabrication package parsing
     try:
-        # 1. Design truth extraction / loading
-        effective_mode = "precomputed" if truth_path is not None else truth_mode
-        if truth_path is not None:
-            try:
-                design_truth = _load_precomputed_truth(truth_path)
-            except TruthExtractionError as exc:
-                print(f"[ERROR] {exc}", file=sys.stderr)
-                return EXIT_PARSE_OR_ALIGN_ERROR, None, []
-        else:
-            if truth_mode == "cli":
-                if cli_path is None or not cli_path.exists():
-                    print(
-                        "[ERROR] --truth-mode cli requested, but lceda-pro CLI executable is unavailable.",
-                        file=sys.stderr,
-                    )
-                    return EXIT_CLI_UNAVAILABLE, None, []
-            assert project_path is not None
-            try:
-                design_truth = extract_design_truth(
-                    project_path,
-                    variant=variant,
-                    truth_mode=truth_mode,
-                    cli_path=cli_path,
-                )
-            except TruthExtractionError as exc:
-                print(f"[ERROR] {exc}", file=sys.stderr)
-                return EXIT_PARSE_OR_ALIGN_ERROR, None, []
+        parsed_fab = load_fabrication_package(package_path)
+    except (FabParseError, UnsafeArchiveError, OSError) as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return EXIT_PARSE_OR_ALIGN_ERROR, None, []
 
-        # 2. Fabrication package parsing
-        try:
-            parsed_fab = load_fabrication_package(package_path)
-        except (FabParseError, UnsafeArchiveError, OSError) as exc:
-            print(f"[ERROR] {exc}", file=sys.stderr)
-            return EXIT_PARSE_OR_ALIGN_ERROR, None, []
+    if not _has_any_fab_file(parsed_fab.files):
+        print(
+            f"[ERROR] No recognized Gerber, drill, BOM, or CPL files found in '{package_path}'.",
+            file=sys.stderr,
+        )
+        return EXIT_INPUT_ERROR, None, []
 
-        if not _has_any_fab_file(parsed_fab.files):
-            print(
-                f"[ERROR] No recognized Gerber, drill, BOM, or CPL files found in '{package_path}'.",
-                file=sys.stderr,
+    # 3. Rigid alignment
+    try:
+        alignment = compute_rigid_alignment(design_truth, parsed_fab)
+    except AlignmentError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return EXIT_PARSE_OR_ALIGN_ERROR, None, []
+
+    fab_index = parsed_fab.to_index_dict(alignment=alignment)
+    effective_variant = str(design_truth["meta"].get("variant") or variant)
+    layer_count = int(design_truth["meta"]["layer_count"])
+
+    # 4. Alignment gate vs 7 deterministic checks
+    degraded_checks: list[dict[str, Any]] = []
+    raw_findings: list[dict[str, Any]] = []
+    coverage: list[str]
+
+    raster_coarse_um: float | None = None
+    raster_fine_um: float | None = None
+    if not alignment["passed"]:
+        coverage = ["alignment"]
+        tb = _outline_bbox(design_truth)
+        cx = (tb[0] + tb[2]) * 0.5
+        cy = (tb[1] + tb[3]) * 0.5
+        scale_delta_pct = abs(float(alignment["scale_factor"]) - 1.0) * 100.0
+        scale_failed = abs(float(alignment["scale_factor"]) - 1.0) > 0.001
+        raw_findings.append(
+            make_finding(
+                check_type="alignment",
+                severity="fatal",
+                layer="multi",
+                x=cx,
+                y=cy,
+                bbox_mm=tb,
+                expected="Rigid alignment: scale_factor in [0.999, 1.001] and max_residual_mm <= 0.050 mm",
+                actual=(
+                    f"Alignment gate failed: scale_factor={alignment['scale_factor']}, "
+                    f"max_residual_mm={alignment['max_residual_mm']} mm"
+                ),
+                delta=scale_delta_pct if scale_failed else float(alignment["max_residual_mm"]),
+                delta_unit="percent" if scale_failed else "mm",
             )
-            return EXIT_INPUT_ERROR, None, []
-
-        # 3. Rigid alignment
-        try:
-            alignment = compute_rigid_alignment(design_truth, parsed_fab)
-        except AlignmentError as exc:
-            print(f"[ERROR] {exc}", file=sys.stderr)
-            return EXIT_PARSE_OR_ALIGN_ERROR, None, []
-
-        fab_index = parsed_fab.to_index_dict(alignment=alignment)
-        effective_variant = str(design_truth["meta"].get("variant") or variant)
-        layer_count = int(design_truth["meta"]["layer_count"])
-
-        # 4. Alignment gate vs 7 deterministic checks
-        degraded_checks: list[dict[str, Any]] = []
-        raw_findings: list[dict[str, Any]] = []
-        coverage: list[str]
-
-        raster_coarse_um: float | None = None
-        raster_fine_um: float | None = None
-        if not alignment["passed"]:
-            coverage = ["alignment"]
-            tb = _outline_bbox(design_truth)
-            cx = (tb[0] + tb[2]) * 0.5
-            cy = (tb[1] + tb[3]) * 0.5
-            scale_delta_pct = abs(float(alignment["scale_factor"]) - 1.0) * 100.0
-            scale_failed = abs(float(alignment["scale_factor"]) - 1.0) > 0.001
-            raw_findings.append(
-                make_finding(
-                    check_type="alignment",
-                    severity="fatal",
-                    layer="multi",
-                    x=cx,
-                    y=cy,
-                    bbox_mm=tb,
-                    expected="Rigid alignment: scale_factor in [0.999, 1.001] and max_residual_mm <= 0.050 mm",
-                    actual=(
-                        f"Alignment gate failed: scale_factor={alignment['scale_factor']}, "
-                        f"max_residual_mm={alignment['max_residual_mm']} mm"
+        )
+        for check_name in DEFAULT_COVERAGE:
+            degraded_checks.append(
+                {
+                    "check_name": check_name,
+                    "reason": (
+                        "Skipped because rigid alignment gate failed "
+                        f"(scale_factor={alignment['scale_factor']}, "
+                        f"max_residual_mm={alignment['max_residual_mm']} mm)."
                     ),
-                    delta=scale_delta_pct if scale_failed else float(alignment["max_residual_mm"]),
-                    delta_unit="percent" if scale_failed else "mm",
-                )
+                    "affected_files": [],
+                    "fallback_applied": "Halted downstream checks at alignment gate.",
+                }
             )
-            for check_name in DEFAULT_COVERAGE:
-                degraded_checks.append(
-                    {
-                        "check_name": check_name,
-                        "reason": (
-                            "Skipped because rigid alignment gate failed "
-                            f"(scale_factor={alignment['scale_factor']}, "
-                            f"max_residual_mm={alignment['max_residual_mm']} mm)."
-                        ),
-                        "affected_files": [],
-                        "fallback_applied": "Halted downstream checks at alignment gate.",
-                    }
-                )
-        else:
-            coverage = list(DEFAULT_COVERAGE)
-            fab_bundle = {
-                "parsed_fab": parsed_fab,
-                "fab_index": fab_index,
-                "alignment": alignment,
-                "thresholds": alignment["threshold_used"],
-            }
-            if fab_index["files"].get("bom_file") is None and not parsed_fab.bom_rows:
-                degraded_checks.append(
-                    {
-                        "check_name": "bom_cpl",
-                        "reason": "BOM file missing from fabrication package (bare PCB export).",
-                        "affected_files": [],
-                        "fallback_applied": "Skipped BOM reconciliation; remaining checks active.",
-                    }
-                )
-            if fab_index["files"].get("cpl_file") is None and not parsed_fab.cpl_rows:
-                degraded_checks.append(
-                    {
-                        "check_name": "cpl",
-                        "reason": "CPL/PickAndPlace file missing from fabrication package (bare PCB export).",
-                        "affected_files": [],
-                        "fallback_applied": "Skipped CPL placement/rotation verification.",
-                    }
-                )
-
-            if not getattr(parsed_fab, "copper_ops_by_layer", {}):
-                degraded_checks.append(
-                    {
-                        "check_name": "connectivity",
-                        "reason": "No copper Gerber layers available for 1-bit raster connectivity.",
-                        "affected_files": [],
-                        "fallback_applied": "Skipped raster connectivity check.",
-                    }
-                )
-            else:
-                raster_coarse_um = check_connectivity.DEFAULT_COARSE_UM_PER_PX
-                raster_fine_um = check_connectivity.DEFAULT_FINE_UM_PER_PX
-                fab_bundle["raster_coarse_um_per_px"] = raster_coarse_um
-                fab_bundle["raster_fine_um_per_px"] = raster_fine_um
-
-            for mod in (
-                check_outline,
-                check_drill,
-                check_pad_mask,
-                check_stencil,
-                check_cpl,
-                check_bom_cpl,
-                check_connectivity,
-            ):
-                raw_findings.extend(mod.run_check(design_truth, fab_bundle))
-
-        # Apply --strict promotion BEFORE deterministic sort & renumber
-        if strict:
-            for item in raw_findings:
-                if item["severity"] == "warn":
-                    item["severity"] = "error"
-
-        raw_findings.sort(
-            key=lambda f: (
-                SEVERITY_ORDER.get(str(f["severity"]), 9),
-                str(f["check_type"]),
-                str(f["layer"] or ""),
-                float(f["location_mm"]["x"]),
-                float(f["location_mm"]["y"]),
-                str(f["expected"]),
-            )
-        )
-        for idx, item in enumerate(raw_findings, start=1):
-            item["finding_id"] = f"F-{idx:04d}"
-
-        counts = {"fatal": 0, "error": 0, "warn": 0}
-        for item in raw_findings:
-            counts[str(item["severity"])] += 1
-        status = "fail" if (counts["fatal"] + counts["error"]) > 0 else "pass"
-
-        _, peak_bytes = tracemalloc.get_traced_memory()
-        runtime_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
-        peak_memory_mb = round(peak_bytes / (1024.0 * 1024.0), 3)
-
-        verify_findings: dict[str, Any] = {
-            "schema_version": "1.0",
-            "tool_version": __version__,
-            "truth_mode": effective_mode,
-            "variant": effective_variant,
-            "layer_count": layer_count,
-            "coverage": coverage,
-            "limitations": list(DEFAULT_LIMITATIONS),
-            "summary": {
-                "status": status,
-                "counts_by_severity": counts,
-                "runtime_ms": runtime_ms,
-                "peak_memory_mb": r6(peak_memory_mb),
-                "raster_coarse_um_per_px": raster_coarse_um,
-                "raster_fine_um_per_px": raster_fine_um,
-                "threshold_used": alignment["threshold_used"],
-                "degraded_checks": degraded_checks,
-            },
-            "findings": raw_findings,
+    else:
+        coverage = list(DEFAULT_COVERAGE)
+        fab_bundle = {
+            "parsed_fab": parsed_fab,
+            "fab_index": fab_index,
+            "alignment": alignment,
+            "thresholds": alignment["threshold_used"],
         }
+        if fab_index["files"].get("bom_file") is None and not parsed_fab.bom_rows:
+            degraded_checks.append(
+                {
+                    "check_name": "bom_cpl",
+                    "reason": "BOM file missing from fabrication package (bare PCB export).",
+                    "affected_files": [],
+                    "fallback_applied": "Skipped BOM reconciliation; remaining checks active.",
+                }
+            )
+        if fab_index["files"].get("cpl_file") is None and not parsed_fab.cpl_rows:
+            degraded_checks.append(
+                {
+                    "check_name": "cpl",
+                    "reason": "CPL/PickAndPlace file missing from fabrication package (bare PCB export).",
+                    "affected_files": [],
+                    "fallback_applied": "Skipped CPL placement/rotation verification.",
+                }
+            )
 
-        written_files = render_verification_outputs(
-            out_dir,
-            design_truth,
-            fab_index,
-            verify_findings,
-            parsed_fab=parsed_fab,
-            report_format=report_format,
-            overlay_format=overlay_format,
+        if not getattr(parsed_fab, "copper_ops_by_layer", {}):
+            degraded_checks.append(
+                {
+                    "check_name": "connectivity",
+                    "reason": "No copper Gerber layers available for 1-bit raster connectivity.",
+                    "affected_files": [],
+                    "fallback_applied": "Skipped raster connectivity check.",
+                }
+            )
+        else:
+            raster_coarse_um = check_connectivity.DEFAULT_COARSE_UM_PER_PX
+            raster_fine_um = check_connectivity.DEFAULT_FINE_UM_PER_PX
+            fab_bundle["raster_coarse_um_per_px"] = raster_coarse_um
+            fab_bundle["raster_fine_um_per_px"] = raster_fine_um
+
+        for mod in (
+            check_outline,
+            check_drill,
+            check_pad_mask,
+            check_stencil,
+            check_cpl,
+            check_bom_cpl,
+            check_connectivity,
+        ):
+            raw_findings.extend(mod.run_check(design_truth, fab_bundle))
+
+    # Apply --strict promotion BEFORE deterministic sort & renumber
+    if strict:
+        for item in raw_findings:
+            if item["severity"] == "warn":
+                item["severity"] = "error"
+
+    raw_findings.sort(
+        key=lambda f: (
+            SEVERITY_ORDER.get(str(f["severity"]), 9),
+            str(f["check_type"]),
+            str(f["layer"] or ""),
+            float(f["location_mm"]["x"]),
+            float(f["location_mm"]["y"]),
+            str(f["expected"]),
         )
+    )
+    for idx, item in enumerate(raw_findings, start=1):
+        item["finding_id"] = f"F-{idx:04d}"
 
-        if not alignment["passed"]:
-            return EXIT_PARSE_OR_ALIGN_ERROR, verify_findings, written_files
-        return (EXIT_PASS if status == "pass" else EXIT_DEFECT), verify_findings, written_files
-    finally:
-        if not was_tracing and tracemalloc.is_tracing():
-            tracemalloc.stop()
+    counts = {"fatal": 0, "error": 0, "warn": 0}
+    for item in raw_findings:
+        counts[str(item["severity"])] += 1
+    status = "fail" if (counts["fatal"] + counts["error"]) > 0 else "pass"
+
+    runtime_ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+    peak_memory_mb = get_peak_working_set_mb()
+
+    verify_findings: dict[str, Any] = {
+        "schema_version": "1.0",
+        "tool_version": __version__,
+        "truth_mode": effective_mode,
+        "variant": effective_variant,
+        "layer_count": layer_count,
+        "coverage": coverage,
+        "limitations": list(DEFAULT_LIMITATIONS),
+        "summary": {
+            "status": status,
+            "counts_by_severity": counts,
+            "runtime_ms": runtime_ms,
+            "peak_memory_mb": r6(peak_memory_mb),
+            "raster_coarse_um_per_px": raster_coarse_um,
+            "raster_fine_um_per_px": raster_fine_um,
+            "threshold_used": alignment["threshold_used"],
+            "degraded_checks": degraded_checks,
+        },
+        "findings": raw_findings,
+    }
+
+    written_files = render_verification_outputs(
+        out_dir,
+        design_truth,
+        fab_index,
+        verify_findings,
+        parsed_fab=parsed_fab,
+        report_format=report_format,
+        overlay_format=overlay_format,
+    )
+
+    if not alignment["passed"]:
+        return EXIT_PARSE_OR_ALIGN_ERROR, verify_findings, written_files
+    return (EXIT_PASS if status == "pass" else EXIT_DEFECT), verify_findings, written_files

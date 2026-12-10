@@ -484,7 +484,7 @@ def _write_markdown_report(
             f"`stencil={thresh['stencil_mm']} mm`, `drill={thresh['drill_mm']} mm`, "
             f"`cpl={thresh['cpl_mm']} mm / {thresh['cpl_deg']} deg`"
         ),
-        f"- **Performance**: `{summary['runtime_ms']} ms`, peak traced memory `{summary['peak_memory_mb']} MB`",
+        f"- **Performance**: `{summary['runtime_ms']} ms`, peak working set `{summary['peak_memory_mb']} MB`",
         f"- **Coverage**: {', '.join(f'`{c}`' for c in verify_findings['coverage'])}",
         "",
         "### Known Limitations",

@@ -48,3 +48,8 @@ jobs:
           python validate_contracts.py --schema fab_package_index ./ci_report/fab_package_index.json
           python validate_contracts.py --schema verify_findings ./ci_report/verify_findings.json
           rm -rf ./ci_report
+
+      - name: Run G6 8-class mutation suite on Board-B
+        run: |
+          PYTHONPATH=src python tests/mutation_suite.py --out ./ci_mutation_report
+          rm -rf ./ci_mutation_report
