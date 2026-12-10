@@ -515,10 +515,69 @@ def _extract_outline_and_cutouts(
     return board_outline_mm, outline_segments, cutouts
 
 
+def _collect_sch_designator_map(search_root: Path) -> dict[str, str]:
+    """Map schematic component IDs in *.esch2 to live Designator values."""
+    live_attrs: dict[tuple[Path, str], dict[str, Any]] = {}
+    for esch_file in sorted(search_root.rglob("*.esch2")):
+        try:
+            text = esch_file.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for raw_ln in text.splitlines():
+            ln = raw_ln.strip()
+            if "||" not in ln:
+                continue
+            head_str, rest = ln.split("||", 1)
+            if rest.endswith("|"):
+                rest = rest[:-1]
+            try:
+                head = json.loads(head_str)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(head, dict) or head.get("type") != "ATTR":
+                continue
+            attr_id = str(head.get("id") or "")
+            try:
+                body = json.loads(rest) if rest.strip() else None
+            except json.JSONDecodeError:
+                continue
+            key = (esch_file, attr_id)
+            if body is None or (isinstance(body, dict) and len(body) == 0):
+                live_attrs.pop(key, None)
+            elif isinstance(body, dict):
+                live_attrs[key] = body
+
+    sch_id_to_designator: dict[str, str] = {}
+    for body in live_attrs.values():
+        if body.get("key") == "Designator":
+            parent_id = body.get("parentId")
+            val = body.get("value")
+            if isinstance(parent_id, str) and parent_id.strip() and isinstance(val, str) and val.strip():
+                sch_id_to_designator[parent_id.strip()] = val.strip()
+    return sch_id_to_designator
+
+
+def _is_native_evar_dnp(payload: dict[str, Any]) -> bool:
+    """Return True if a native EasyEDA Pro GROUP_DATA payload disables assembly/BOM."""
+    for key in ("Add into BOM", "Convert to PCB"):
+        raw = payload.get(key)
+        if raw is not None and str(raw).strip().lower() in {"no", "false", "0"}:
+            return True
+    if payload.get("dnp") is True or payload.get("fitted") is False or payload.get("inBom") is False:
+        return True
+    return False
+
+
 def _parse_evar_dnp_sets(project_root: Path) -> dict[str, set[str]]:
     """Parse optional .evar variant files into {variant_name: set_of_dnp_tokens}."""
     dnp_by_variant: dict[str, set[str]] = defaultdict(set)
-    for evar_file in sorted(project_root.rglob("*.evar")):
+    evar_files = sorted(project_root.rglob("*.evar"))
+    if not evar_files:
+        return dnp_by_variant
+
+    sch_maps_by_dir: dict[Path, dict[str, str]] = {}
+
+    for evar_file in evar_files:
         text = evar_file.read_text(encoding="utf-8", errors="replace").strip()
         if not text:
             continue
@@ -530,16 +589,28 @@ def _parse_evar_dnp_sets(project_root: Path) -> dict[str, set[str]]:
         except json.JSONDecodeError:
             pass
 
-        # Fallback: line-delimited JSON or piped records
+        # Native EasyEDA Pro .evar stream + line-delimited JSON fallback
+        current_doc_type: str | None = None
+        current_doc_uuid: str = ""
+        variant_uuid_to_title: dict[str, str] = {}
+        group_uuid_to_variant_uuid: dict[str, str] = {}
+        group_uuid_to_parent: dict[str, str] = {}
+        native_group_state: dict[tuple[str, str], dict[str, Any]] = {}
+
         for raw_ln in text.splitlines():
             ln = raw_ln.strip()
             if not ln:
                 continue
+            head: Any = None
             payload: Any = None
             if "||" in ln:
-                _, rest = ln.split("||", 1)
+                head_str, rest = ln.split("||", 1)
                 if rest.endswith("|"):
                     rest = rest[:-1]
+                try:
+                    head = json.loads(head_str)
+                except json.JSONDecodeError:
+                    head = None
                 try:
                     payload = json.loads(rest) if rest.strip() else None
                 except json.JSONDecodeError:
@@ -549,8 +620,82 @@ def _parse_evar_dnp_sets(project_root: Path) -> dict[str, set[str]]:
                     payload = json.loads(ln)
                 except json.JSONDecodeError:
                     payload = None
+
+            if isinstance(head, dict):
+                is_tombstone = (payload is None) or (isinstance(payload, dict) and len(payload) == 0)
+                htype = head.get("type")
+                if htype == "DOCHEAD" and isinstance(payload, dict):
+                    current_doc_type = str(payload.get("docType") or "")
+                    current_doc_uuid = str(payload.get("uuid") or "")
+                elif htype == "META":
+                    if current_doc_type == "VARIANT" and current_doc_uuid:
+                        if is_tombstone:
+                            variant_uuid_to_title.pop(current_doc_uuid, None)
+                        elif isinstance(payload, dict):
+                            title = payload.get("title")
+                            if isinstance(title, str) and title.strip():
+                                variant_uuid_to_title[current_doc_uuid] = title.strip()
+                    elif current_doc_type == "COMPONENT_GROUP" and current_doc_uuid:
+                        if is_tombstone:
+                            group_uuid_to_variant_uuid.pop(current_doc_uuid, None)
+                            group_uuid_to_parent.pop(current_doc_uuid, None)
+                        elif isinstance(payload, dict):
+                            belong = payload.get("belong")
+                            if isinstance(belong, str) and belong.strip():
+                                group_uuid_to_variant_uuid[current_doc_uuid] = belong.strip()
+                            else:
+                                group_uuid_to_variant_uuid.pop(current_doc_uuid, None)
+                            parent = payload.get("parent")
+                            if isinstance(parent, str) and parent.strip():
+                                group_uuid_to_parent[current_doc_uuid] = parent.strip()
+                            else:
+                                group_uuid_to_parent.pop(current_doc_uuid, None)
+                elif htype == "GROUP_DATA" and current_doc_type == "COMPONENT_GROUP_DATA":
+                    comp_sch_id = str(head.get("id") or "").strip()
+                    group_uuid = (
+                        current_doc_uuid.split("@", 1)[1]
+                        if "@" in current_doc_uuid
+                        else current_doc_uuid
+                    )
+                    if comp_sch_id and group_uuid:
+                        state_key = (group_uuid, comp_sch_id)
+                        if is_tombstone:
+                            native_group_state.pop(state_key, None)
+                        elif isinstance(payload, dict):
+                            native_group_state[state_key] = payload
+
             if payload is not None:
                 _collect_dnp_from_json(payload, dnp_by_variant)
+
+        def _resolve_variant_uuid(group_uuid: str) -> str | None:
+            cur = group_uuid
+            seen: set[str] = set()
+            while cur and cur not in seen:
+                seen.add(cur)
+                if cur in group_uuid_to_variant_uuid:
+                    return group_uuid_to_variant_uuid[cur]
+                cur = group_uuid_to_parent.get(cur, "")
+            return None
+
+        if native_group_state:
+            search_root = (
+                evar_file.parent
+                if any(evar_file.parent.rglob("*.esch2"))
+                else project_root
+            )
+            if search_root not in sch_maps_by_dir:
+                sch_maps_by_dir[search_root] = _collect_sch_designator_map(search_root)
+            sch_id_to_designator = sch_maps_by_dir[search_root]
+            for (group_uuid, comp_sch_id), payload in native_group_state.items():
+                if not _is_native_evar_dnp(payload):
+                    continue
+                variant_uuid = _resolve_variant_uuid(group_uuid)
+                variant_title = variant_uuid_to_title.get(variant_uuid) if variant_uuid else None
+                if not variant_title:
+                    continue
+                token = sch_id_to_designator.get(comp_sch_id, comp_sch_id)
+                dnp_by_variant[variant_title].add(token)
+
     return dnp_by_variant
 
 

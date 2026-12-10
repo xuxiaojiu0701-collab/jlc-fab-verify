@@ -1,0 +1,11 @@
+{"type":"DOCHEAD"}||{"docType":"COMPONENT_GROUP_DATA","client":"a15e44860f17c75f","uuid":"4eb6b3069cd84399@b645de197fdab96a","updateTime":1796889413412,"version":"1796889413412","editVersion":"4.1.128","user":{}}|
+{"type":"GROUP_DATA","ticket":150044,"id":"9312234d90d75e3d"}||{"Add into BOM":"no"}|
+{"type":"GROUP_DATA","ticket":150045,"id":"3638ce5cefbc04d9"}||{"Add into BOM":"no"}|
+{"type":"GROUP_DATA","ticket":150046,"id":"2f1fc3ac7a740f1e"}||{"Add into BOM":"no"}|
+{"type":"DOCHEAD","ticket":150039}||{"docType":"VARIANT","client":"a15e44860f17c75f","uuid":"7bfccb444584f808","updateTime":1796889388385,"version":"1796889388385","editVersion":"4.1.128","user":{}}|
+{"type":"META","ticket":150039,"id":"META"}||{"title":"lite","schematicId":"36a5769dfc1a7208","description":""}|
+{"type":"META_Z_INDEX","ticket":150040,"id":"META_Z_INDEX"}||{"zIndex":1}|
+{"type":"VARIANT_GROUPED","ticket":150041,"id":"VARIANT_GROUPED"}||{"notGrouped":false}|
+{"type":"DOCHEAD","ticket":150042}||{"docType":"COMPONENT_GROUP","client":"a15e44860f17c75f","uuid":"b645de197fdab96a","updateTime":1796889413412,"version":"1796889413412","editVersion":"4.1.128","user":{}}|
+{"type":"META","ticket":150042,"id":"META"}||{"title":"","schematicId":"36a5769dfc1a7208","belong":"7bfccb444584f808","parent":""}|
+{"type":"META_Z_INDEX","ticket":150043,"id":"META_Z_INDEX"}||{"zIndex":0}
