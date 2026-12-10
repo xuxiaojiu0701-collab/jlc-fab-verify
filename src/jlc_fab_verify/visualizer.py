@@ -12,6 +12,13 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .agent_report import build_agent_report, render_agent_markdown
 from .aligner import transform_point
+from .copper_render import (
+    COPPER_LAYER_COLORS,
+    DEFAULT_COPPER_COLOR,
+    SECONDARY_BOTTOM_COLOR,
+    composite_copper_onto_pil,
+    render_copper_layer_data_uri,
+)
 from .html_report import write_interactive_html_report
 
 MAX_EVIDENCE_CROPS = 50
@@ -120,6 +127,9 @@ def _draw_pad_pil(
     scale: float,
     margin_px: int,
     top_offset_px: int,
+    *,
+    fill: Any = (14, 165, 233, 52),
+    outline: Any = (56, 189, 248, 255),
 ) -> None:
     px_mm, py_mm = float(pad["x_mm"]), float(pad["y_mm"])
     pw = float(pad["width_mm"])
@@ -128,7 +138,7 @@ def _draw_pad_pil(
         d = max(pw, ph)
         p0 = _mm_to_px(px_mm - d * 0.5, py_mm + d * 0.5, bounds, scale, margin_px, top_offset_px)
         p1 = _mm_to_px(px_mm + d * 0.5, py_mm - d * 0.5, bounds, scale, margin_px, top_offset_px)
-        draw.ellipse([p0[0], p0[1], p1[0], p1[1]], outline=PAD_COLOR, fill="#0c4a6e")
+        draw.ellipse([p0[0], p0[1], p1[0], p1[1]], outline=outline, fill=fill)
     else:
         poly = _rotated_rect_px(
             px_mm,
@@ -141,7 +151,79 @@ def _draw_pad_pil(
             margin_px,
             top_offset_px,
         )
-        draw.polygon(poly, outline=PAD_COLOR, fill="#0c4a6e")
+        draw.polygon(poly, outline=outline, fill=fill)
+
+
+def _draw_pads_translucent_pil(
+    img: Image.Image,
+    pads: list[dict[str, Any]],
+    *,
+    allowed_layers: set[str],
+    bounds: tuple[float, float, float, float],
+    scale: float,
+    margin_px: int,
+    top_offset_px: int,
+    in_bounds_pad_mm: float | None = None,
+) -> None:
+    overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    pad_draw = ImageDraw.Draw(overlay)
+    for pad in pads:
+        if pad.get("layer") not in allowed_layers:
+            continue
+        if in_bounds_pad_mm is not None and not _in_bounds(
+            float(pad["x_mm"]), float(pad["y_mm"]), bounds, pad_mm=in_bounds_pad_mm
+        ):
+            continue
+        _draw_pad_pil(pad_draw, pad, bounds, scale, margin_px, top_offset_px)
+    composited = Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
+    img.paste(composited)
+
+
+def _crop_copper_specs(
+    finding: dict[str, Any],
+    parsed_fab: Any | None,
+) -> list[tuple[str, tuple[int, int, int], float]]:
+    if parsed_fab is None:
+        return []
+    copper_ops = getattr(parsed_fab, "copper_ops_by_layer", None) or {}
+    finding_layer = str(finding.get("layer") or "").strip().lower()
+    if finding_layer in copper_ops:
+        return [(finding_layer, COPPER_LAYER_COLORS.get(finding_layer, DEFAULT_COPPER_COLOR), 0.88)]
+    specs: list[tuple[str, tuple[int, int, int], float]] = []
+    if "bottom" in copper_ops:
+        specs.append(("bottom", SECONDARY_BOTTOM_COLOR, 0.42))
+    if "top" in copper_ops:
+        specs.append(("top", COPPER_LAYER_COLORS["top"], 0.82))
+    return specs
+
+
+def _place_non_overlapping_label(
+    lx: float,
+    ly: float,
+    text: str,
+    placed: list[tuple[float, float, float, float]],
+    *,
+    min_y: float,
+    fallback_below_y: float,
+) -> tuple[float, float]:
+    lw = max(24.0, len(text) * 7.0 + 4.0)
+    lh = 13.0
+    cand_y = ly
+    for _ in range(8):
+        box = (lx, cand_y, lx + lw, cand_y + lh)
+        if not any(
+            not (box[2] < p[0] or box[0] > p[2] or box[3] < p[1] or box[1] > p[3])
+            for p in placed
+        ):
+            placed.append(box)
+            return lx, cand_y
+        if cand_y - lh >= min_y:
+            cand_y -= lh
+        else:
+            cand_y = fallback_below_y + len(placed) * lh
+            fallback_below_y += lh
+    placed.append((lx, cand_y, lx + lw, cand_y + lh))
+    return lx, cand_y
 
 
 def _render_crop_png(
@@ -156,17 +238,55 @@ def _render_crop_png(
     cy = (by0 + by1) * 0.5
     span = max(bx1 - bx0, by1 - by0, 0.5)
     half_view = max(1.5, span * 0.9 + 0.8)
-    bounds = (cx - half_view, cy - half_view, cx + half_view, cy + half_view)
 
     size_px = 400
     header_h = 34
+    footer_h = 22
     margin_px = 16
-    draw_span = size_px - header_h - 2 * margin_px
-    scale = draw_span / max(bounds[2] - bounds[0], bounds[3] - bounds[1], 1e-6)
+    draw_span = size_px - header_h - footer_h - 2 * margin_px
+    avail_w = size_px - 2 * margin_px
+    half_view_x = half_view * (avail_w / max(draw_span, 1))
+    bounds = (cx - half_view_x, cy - half_view, cx + half_view_x, cy + half_view)
+    scale = draw_span / max(bounds[3] - bounds[1], 1e-6)
 
     img = Image.new("RGB", (size_px, size_px), BG_COLOR)
-    draw = ImageDraw.Draw(img)
     font = ImageFont.load_default()
+
+    # 1. Real Gerber copper layer(s) under truth pads
+    copper_specs = _crop_copper_specs(finding, parsed_fab)
+    composite_copper_onto_pil(
+        img,
+        parsed_fab,
+        copper_specs,
+        design_truth,
+        alignment,
+        bounds=bounds,
+        scale=scale,
+        margin_px=margin_px,
+        top_offset_px=header_h,
+        height_limit_px=size_px - footer_h,
+        filter_to_view=True,
+    )
+
+    # 2. Truth pads (translucent cyan fill so Gerber copper traces/bridges stay visible)
+    finding_side = finding.get("layer")
+    allowed_pad_layers = (
+        {finding_side, "multi"}
+        if finding_side in {"top", "bottom"}
+        else {"top", "bottom", "multi"}
+    )
+    _draw_pads_translucent_pil(
+        img,
+        design_truth.get("pads", []),
+        allowed_layers=allowed_pad_layers,
+        bounds=bounds,
+        scale=scale,
+        margin_px=margin_px,
+        top_offset_px=header_h,
+        in_bounds_pad_mm=2.0,
+    )
+
+    draw = ImageDraw.Draw(img)
 
     # Board outline & cutouts
     outline_pts = design_truth.get("board_outline_mm") or []
@@ -186,16 +306,6 @@ def _render_crop_png(
             ]
             cpts_px.append(cpts_px[0])
             draw.line(cpts_px, fill=OUTLINE_COLOR, width=1)
-
-    # Truth pads (filtered by finding side when finding targets top or bottom)
-    finding_side = finding.get("layer")
-    for pad in design_truth.get("pads", []):
-        if finding_side in {"top", "bottom"} and pad.get("layer") not in {finding_side, "multi"}:
-            continue
-        px_mm, py_mm = float(pad["x_mm"]), float(pad["y_mm"])
-        if not _in_bounds(px_mm, py_mm, bounds, pad_mm=2.0):
-            continue
-        _draw_pad_pil(draw, pad, bounds, scale, margin_px, header_h)
 
     # Truth vias
     for via in design_truth.get("vias", []):
@@ -250,10 +360,23 @@ def _render_crop_png(
         width=3,
     )
 
-    # Header bar (drawn last so it sits cleanly on top)
+    # Header and footer bars (drawn last so they stay crisp over edges)
     draw.rectangle([0, 0, size_px, header_h], fill=PANEL_COLOR)
-    header_txt = f"{finding['finding_id']} | {str(finding['severity']).upper()} | {finding['check_type']}"
-    draw.text((10, 10), header_txt[:54], fill=TEXT_COLOR, font=font)
+    layer_label = str(finding.get("layer") or "multi")
+    refs = finding.get("net_names") or finding.get("designators") or []
+    ref_hint = ", ".join(str(r) for r in refs[:2])
+    header_txt = f"{finding['finding_id']} | {str(finding['severity']).upper()} | {finding['check_type']} ({layer_label})"
+    if ref_hint:
+        header_txt = f"{header_txt} | {ref_hint}"
+    draw.text((10, 10), header_txt[:60], fill=TEXT_COLOR, font=font)
+
+    draw.rectangle([0, size_px - footer_h, size_px, size_px], fill=PANEL_COLOR)
+    draw.text(
+        (10, size_px - footer_h + 5),
+        "Orange: Gerber Cu | Cyan: Truth | Green: Via/Drill | Red: Defect",
+        fill=MUTED_TEXT_COLOR,
+        font=font,
+    )
 
     crop_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(crop_path, format="PNG")
@@ -278,14 +401,41 @@ def _render_board_png(
     height_px = max(420, legend_h + 2 * margin_px + draw_h)
 
     img = Image.new("RGB", (width_px, height_px), BG_COLOR)
-    draw = ImageDraw.Draw(img)
     font = ImageFont.load_default()
 
-    # Legend bar
+    # Real Gerber copper layer for this side (moderate opacity so finding boxes stay high-contrast)
+    side_rgb = COPPER_LAYER_COLORS.get(side, DEFAULT_COPPER_COLOR)
+    composite_copper_onto_pil(
+        img,
+        parsed_fab,
+        [(side, side_rgb, 0.56)],
+        design_truth,
+        alignment,
+        bounds=bounds,
+        scale=scale,
+        margin_px=margin_px,
+        top_offset_px=legend_h,
+        filter_to_view=False,
+    )
+
+    # Truth pads (translucent cyan fill so Gerber copper shines through)
+    _draw_pads_translucent_pil(
+        img,
+        design_truth.get("pads", []),
+        allowed_layers={side, "multi"},
+        bounds=bounds,
+        scale=scale,
+        margin_px=margin_px,
+        top_offset_px=legend_h,
+    )
+
+    draw = ImageDraw.Draw(img)
+
+    # Legend bar (drawn after copper composite so legend stays solid)
     draw.rectangle([0, 0, width_px, legend_h], fill=PANEL_COLOR)
     legend_text = (
         f"jlc-fab-verify Overlay ({side.upper()})  |  "
-        "Yellow: Outline  Blue: Pads  Green: Vias/Drills  Red: Fatal/Error  Amber: Warn"
+        "Orange/Violet: Gerber Cu  Cyan: Truth Pads  Yellow: Outline  Green: Vias/Drills  Red/Amber: Findings"
     )
     draw.text((16, 16), legend_text, fill=TEXT_COLOR, font=font)
 
@@ -308,11 +458,6 @@ def _render_board_png(
             cpts_px.append(cpts_px[0])
             draw.line(cpts_px, fill=OUTLINE_COLOR, width=2)
 
-    for pad in design_truth.get("pads", []):
-        if pad.get("layer") not in {side, "multi"}:
-            continue
-        _draw_pad_pil(draw, pad, bounds, scale, margin_px, legend_h)
-
     for via in design_truth.get("vias", []):
         r = max(2.0, float(via["outer_diameter_mm"]) * 0.5 * scale)
         vx, vy = _mm_to_px(float(via["x_mm"]), float(via["y_mm"]), bounds, scale, margin_px, legend_h)
@@ -325,15 +470,33 @@ def _render_board_png(
             hpx, hpy = _mm_to_px(hx, hy, bounds, scale, margin_px, legend_h)
             draw.ellipse([hpx - r, hpy - r, hpx + r, hpy + r], outline=FAB_DRILL_COLOR, width=1)
 
-    for item in findings:
-        if not _finding_matches_side(item, side):
-            continue
+    side_findings = [item for item in findings if _finding_matches_side(item, side)]
+    for item in side_findings:
         bx0, by0, bx1, by1 = [float(v) for v in item["location_mm"]["bbox_mm"]]
         hp0 = _mm_to_px(bx0, by1, bounds, scale, margin_px, legend_h)
         hp1 = _mm_to_px(bx1, by0, bounds, scale, margin_px, legend_h)
         col = _severity_color(str(item["severity"]))
+        draw.rectangle([hp0[0] - 5, hp0[1] - 5, hp1[0] + 5, hp1[1] + 5], outline="#020617", width=6)
         draw.rectangle([hp0[0] - 4, hp0[1] - 4, hp1[0] + 4, hp1[1] + 4], outline=col, width=3)
-        draw.text((hp0[0], max(legend_h + 2, hp0[1] - 14)), str(item["finding_id"]), fill=col, font=font)
+
+    placed_labels: list[tuple[float, float, float, float]] = []
+    for item in side_findings:
+        bx0, by0, bx1, by1 = [float(v) for v in item["location_mm"]["bbox_mm"]]
+        hp0 = _mm_to_px(bx0, by1, bounds, scale, margin_px, legend_h)
+        hp1 = _mm_to_px(bx1, by0, bounds, scale, margin_px, legend_h)
+        col = _severity_color(str(item["severity"]))
+        fid_txt = str(item["finding_id"])
+        lx, ly = _place_non_overlapping_label(
+            hp0[0],
+            max(float(legend_h + 2), hp0[1] - 16.0),
+            fid_txt,
+            placed_labels,
+            min_y=float(legend_h + 2),
+            fallback_below_y=hp1[1] + 6.0,
+        )
+        lw = max(34.0, len(fid_txt) * 6.5 + 8.0)
+        draw.rectangle([lx - 2, ly - 1, lx + lw, ly + 12], fill="#020617", outline=col, width=1)
+        draw.text((lx + 2, ly + 1), fid_txt, fill="#ffffff", font=font)
 
     img.save(out_path, format="PNG")
 
@@ -355,17 +518,19 @@ def _render_board_svg(
     scale = (width_px - 2 * margin_px) / max(bw, 1e-6)
     height_px = max(380.0, legend_h + 2 * margin_px + bh * scale)
 
+    w_int = int(width_px)
+    h_int = int(round(height_px))
     parts: list[str] = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         (
-            f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(width_px)}" '
-            f'height="{int(round(height_px))}" viewBox="0 0 {int(width_px)} {int(round(height_px))}">'
+            f'<svg xmlns="http://www.w3.org/2000/svg" width="{w_int}" '
+            f'height="{h_int}" viewBox="0 0 {w_int} {h_int}">'
         ),
         f'<rect width="100%" height="100%" fill="{BG_COLOR}"/>',
-        f'<rect x="0" y="0" width="{int(width_px)}" height="{legend_h}" fill="{PANEL_COLOR}"/>',
+        f'<rect x="0" y="0" width="{w_int}" height="{legend_h}" fill="{PANEL_COLOR}"/>',
         (
             f'<text x="16" y="25" fill="{TEXT_COLOR}" font-family="monospace" font-size="13">'
-            f"jlc-fab-verify Overlay ({side.upper()}) | Yellow: Outline | Blue: Pads | Green: Drills | Red/Amber: Findings"
+            f"jlc-fab-verify Overlay ({side.upper()}) | Copper: Gerber Cu | Cyan: Truth Pads | Yellow: Outline | Green: Drills | Red/Amber: Findings"
             "</text>"
         ),
     ]
@@ -393,6 +558,26 @@ def _render_board_svg(
                 f'<polygon points="{pts_str}" fill="none" stroke="{OUTLINE_COLOR}" stroke-width="1.5"/>'
             )
 
+    copper_uri = render_copper_layer_data_uri(
+        parsed_fab,
+        side,
+        design_truth,
+        alignment,
+        bounds=bounds,
+        scale=scale,
+        margin_px=margin_px,
+        width_px=w_int,
+        height_px=h_int,
+        top_offset_px=legend_h,
+        rgb=COPPER_LAYER_COLORS.get(side, DEFAULT_COPPER_COLOR),
+    )
+    if copper_uri:
+        parts.append(
+            f'<g data-layer="copper"><image href="{copper_uri}" x="0" y="0" '
+            f'width="{w_int}" height="{h_int}" preserveAspectRatio="none" '
+            f'style="image-rendering:pixelated;opacity:0.84;"/></g>'
+        )
+
     for pad in design_truth.get("pads", []):
         if pad.get("layer") not in {side, "multi"}:
             continue
@@ -403,7 +588,7 @@ def _render_board_svg(
             r = max(0.5, max(pw, ph) * 0.5)
             parts.append(
                 f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
-                f'fill="#0c4a6e" fill-opacity="0.7" stroke="{PAD_COLOR}" stroke-width="0.8"/>'
+                f'fill="#0c4a6e" fill-opacity="0.24" stroke="{PAD_COLOR}" stroke-width="0.8"/>'
             )
         else:
             rot = -float(pad.get("rotation_deg", 0.0))
@@ -411,7 +596,7 @@ def _render_board_svg(
             y = cy - ph * 0.5
             parts.append(
                 f'<rect x="{x:.2f}" y="{y:.2f}" width="{max(pw, 1.0):.2f}" height="{max(ph, 1.0):.2f}" '
-                f'fill="#0c4a6e" fill-opacity="0.7" stroke="{PAD_COLOR}" stroke-width="0.8" '
+                f'fill="#0c4a6e" fill-opacity="0.24" stroke="{PAD_COLOR}" stroke-width="0.8" '
                 f'transform="rotate({rot:.2f} {cx:.2f} {cy:.2f})"/>'
             )
 

@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .aligner import transform_point
+from .copper_render import COPPER_LAYER_COLORS, DEFAULT_COPPER_COLOR, render_copper_layer_data_uri
 from .eda_bridge import build_locate_script, finding_to_mil_geometry, normalize_findings_payload
 
 BG_COLOR = "#0b1120"
@@ -141,6 +142,27 @@ def _build_interactive_svg(
             )
     parts.append("</g>")
 
+    parts.append('<g data-layer="copper">')
+    copper_uri = render_copper_layer_data_uri(
+        parsed_fab,
+        side,
+        design_truth,
+        alignment,
+        bounds=bounds,
+        scale=scale,
+        margin_px=margin_px,
+        width_px=w_int,
+        height_px=h_int,
+        top_offset_px=0,
+        rgb=COPPER_LAYER_COLORS.get(side, DEFAULT_COPPER_COLOR),
+    )
+    if copper_uri:
+        parts.append(
+            f'<image href="{copper_uri}" x="0" y="0" width="{w_int}" height="{h_int}" '
+            f'preserveAspectRatio="none" style="image-rendering:pixelated;opacity:0.86;"/>'
+        )
+    parts.append("</g>")
+
     parts.append('<g data-layer="pads">')
     for pad in design_truth.get("pads", []):
         if pad.get("layer") not in {side, "multi"}:
@@ -153,7 +175,7 @@ def _build_interactive_svg(
             r = max(0.6, max(pw, ph) * 0.5)
             parts.append(
                 f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
-                f'fill="#0c4a6e" fill-opacity="0.72" stroke="{PAD_COLOR}" stroke-width="0.75"/>'
+                f'fill="#0c4a6e" fill-opacity="0.24" stroke="{PAD_COLOR}" stroke-width="0.75"/>'
             )
         else:
             rot = -float(pad.get("rotation_deg", 0.0))
@@ -161,7 +183,7 @@ def _build_interactive_svg(
             y = cy - ph * 0.5
             parts.append(
                 f'<rect x="{x:.2f}" y="{y:.2f}" width="{max(pw, 0.9):.2f}" height="{max(ph, 0.9):.2f}" '
-                f'fill="#0c4a6e" fill-opacity="0.72" stroke="{PAD_COLOR}" stroke-width="0.75" '
+                f'fill="#0c4a6e" fill-opacity="0.24" stroke="{PAD_COLOR}" stroke-width="0.75" '
                 f'transform="rotate({rot:.2f} {cx:.2f} {cy:.2f})"/>'
             )
     parts.append("</g>")
@@ -488,6 +510,7 @@ def write_interactive_html_report(
           <button class="btn side-btn" data-side-mode="split" type="button">Split</button>
           <span style="width:8px;"></span>
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="outline" checked/> Outline</label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="copper" checked/> Copper</label>
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="pads" checked/> Pads</label>
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="fab_mask" checked/> Mask/Paste</label>
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="drills" checked/> Drills/Vias</label>

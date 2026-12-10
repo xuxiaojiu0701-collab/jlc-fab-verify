@@ -25,6 +25,8 @@ for path_entry in (ROOT_DIR, SRC_DIR):
     if str(path_entry) not in sys.path:
         sys.path.insert(0, str(path_entry))
 
+from jlc_fab_verify.aligner import align_package_to_truth
+from jlc_fab_verify.checks import check_connectivity
 from jlc_fab_verify.eda_bridge import (
     EasyEDABridgeClient,
     build_clear_script,
@@ -36,11 +38,14 @@ from jlc_fab_verify.eda_bridge import (
 )
 from jlc_fab_verify.eda_bridge import main as bridge_main
 from jlc_fab_verify.exit_codes import EXIT_DEFECT, EXIT_PASS
+from jlc_fab_verify.fab_parser import load_fabrication_package
 from jlc_fab_verify.html_report import write_interactive_html_report
 from jlc_fab_verify.mcp_server import handle_jsonrpc_message
 from jlc_fab_verify.runner import run_verification
 from jlc_fab_verify.safety import compute_path_sha256
-from tests.mutation_suite import build_mutated_zip, mutate_cpl_rotate_component
+from jlc_fab_verify.truth_extractor import extract_design_truth
+from jlc_fab_verify.visualizer import _render_crop_png
+from tests.mutation_suite import build_mutated_zip, mutate_cpl_rotate_component, mutate_gerber_add_bridge
 
 BOARD_A_DIR = ROOT_DIR / "examples" / "board_a_2layer"
 BOARD_B_DIR = ROOT_DIR / "examples" / "board_b_4layer"
@@ -151,6 +156,8 @@ class TestMilestone4UIAndBridge(unittest.TestCase):
             self.assertIn('id="pcb-svg-top"', html_b)
             self.assertIn('id="pcb-svg-bottom"', html_b)
             self.assertIn('data-layer="outline"', html_b)
+            self.assertIn('data-layer="copper"', html_b)
+            self.assertIn('<image href="data:image/png;base64,', html_b)
             self.assertIn('data-layer="pads"', html_b)
             self.assertIn('data-layer="drills"', html_b)
             self.assertIn("peak_mem=", html_b)
@@ -629,6 +636,84 @@ const ext = require({ext_js_path});
             )
             assert mcp_bad_gw is not None
             self.assertTrue(mcp_bad_gw["result"]["isError"])
+
+    def test_copper_overlay_and_crop_bridge_visibility_and_pillow_fallback(self) -> None:
+        from PIL import Image
+
+        project_dir = BOARD_B_DIR / "project"
+        clean_zip = BOARD_B_DIR / "fab_clean.zip"
+        dt = extract_design_truth(project_dir)
+        pads = {(str(p["designator"]), str(p["pad_number"])): p for p in dt["pads"]}
+        clean_fab = load_fabrication_package(clean_zip)
+        clean_idx = align_package_to_truth(dt, clean_fab)
+        al = clean_idx["alignment"]
+        dx, dy = float(al["dx_mm"]), float(al["dy_mm"])
+        p32 = pads[("U1", "32")]
+        p33 = pads[("U1", "33")]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            mut_zip = base / "bridge.zip"
+            build_mutated_zip(
+                clean_zip,
+                mut_zip,
+                nested_mutator=lambda files: files.__setitem__(
+                    "Gerber_TopLayer.GTL",
+                    mutate_gerber_add_bridge(
+                        files["Gerber_TopLayer.GTL"].decode("utf-8"),
+                        p32["x_mm"] - dx,
+                        p32["y_mm"] - dy,
+                        p33["x_mm"] - dx,
+                        p33["y_mm"] - dy,
+                        width_mm=0.20,
+                    ).encode("utf-8"),
+                ),
+                pygerber_mode="auto",
+            )
+
+            out_mut = base / "out_mut"
+            code, vf, _ = run_verification(
+                project_path=project_dir,
+                truth_path=None,
+                package_path=mut_zip,
+                out_dir=out_mut,
+                report_format="all",
+                overlay_format="both",
+            )
+            self.assertEqual(code, EXIT_DEFECT)
+            assert vf is not None
+            short_f = next(f for f in vf["findings"] if f["check_type"] == "net_short")
+            crop_path = out_mut / str(short_f["evidence_crop_path"])
+            self.assertTrue(crop_path.is_file())
+
+            with Image.open(crop_path) as crop_img:
+                r, g, b = crop_img.getpixel((200, 206))[:3]
+                self.assertGreater(r, 150, f"Expected orange Gerber copper pixel at bridge center, got {(r, g, b)}")
+                self.assertGreater(r, g)
+                self.assertGreater(g, b)
+
+            # Without copper bridge, midpoint between U1:32 and U1:33 must remain background navy
+            clean_crop_path = base / "clean_mid_crop.png"
+            _render_crop_png(clean_crop_path, short_f, dt, al, clean_fab)
+            with Image.open(clean_crop_path) as clean_crop_img:
+                cr, cg, cb = clean_crop_img.getpixel((200, 206))[:3]
+                self.assertLess(cr, 40, f"Expected dark background at clean gap, got {(cr, cg, cb)}")
+
+            # Pillow fallback parity (without OpenCV) must render the copper bridge identically
+            mut_fab = load_fabrication_package(mut_zip)
+            mut_idx = align_package_to_truth(dt, mut_fab)
+            pillow_crop_path = base / "pillow_crop.png"
+            orig_cv2 = check_connectivity.cv2
+            try:
+                check_connectivity.cv2 = None
+                _render_crop_png(pillow_crop_path, short_f, dt, mut_idx["alignment"], mut_fab)
+            finally:
+                check_connectivity.cv2 = orig_cv2
+            with Image.open(pillow_crop_path) as pil_img:
+                pr, pg, pb = pil_img.getpixel((200, 206))[:3]
+                self.assertGreater(pr, 150, f"Expected copper bridge pixel under Pillow fallback, got {(pr, pg, pb)}")
+                self.assertGreater(pr, pg)
+                self.assertGreater(pg, pb)
 
 
 if __name__ == "__main__":
