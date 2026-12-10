@@ -41,7 +41,10 @@ jobs:
           python scripts/spike/spike_03_raster_connectivity_bench.py --out ./ci_spike_out --board-mm 40
           rm -rf ./ci_spike_out
 
-      # Phase 2+ placeholder:
-      # - name: Run jlc-verify regression on example boards
-      #   run: |
-      #     jlc-verify --project examples/board_a_2layer/project --package examples/board_a_2layer/fab_clean.zip --out ./ci_report
+      - name: Run jlc-verify end-to-end regression on Board-B
+        run: |
+          PYTHONPATH=src python -m jlc_fab_verify --project examples/board_b_4layer/project --package examples/board_b_4layer/fab_clean.zip --out ./ci_report
+          python validate_contracts.py --schema design_truth ./ci_report/design_truth.json
+          python validate_contracts.py --schema fab_package_index ./ci_report/fab_package_index.json
+          python validate_contracts.py --schema verify_findings ./ci_report/verify_findings.json
+          rm -rf ./ci_report

@@ -12,6 +12,7 @@ from .exit_codes import (
     EXIT_PARSE_OR_ALIGN_ERROR,
     EXIT_PASS,
 )
+from .runner import run_verification
 from .safety import OutputPathConflictError, assert_output_dir_isolated
 
 LEGACY_PROJECT_SUFFIXES = {".eprj", ".eprj2"}
@@ -138,13 +139,27 @@ def main(argv: list[str] | None = None) -> int:
     if validation_error_code is not None:
         return validation_error_code
 
-    print(
-        "[INFO] Repository skeleton & Phase 0/1 contracts initialized. "
-        "Full verification pipeline lands in Phase 2. "
-        "Run 'python validate_contracts.py' or 'python scripts/spike/run_all_spikes.py' meantime.",
-        file=sys.stderr,
+    exit_code, verify_findings, _written = run_verification(
+        project_path=args.project,
+        truth_path=args.truth,
+        package_path=args.package,
+        out_dir=args.out,
+        truth_mode=args.truth_mode,
+        cli_path=args.cli_path,
+        variant=args.variant,
+        strict=args.strict,
+        report_format=args.report_format,
+        overlay_format=args.overlay_format,
     )
-    return EXIT_INPUT_ERROR
+    if verify_findings is not None:
+        summary = verify_findings["summary"]
+        counts = summary["counts_by_severity"]
+        print(
+            f"[jlc-verify] status={summary['status']} "
+            f"fatal={counts['fatal']} error={counts['error']} warn={counts['warn']} "
+            f"runtime={summary['runtime_ms']}ms out='{args.out}'"
+        )
+    return exit_code
 
 
 if __name__ == "__main__":

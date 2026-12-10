@@ -2,9 +2,256 @@
 
 from __future__ import annotations
 
+import math
+from collections import defaultdict
 from typing import Any
 
+from ._common import (
+    make_finding,
+    pad_rotated_bbox,
+    resolve_fab_context,
+    transform_flash_bbox,
+)
 
-def run_check(design_truth: dict[str, Any], fab_data: dict[str, Any]) -> list[dict[str, Any]]:
+GRID_CELL_MM = 2.0
+
+
+def _grid_cells(x0: float, y0: float, x1: float, y1: float) -> list[tuple[int, int]]:
+    ix0 = int(math.floor(x0 / GRID_CELL_MM))
+    ix1 = int(math.floor(x1 / GRID_CELL_MM))
+    iy0 = int(math.floor(y0 / GRID_CELL_MM))
+    iy1 = int(math.floor(y1 / GRID_CELL_MM))
+    return [(ix, iy) for ix in range(ix0, ix1 + 1) for iy in range(iy0, iy1 + 1)]
+
+
+def _bboxes_overlap(
+    a: tuple[float, float, float, float],
+    b: tuple[float, float, float, float],
+    pad_tol: float = 0.0,
+) -> bool:
+    return not (
+        a[2] < b[0] - pad_tol
+        or b[2] < a[0] - pad_tol
+        or a[3] < b[1] - pad_tol
+        or b[3] < a[1] - pad_tol
+    )
+
+
+def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any]]:
     """Verify pad copper alignment, solder mask coverage, and bridging risk."""
-    raise NotImplementedError("Pad & solder mask check will be implemented in Phase 2.")
+    parsed_fab, fab_index, alignment, thresholds = resolve_fab_context(fab_data)
+    mask_tol = float(thresholds["pad_mask_mm"])
+    files = fab_index.get("files", {})
+    findings: list[dict[str, Any]] = []
+
+    for side, mask_key in (("top", "top_mask"), ("bottom", "bottom_mask")):
+        side_pads = [
+            p
+            for p in design_truth.get("pads", [])
+            if p.get("layer") in {side, "multi"}
+            and (bool(p.get("is_plated", False)) or float(p.get("hole_diameter_mm") or 0.0) == 0.0)
+        ]
+        if not side_pads:
+            continue
+
+        raw_flashes = parsed_fab.flashes_by_layer.get(mask_key, [])
+        if files.get(mask_key) is None and not raw_flashes:
+            p0 = side_pads[0]
+            pb = pad_rotated_bbox(p0)
+            findings.append(
+                make_finding(
+                    check_type="pad_mask",
+                    severity="fatal",
+                    layer=side,
+                    net_names=[p0["net_name"]] if p0.get("net_name") else [],
+                    designators=[p0["designator"]] if p0.get("designator") else [],
+                    pcb_primitive_ids=[str(p0["pad_id"])],
+                    x=float(p0["x_mm"]),
+                    y=float(p0["y_mm"]),
+                    bbox_mm=pb,
+                    expected=f"Solder mask layer '{mask_key}' for {len(side_pads)} {side} pads",
+                    actual=f"Missing solder mask Gerber layer '{mask_key}'",
+                    delta=len(side_pads),
+                    delta_unit="count",
+                )
+            )
+            continue
+
+        xf_flashes: list[tuple[float, float, float, float, float, float]] = []
+        flash_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for idx, fl in enumerate(raw_flashes):
+            item = transform_flash_bbox(fl, alignment)
+            xf_flashes.append(item)
+            _, _, fx0, fy0, fx1, fy1 = item
+            for cell in _grid_cells(fx0 - 0.01, fy0 - 0.01, fx1 + 0.01, fy1 + 0.01):
+                flash_grid[cell].append(idx)
+
+        pad_bboxes: list[tuple[float, float, float, float]] = []
+        pad_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for p_idx, pad in enumerate(side_pads):
+            pb = pad_rotated_bbox(pad)
+            pad_bboxes.append(pb)
+            for cell in _grid_cells(*pb):
+                pad_grid[cell].append(p_idx)
+
+        reported_bridges: set[tuple[str, str]] = set()
+
+        for p_idx, pad in enumerate(side_pads):
+            px, py = float(pad["x_mm"]), float(pad["y_mm"])
+            pb = pad_bboxes[p_idx]
+            px0, py0, px1, py1 = pb
+            nets = [pad["net_name"]] if pad.get("net_name") else []
+            des = [pad["designator"]] if pad.get("designator") else []
+            pids = [str(pad["pad_id"])]
+
+            cand_indices: set[int] = set()
+            for cell in _grid_cells(*pb):
+                cand_indices.update(flash_grid.get(cell, ()))
+
+            best_f = None
+            best_dist = float("inf")
+            best_score = (-1.0, float("-inf"))
+            for f_idx in cand_indices:
+                fcx, fcy, fx0, fy0, fx1, fy1 = xf_flashes[f_idx]
+                ox = min(px1, fx1) - max(px0, fx0)
+                oy = min(py1, fy1) - max(py0, fy0)
+                if ox > 1e-6 and oy > 1e-6:
+                    d = math.hypot(fcx - px, fcy - py)
+                    score = (ox * oy, -d)
+                    if score > best_score:
+                        best_score = score
+                        best_dist = d
+                        best_f = xf_flashes[f_idx]
+
+            if best_f is None:
+                findings.append(
+                    make_finding(
+                        check_type="pad_mask",
+                        severity="fatal",
+                        layer=side,
+                        net_names=nets,
+                        designators=des,
+                        pcb_primitive_ids=pids,
+                        x=px,
+                        y=py,
+                        bbox_mm=pb,
+                        expected=f"Solder mask opening on {side}_mask for pad {pad.get('designator')}:{pad.get('pad_number')}",
+                        actual="Solder mask completely covers pad (no matching mask opening)",
+                        delta=1.0,
+                        delta_unit="count",
+                    )
+                )
+                continue
+
+            fcx, fcy, fx0, fy0, fx1, fy1 = best_f
+            neighbor_indices: set[int] = set()
+            for cell in _grid_cells(fx0, fy0, fx1, fy1):
+                neighbor_indices.update(pad_grid.get(cell, ()))
+
+            min_exp = min(px0 - fx0, fx1 - px1, py0 - fy0, fy1 - py1)
+            p_net = pad.get("net_name")
+            is_same_net_gang = False
+            if min_exp >= -mask_tol and p_net:
+                for q_idx in neighbor_indices:
+                    if q_idx == p_idx:
+                        continue
+                    q = side_pads[q_idx]
+                    if q.get("net_name") == p_net:
+                        qb = pad_bboxes[q_idx]
+                        if (min(fx1, qb[2]) - max(fx0, qb[0]) > 1e-6) and (
+                            min(fy1, qb[3]) - max(fy0, qb[1]) > 1e-6
+                        ):
+                            is_same_net_gang = True
+                            break
+
+            if best_dist > mask_tol and not is_same_net_gang:
+                findings.append(
+                    make_finding(
+                        check_type="pad_mask",
+                        severity="error",
+                        layer=side,
+                        net_names=nets,
+                        designators=des,
+                        pcb_primitive_ids=pids,
+                        x=px,
+                        y=py,
+                        bbox_mm=(min(px0, fx0), min(py0, fy0), max(px1, fx1), max(py1, fy1)),
+                        expected=f"Mask opening center ({px:.3f}, {py:.3f})",
+                        actual=f"Mask opening center ({fcx:.3f}, {fcy:.3f}) offset {best_dist:.3f} mm",
+                        delta=best_dist,
+                        delta_unit="mm",
+                    )
+                )
+
+            if min_exp < -mask_tol:
+                encroach = abs(min_exp)
+                findings.append(
+                    make_finding(
+                        check_type="pad_mask",
+                        severity="error",
+                        layer=side,
+                        net_names=nets,
+                        designators=des,
+                        pcb_primitive_ids=pids,
+                        x=px,
+                        y=py,
+                        bbox_mm=pb,
+                        expected=f"Mask opening covers pad (margin >= -{mask_tol:.3f} mm)",
+                        actual=f"Solder mask encroaches on copper pad by {encroach:.3f} mm",
+                        delta=encroach,
+                        delta_unit="mm",
+                    )
+                )
+
+            # Over-opening bridging check against neighboring different-net pads
+            for q_idx in neighbor_indices:
+                if q_idx == p_idx:
+                    continue
+                q = side_pads[q_idx]
+                q_net = q.get("net_name")
+                if p_net and q_net:
+                    if p_net == q_net:
+                        continue
+                elif (not p_net) and (not q_net):
+                    if pad.get("designator") and pad.get("designator") == q.get("designator"):
+                        continue
+
+                qb = pad_bboxes[q_idx]
+                # Skip pairs whose copper pads intentionally overlap in design truth
+                if _bboxes_overlap(pb, qb):
+                    continue
+
+                ox = min(fx1, qb[2]) - max(fx0, qb[0])
+                oy = min(fy1, qb[3]) - max(fy0, qb[1])
+                if ox > 0.005 and oy > 0.005:
+                    pair_key = tuple(sorted((str(pad["pad_id"]), str(q["pad_id"]))))
+                    if pair_key in reported_bridges:
+                        continue
+                    reported_bridges.add(pair_key)
+                    overlap_mm = min(ox, oy)
+                    bridge_nets = [n for n in (p_net, q_net) if n]
+                    bridge_des = [d for d in (pad.get("designator"), q.get("designator")) if d]
+                    findings.append(
+                        make_finding(
+                            check_type="pad_mask",
+                            severity="error",
+                            layer=side,
+                            net_names=list(dict.fromkeys(bridge_nets)),
+                            designators=list(dict.fromkeys(bridge_des)),
+                            pcb_primitive_ids=[str(pad["pad_id"]), str(q["pad_id"])],
+                            x=px,
+                            y=py,
+                            bbox_mm=(
+                                min(fx0, qb[0]),
+                                min(fy0, qb[1]),
+                                max(fx1, qb[2]),
+                                max(fy1, qb[3]),
+                            ),
+                            expected="Mask opening isolated from adjacent different-net pads",
+                            actual=f"Mask over-opening bridges to {q.get('designator')}:{q.get('pad_number')} by {overlap_mm:.3f} mm",
+                            delta=overlap_mm,
+                            delta_unit="mm",
+                        )
+                    )
+
+    return findings
