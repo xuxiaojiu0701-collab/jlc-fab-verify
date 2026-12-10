@@ -365,6 +365,10 @@ def run_verification(
         parsed_fab=parsed_fab,
         report_format=report_format,
         overlay_format=overlay_format,
+        project_path=project_path,
+        truth_path=truth_path,
+        package_path=package_path,
+        strict=strict,
     )
 
     if not alignment["passed"]:

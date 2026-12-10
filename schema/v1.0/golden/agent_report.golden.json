@@ -1,0 +1,121 @@
+{
+  "schema_version": "1.0",
+  "report_type": "jlc_fab_verify_agent_report",
+  "tool_version": "0.1.0",
+  "verdict": "FAIL",
+  "exit_code_hint": 1,
+  "board": {
+    "project_id": "sample_2layer_board",
+    "variant": "default",
+    "layer_count": 2,
+    "truth_mode": "direct",
+    "alignment_passed": true,
+    "max_residual_mm": 0.004,
+    "scale_factor": 1.0
+  },
+  "counts": {
+    "fatal": 2,
+    "error": 0,
+    "warn": 0,
+    "total": 2
+  },
+  "runtime_ms": 420.5,
+  "peak_memory_mb": 64.2,
+  "degraded_checks": [],
+  "limitations": [
+    "Supports 2-layer and 4-layer rigid single boards with through-hole PTH/NPTH only.",
+    "Blind/buried vias, panelization (.epan2), rigid-flex, and ODB++/IPC-2581 are not supported."
+  ],
+  "root_cause_groups": [
+    {
+      "group_id": "RCG-01",
+      "root_cause_code": "CPL_ROTATION_MISMATCH",
+      "severity": "fatal",
+      "check_type": "cpl",
+      "count": 1,
+      "finding_ids": ["F-0002"],
+      "designators": ["U1"],
+      "net_names": [],
+      "layers": ["top"],
+      "affected_locations_mm": [
+        {
+          "finding_id": "F-0002",
+          "x": 25.0,
+          "y": 18.0,
+          "layer": "top",
+          "designators": ["U1"],
+          "net_names": [],
+          "expected": "CPL rotation 0.0 deg (side=top)",
+          "actual": "CPL rotation 90.0 deg (side=top)",
+          "delta": 90.0,
+          "delta_unit": "deg",
+          "evidence_crop": "crops/F-0002_cpl.png"
+        }
+      ],
+      "truncated_count": 0,
+      "likely_cause": "CPL placement rotation angle for U1 on top diverges from .eprj3 PCB rotation (+ SMT offset).",
+      "remediation_steps": [
+        "Inspect rotation of U1 on top in EasyEDA Pro PCB and verify JLCPCB SMT CPL export rotation conventions.",
+        "If manually edited or rotated in PickAndPlace CSV, re-export PickAndPlace directly from EasyEDA Pro.",
+        "Re-run jlc-fab-verify to confirm rotation matches within threshold."
+      ],
+      "easyeda_pro_target": {
+        "editor": "export",
+        "search_designators": ["U1"],
+        "search_nets": [],
+        "zoom_mm": [25.0, 18.0]
+      }
+    },
+    {
+      "group_id": "RCG-02",
+      "root_cause_code": "MISSING_DRILL_HIT",
+      "severity": "fatal",
+      "check_type": "drill",
+      "count": 1,
+      "finding_ids": ["F-0001"],
+      "designators": [],
+      "net_names": ["GND"],
+      "layers": ["multi"],
+      "affected_locations_mm": [
+        {
+          "finding_id": "F-0001",
+          "x": 21.0,
+          "y": 16.0,
+          "layer": "multi",
+          "designators": [],
+          "net_names": ["GND"],
+          "expected": "PTH hole diameter 0.300 mm at (21.000, 16.000)",
+          "actual": "Missing drill hit in Drill_PTH_Through.DRL",
+          "delta": 1.0,
+          "delta_unit": "count",
+          "evidence_crop": "crops/F-0001_drill.png"
+        }
+      ],
+      "truncated_count": 0,
+      "likely_cause": "Expected drill hit(s) for (unreferenced) / nets GND are missing from Excellon drill files.",
+      "remediation_steps": [
+        "Verify the pad/via hole diameter is > 0 in EasyEDA Pro PCB for (unreferenced) (nets GND).",
+        "Re-export both PTH and NPTH Excellon files ensuring all through-hole drills and slots are included.",
+        "Re-run jlc-fab-verify to verify drill count and connectivity."
+      ],
+      "easyeda_pro_target": {
+        "editor": "export",
+        "search_designators": [],
+        "search_nets": ["GND"],
+        "zoom_mm": [21.0, 16.0]
+      }
+    }
+  ],
+  "reverify_command": "jlc-verify --project <project_dir> --package <fab_package.zip> --variant default --out <out_dir> --report-format agent --overlay-format none --stdout",
+  "artifacts": {
+    "out_dir": null,
+    "agent_report_json": "agent_report.json",
+    "agent_summary_md": "agent_summary.md"
+  },
+  "token_budget_stats": {
+    "finding_count": 2,
+    "group_count": 2,
+    "approx_chars": 2158,
+    "approx_tokens": 540
+  }
+}

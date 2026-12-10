@@ -1,0 +1,99 @@
+# Multi-model compatibility provider registry for benchmarks/multi_model_eval.py
+# Zero secrets are stored here: live mode reads credentials strictly from environment variables.
+
+providers:
+  mock_deterministic:
+    vendor: Offline Reference Engine
+    protocol: mock
+    model: jlc-verify-deterministic-v1
+    api_key_env: null
+    base_url: null
+    notes: Offline deterministic baseline driving real jlc-verify and live jlc-verify-mcp stdio server.
+
+  gemini:
+    vendor: Google Gemini
+    protocol: gemini
+    model: gemini-2.5-flash
+    api_key_env: GEMINI_API_KEY
+    base_url: https://generativelanguage.googleapis.com/v1beta
+    notes: Native Gemini generateContent REST + functionDeclarations tool calling (x-goog-api-key header).
+
+  openai:
+    vendor: OpenAI
+    protocol: openai_compatible
+    model: gpt-4o-mini
+    api_key_env: OPENAI_API_KEY
+    base_url: https://api.openai.com/v1/chat/completions
+    notes: OpenAI Chat Completions + function tools.
+
+  anthropic:
+    vendor: Anthropic Claude
+    protocol: anthropic
+    model: claude-sonnet-4-20250514
+    api_key_env: ANTHROPIC_API_KEY
+    base_url: https://api.anthropic.com/v1/messages
+    notes: Anthropic Messages API + tool_use/tool_result loop.
+
+  deepseek:
+    vendor: DeepSeek
+    protocol: openai_compatible
+    model: deepseek-chat
+    api_key_env: DEEPSEEK_API_KEY
+    base_url: https://api.deepseek.com/v1/chat/completions
+    notes: DeepSeek OpenAI-compatible API.
+
+  qwen:
+    vendor: Alibaba Qwen (DashScope)
+    protocol: openai_compatible
+    model: qwen-plus
+    api_key_env: DASHSCOPE_API_KEY
+    base_url: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
+    notes: DashScope OpenAI-compatible mode.
+
+  kimi:
+    vendor: Moonshot Kimi
+    protocol: openai_compatible
+    model: kimi-k2-0711-preview
+    api_key_env: MOONSHOT_API_KEY
+    base_url: https://api.moonshot.cn/v1/chat/completions
+    notes: Moonshot Kimi OpenAI-compatible API.
+
+  glm:
+    vendor: Zhipu GLM
+    protocol: openai_compatible
+    model: glm-4-plus
+    api_key_env: ZHIPU_API_KEY
+    base_url: https://open.bigmodel.cn/api/paas/v4/chat/completions
+    notes: Zhipu AI BigModel OpenAI-compatible API.
+
+  minimax:
+    vendor: MiniMax
+    protocol: openai_compatible
+    model: MiniMax-Text-01
+    api_key_env: MINIMAX_API_KEY
+    base_url: https://api.minimax.chat/v1/text/chatcompletion_v2
+    notes: MiniMax OpenAI-compatible chat endpoint.
+
+  grok:
+    vendor: xAI Grok
+    protocol: openai_compatible
+    model: grok-2-latest
+    api_key_env: XAI_API_KEY
+    base_url: https://api.x.ai/v1/chat/completions
+    notes: xAI Grok OpenAI-compatible API.
+
+  doubao:
+    vendor: ByteDance Doubao (Ark)
+    protocol: openai_compatible
+    model: doubao-1-5-pro-32k-250115
+    api_key_env: ARK_API_KEY
+    base_url: https://ark.cn-beijing.volces.com/api/v3/chat/completions
+    notes: Volcengine Ark OpenAI-compatible endpoint (model can be an Ark endpoint ID via --model-override or YAML).
+
+  ollama_local:
+    vendor: Local Ollama (Open Weights)
+    protocol: openai_compatible
+    model: qwen2.5-coder:7b
+    api_key_env: null
+    base_url: http://localhost:11434/v1/chat/completions
+    notes: Optional local OpenAI-compatible server without cloud API keys.

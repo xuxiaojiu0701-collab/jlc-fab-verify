@@ -788,6 +788,16 @@ def _pad_layer_for_component(raw_layer_id: Any, comp_side: str) -> str:
     return comp_side
 
 
+def list_project_variants(project_path: Path) -> dict[str, list[str]]:
+    """List available assembly variants and their sorted DNP component tokens read-only."""
+    project_root, _meta_json, _eprj3_file, _explicit_epcb2 = _resolve_project_and_meta(project_path)
+    raw = _parse_evar_dnp_sets(project_root)
+    result: dict[str, list[str]] = {"default": sorted(raw.get("default", set()))}
+    for name in sorted(k for k in raw.keys() if k != "default"):
+        result[name] = sorted(raw[name])
+    return result
+
+
 def extract_design_truth(
     project_path: Path,
     *,

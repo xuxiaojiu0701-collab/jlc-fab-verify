@@ -45,6 +45,7 @@ dev = [
 
 [project.scripts]
 jlc-verify = "jlc_fab_verify.cli:main"
+jlc-verify-mcp = "jlc_fab_verify.mcp_server:main"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

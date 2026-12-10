@@ -47,9 +47,16 @@ jobs:
           python validate_contracts.py --schema design_truth ./ci_report/design_truth.json
           python validate_contracts.py --schema fab_package_index ./ci_report/fab_package_index.json
           python validate_contracts.py --schema verify_findings ./ci_report/verify_findings.json
+          python validate_contracts.py --schema agent_report ./ci_report/agent_report.json
           rm -rf ./ci_report
 
       - name: Run G6 8-class mutation suite on Board-B
         run: |
           PYTHONPATH=src python tests/mutation_suite.py --out ./ci_mutation_report
           rm -rf ./ci_mutation_report
+
+      - name: Run Milestone 3 multi-model offline compatibility benchmark (agent-report & mcp-closed-loop)
+        run: |
+          PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol agent-report --out ./ci_eval_agent
+          PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./ci_eval_mcp
+          rm -rf ./ci_eval_agent ./ci_eval_mcp

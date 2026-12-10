@@ -74,9 +74,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--report-format",
-        choices=("json", "md", "html", "all"),
+        choices=("json", "md", "html", "agent", "all"),
         default="all",
         help="Verification report format (default: all).",
+    )
+    parser.add_argument(
+        "--stdout",
+        action="store_true",
+        help="Print agent_report.json directly to stdout (requires --report-format agent or all).",
     )
     parser.add_argument(
         "--overlay-format",
@@ -121,6 +126,13 @@ def validate_cli_inputs(args: argparse.Namespace) -> int | None:
         return EXIT_INPUT_ERROR
     input_paths.append(args.package)
 
+    if getattr(args, "stdout", False) and args.report_format not in {"agent", "all"}:
+        print(
+            "[ERROR] --stdout requires --report-format agent or --report-format all.",
+            file=sys.stderr,
+        )
+        return EXIT_INPUT_ERROR
+
     try:
         assert_output_dir_isolated(args.out, input_paths)
     except OutputPathConflictError as exc:
@@ -152,12 +164,18 @@ def main(argv: list[str] | None = None) -> int:
         overlay_format=args.overlay_format,
     )
     if verify_findings is not None:
+        if getattr(args, "stdout", False):
+            agent_json_path = args.out / "agent_report.json"
+            if agent_json_path.is_file():
+                print(agent_json_path.read_text(encoding="utf-8"))
         summary = verify_findings["summary"]
         counts = summary["counts_by_severity"]
+        status_stream = sys.stderr if getattr(args, "stdout", False) else sys.stdout
         print(
             f"[jlc-verify] status={summary['status']} "
             f"fatal={counts['fatal']} error={counts['error']} warn={counts['warn']} "
-            f"runtime={summary['runtime_ms']}ms out='{args.out}'"
+            f"runtime={summary['runtime_ms']}ms out='{args.out}'",
+            file=status_stream,
         )
     return exit_code
 

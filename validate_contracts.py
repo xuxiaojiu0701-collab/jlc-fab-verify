@@ -18,12 +18,14 @@ SCHEMA_MAP: dict[str, Path] = {
     "design_truth": SCHEMA_DIR / "design_truth.schema.json",
     "fab_package_index": SCHEMA_DIR / "fab_package_index.schema.json",
     "verify_findings": SCHEMA_DIR / "verify_findings.schema.json",
+    "agent_report": SCHEMA_DIR / "agent_report.schema.json",
 }
 
 GOLDEN_MAP: dict[str, Path] = {
     "design_truth": GOLDEN_DIR / "design_truth.golden.json",
     "fab_package_index": GOLDEN_DIR / "fab_package_index.golden.json",
     "verify_findings": GOLDEN_DIR / "verify_findings.golden.json",
+    "agent_report": GOLDEN_DIR / "agent_report.golden.json",
 }
 
 
@@ -102,6 +104,62 @@ def check_semantic_invariants(schema_name: str, data: dict[str, Any]) -> list[st
             errors.append(
                 f"summary.status '{data['summary']['status']}' inconsistent with "
                 f"counts {expected_counts} (expected '{expected_status}')"
+            )
+
+    elif schema_name == "agent_report":
+        counts = data["counts"]
+        expected_total = counts["fatal"] + counts["error"] + counts["warn"]
+        if counts["total"] != expected_total:
+            errors.append(
+                f"counts.total ({counts['total']}) != fatal+error+warn ({expected_total})"
+            )
+
+        expected_verdict = "FAIL" if (counts["fatal"] + counts["error"]) > 0 else "PASS"
+        if data["verdict"] != expected_verdict:
+            errors.append(
+                f"verdict '{data['verdict']}' inconsistent with counts {counts} "
+                f"(expected '{expected_verdict}')"
+            )
+
+        expected_exit = (
+            4
+            if not data["board"]["alignment_passed"]
+            else (0 if expected_verdict == "PASS" else 1)
+        )
+        if data["exit_code_hint"] != expected_exit:
+            errors.append(
+                f"exit_code_hint ({data['exit_code_hint']}) inconsistent with verdict/alignment "
+                f"(expected {expected_exit})"
+            )
+
+        group_sum = 0
+        for grp in data["root_cause_groups"]:
+            group_sum += grp["count"]
+            loc_plus_trunc = len(grp["affected_locations_mm"]) + grp["truncated_count"]
+            if loc_plus_trunc != grp["count"]:
+                errors.append(
+                    f"Group '{grp['group_id']}' affected_locations_mm+truncated_count "
+                    f"({loc_plus_trunc}) != count ({grp['count']})"
+                )
+            if len(grp["finding_ids"]) != grp["count"]:
+                errors.append(
+                    f"Group '{grp['group_id']}' len(finding_ids) ({len(grp['finding_ids'])}) "
+                    f"!= count ({grp['count']})"
+                )
+        if group_sum != counts["total"]:
+            errors.append(
+                f"Sum of root_cause_groups[].count ({group_sum}) != counts.total ({counts['total']})"
+            )
+
+        tstats = data["token_budget_stats"]
+        if tstats["finding_count"] != counts["total"]:
+            errors.append(
+                f"token_budget_stats.finding_count ({tstats['finding_count']}) != counts.total ({counts['total']})"
+            )
+        if tstats["group_count"] != len(data["root_cause_groups"]):
+            errors.append(
+                f"token_budget_stats.group_count ({tstats['group_count']}) != "
+                f"len(root_cause_groups) ({len(data['root_cause_groups'])})"
             )
 
     return errors

@@ -10,6 +10,7 @@ from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
 
+from .agent_report import build_agent_report, render_agent_markdown
 from .aligner import transform_point
 
 MAX_EVIDENCE_CROPS = 50
@@ -685,6 +686,10 @@ def render_verification_outputs(
     parsed_fab: Any | None = None,
     report_format: str = "all",
     overlay_format: str = "both",
+    project_path: Path | None = None,
+    truth_path: Path | None = None,
+    package_path: Path | None = None,
+    strict: bool = False,
 ) -> list[Path]:
     """Render verification reports, overlay highlights, and evidence crops into out_dir."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -734,5 +739,27 @@ def render_verification_outputs(
         html_path = out_dir / "report.html"
         _write_html_report(html_path, design_truth, fab_index, verify_findings, overlay_format)
         written.append(html_path)
+
+    if report_format in {"agent", "all"}:
+        agent_payload = build_agent_report(
+            design_truth,
+            fab_index,
+            verify_findings,
+            out_dir=out_dir,
+            project_path=project_path,
+            truth_path=truth_path,
+            package_path=package_path,
+            strict=strict,
+        )
+        agent_json_path = out_dir / "agent_report.json"
+        agent_json_path.write_text(
+            json.dumps(agent_payload, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        written.append(agent_json_path)
+
+        agent_md_path = out_dir / "agent_summary.md"
+        agent_md_path.write_text(render_agent_markdown(agent_payload), encoding="utf-8")
+        written.append(agent_md_path)
 
     return written
