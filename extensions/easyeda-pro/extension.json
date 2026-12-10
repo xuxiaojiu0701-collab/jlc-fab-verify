@@ -1,0 +1,63 @@
+{
+  "name": "jlc-fab-verify-inspector",
+  "uuid": "6a6c63666162766572696679696e7370",
+  "displayName": "jlc-fab-verify Inspector",
+  "description": "Read-only EasyEDA Pro PCB inspector that loads verify_findings.json or agent_report.json and locates defects in mil coordinates.",
+  "version": "0.1.0",
+  "publisher": "jlc-fab-verify",
+  "engines": {
+    "eda": "^2.2.0"
+  },
+  "license": "MIT",
+  "categories": "PCB",
+  "keywords": ["dfm", "verification", "gerber", "bom", "cpl", "jlc-fab-verify"],
+  "images": {
+    "logo": "./images/logo.png"
+  },
+  "activationEvents": {},
+  "entry": "./dist/index",
+  "dependentExtensions": {},
+  "headerMenus": {
+    "home": [
+      {
+        "id": "jlcFabVerifyHomeMenu",
+        "title": "jlc-fab-verify",
+        "menuItems": [
+          {
+            "id": "jlcFabVerifyOpenPanelHome",
+            "title": "Open Verification Inspector...",
+            "registerFn": "openVerifyPanel"
+          },
+          {
+            "id": "jlcFabVerifyLoadHome",
+            "title": "Load Findings JSON...",
+            "registerFn": "loadFindingsFile"
+          }
+        ]
+      }
+    ],
+    "pcb": [
+      {
+        "id": "jlcFabVerifyPcbMenu",
+        "title": "jlc-fab-verify",
+        "menuItems": [
+          {
+            "id": "jlcFabVerifyOpenPanelPcb",
+            "title": "Open Verification Inspector...",
+            "registerFn": "openVerifyPanel"
+          },
+          {
+            "id": "jlcFabVerifyLoadPcb",
+            "title": "Load Findings JSON...",
+            "registerFn": "loadFindingsFile"
+          },
+          {
+            "id": "jlcFabVerifyClearPcb",
+            "title": "Clear Verification Highlights",
+            "registerFn": "clearHighlights"
+          }
+        ]
+      }
+    ]
+  }
+}

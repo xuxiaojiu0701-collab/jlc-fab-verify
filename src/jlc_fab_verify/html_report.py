@@ -1,0 +1,1132 @@
+"""Interactive standalone single-file HTML report generator (Milestone 4)."""
+
+from __future__ import annotations
+
+import base64
+import html
+import json
+from pathlib import Path
+from typing import Any
+
+from .aligner import transform_point
+from .eda_bridge import build_locate_script, finding_to_mil_geometry, normalize_findings_payload
+
+BG_COLOR = "#0b1120"
+PANEL_COLOR = "#1e293b"
+OUTLINE_COLOR = "#eab308"
+PAD_COLOR = "#38bdf8"
+VIA_COLOR = "#22c55e"
+MASK_COLOR = "#a78bfa"
+PASTE_COLOR = "#2dd4bf"
+FATAL_ERROR_COLOR = "#ef4444"
+WARN_COLOR = "#f59e0b"
+MAX_INTERACTIVE_MASK_FLASHES = 2000
+
+
+def _board_bounds(design_truth: dict[str, Any]) -> tuple[float, float, float, float]:
+    pts: list[tuple[float, float]] = [
+        (float(p[0]), float(p[1])) for p in design_truth.get("board_outline_mm", [])
+    ]
+    for p in design_truth.get("pads", []):
+        pts.append((float(p["x_mm"]), float(p["y_mm"])))
+    for v in design_truth.get("vias", []):
+        pts.append((float(v["x_mm"]), float(v["y_mm"])))
+    if not pts:
+        return (0.0, 0.0, 50.0, 50.0)
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    if x1 - x0 < 1.0:
+        x1 = x0 + 10.0
+    if y1 - y0 < 1.0:
+        y1 = y0 + 10.0
+    return (x0, y0, x1, y1)
+
+
+def _mm_to_px(
+    x_mm: float,
+    y_mm: float,
+    bounds: tuple[float, float, float, float],
+    scale: float,
+    margin_px: int,
+) -> tuple[float, float]:
+    x0, _y0, _x1, y1 = bounds
+    px = margin_px + (x_mm - x0) * scale
+    py = margin_px + (y1 - y_mm) * scale
+    return px, py
+
+
+def _finding_matches_side(finding: dict[str, Any], side: str) -> bool:
+    layer = finding.get("layer")
+    if isinstance(layer, str) and layer.startswith("inner"):
+        return True
+    return layer in {side, "multi", "outline", None}
+
+
+def _severity_color(severity: str) -> str:
+    return WARN_COLOR if str(severity).lower() == "warn" else FATAL_ERROR_COLOR
+
+
+def _safe_embed_json(payload: Any) -> str:
+    """Serialize JSON safely for inline <script type='application/json'> blocks."""
+    raw = json.dumps(payload, ensure_ascii=False)
+    return (
+        raw.replace("</", "<\\/")
+        .replace("<!--", "<\\!--")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def _encode_crop_data_uri(out_dir: Path | None, rel_crop: str | None) -> str | None:
+    if out_dir is None or not rel_crop:
+        return None
+    crop_path = out_dir / rel_crop
+    if not crop_path.is_file():
+        return None
+    try:
+        encoded = base64.b64encode(crop_path.read_bytes()).decode("ascii")
+    except OSError:
+        return None
+    return f"data:image/png;base64,{encoded}"
+
+
+def _build_interactive_svg(
+    side: str,
+    design_truth: dict[str, Any],
+    alignment: dict[str, Any],
+    findings: list[dict[str, Any]],
+    parsed_fab: Any | None,
+) -> tuple[str, dict[str, float]]:
+    bounds = _board_bounds(design_truth)
+    bw = bounds[2] - bounds[0]
+    bh = bounds[3] - bounds[1]
+    width_px = 1000.0
+    margin_px = 36
+    scale = (width_px - 2 * margin_px) / max(bw, 1e-6)
+    height_px = max(340.0, 2 * margin_px + bh * scale)
+    w_int = int(round(width_px))
+    h_int = int(round(height_px))
+
+    parts: list[str] = [
+        (
+            f'<svg id="pcb-svg-{side}" class="pcb-svg" data-side="{side}" '
+            f'viewBox="0 0 {w_int} {h_int}" xmlns="http://www.w3.org/2000/svg">'
+        ),
+        f'<rect x="0" y="0" width="{w_int}" height="{h_int}" fill="{BG_COLOR}"/>',
+        f'<g data-layer="outline">',
+    ]
+
+    outline_pts = design_truth.get("board_outline_mm") or []
+    if len(outline_pts) >= 3:
+        pts_str = " ".join(
+            f"{px:.2f},{py:.2f}"
+            for p in outline_pts
+            for px, py in [_mm_to_px(float(p[0]), float(p[1]), bounds, scale, margin_px)]
+        )
+        parts.append(
+            f'<polygon points="{pts_str}" fill="#0f172a" fill-opacity="0.55" '
+            f'stroke="{OUTLINE_COLOR}" stroke-width="2.2"/>'
+        )
+    for cutout in design_truth.get("cutouts", []):
+        cpts = cutout.get("polygon_mm") or []
+        if len(cpts) >= 3:
+            pts_str = " ".join(
+                f"{px:.2f},{py:.2f}"
+                for p in cpts
+                for px, py in [_mm_to_px(float(p[0]), float(p[1]), bounds, scale, margin_px)]
+            )
+            parts.append(
+                f'<polygon points="{pts_str}" fill="{BG_COLOR}" stroke="{OUTLINE_COLOR}" stroke-width="1.4"/>'
+            )
+    parts.append("</g>")
+
+    parts.append('<g data-layer="pads">')
+    for pad in design_truth.get("pads", []):
+        if pad.get("layer") not in {side, "multi"}:
+            continue
+        px_mm, py_mm = float(pad["x_mm"]), float(pad["y_mm"])
+        pw = float(pad["width_mm"]) * scale
+        ph = float(pad["height_mm"]) * scale
+        cx, cy = _mm_to_px(px_mm, py_mm, bounds, scale, margin_px)
+        if str(pad.get("shape") or "").lower() == "circle":
+            r = max(0.6, max(pw, ph) * 0.5)
+            parts.append(
+                f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
+                f'fill="#0c4a6e" fill-opacity="0.72" stroke="{PAD_COLOR}" stroke-width="0.75"/>'
+            )
+        else:
+            rot = -float(pad.get("rotation_deg", 0.0))
+            x = cx - pw * 0.5
+            y = cy - ph * 0.5
+            parts.append(
+                f'<rect x="{x:.2f}" y="{y:.2f}" width="{max(pw, 0.9):.2f}" height="{max(ph, 0.9):.2f}" '
+                f'fill="#0c4a6e" fill-opacity="0.72" stroke="{PAD_COLOR}" stroke-width="0.75" '
+                f'transform="rotate({rot:.2f} {cx:.2f} {cy:.2f})"/>'
+            )
+    parts.append("</g>")
+
+    parts.append('<g data-layer="fab_mask">')
+    if parsed_fab is not None:
+        mask_layer = f"{side}_mask"
+        paste_layer = f"{side}_paste"
+        for fl_name, color in ((mask_layer, MASK_COLOR), (paste_layer, PASTE_COLOR)):
+            flashes = parsed_fab.flashes_by_layer.get(fl_name, [])[:MAX_INTERACTIVE_MASK_FLASHES]
+            for fl in flashes:
+                fx, fy = transform_point(fl.x_mm, fl.y_mm, alignment)
+                cx, cy = _mm_to_px(fx, fy, bounds, scale, margin_px)
+                pw = max(fl.width_mm * scale, 0.8)
+                ph = max(fl.height_mm * scale, 0.8)
+                if fl.shape == "circle":
+                    r = max(0.6, max(pw, ph) * 0.5)
+                    parts.append(
+                        f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
+                        f'fill="none" stroke="{color}" stroke-opacity="0.45" stroke-width="0.6"/>'
+                    )
+                else:
+                    parts.append(
+                        f'<rect x="{cx - pw * 0.5:.2f}" y="{cy - ph * 0.5:.2f}" '
+                        f'width="{pw:.2f}" height="{ph:.2f}" fill="none" '
+                        f'stroke="{color}" stroke-opacity="0.45" stroke-width="0.6"/>'
+                    )
+    parts.append("</g>")
+
+    parts.append('<g data-layer="drills">')
+    if parsed_fab is not None:
+        for hole in parsed_fab.drills_pth + parsed_fab.drills_npth:
+            hx, hy = transform_point(hole.x_mm, hole.y_mm, alignment)
+            cx, cy = _mm_to_px(hx, hy, bounds, scale, margin_px)
+            r = max(1.1, hole.diameter_mm * 0.5 * scale)
+            parts.append(
+                f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
+                f'fill="none" stroke="{VIA_COLOR}" stroke-width="0.95"/>'
+            )
+    else:
+        for via in design_truth.get("vias", []):
+            cx, cy = _mm_to_px(float(via["x_mm"]), float(via["y_mm"]), bounds, scale, margin_px)
+            r = max(1.1, float(via["hole_diameter_mm"]) * 0.5 * scale)
+            parts.append(
+                f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="{r:.2f}" '
+                f'fill="none" stroke="{VIA_COLOR}" stroke-width="0.95"/>'
+            )
+    parts.append("</g>")
+
+    parts.append('<g data-layer="findings">')
+    for item in findings:
+        if not _finding_matches_side(item, side):
+            continue
+        bx0, by0, bx1, by1 = [float(v) for v in item["location_mm"]["bbox_mm"]]
+        p0 = _mm_to_px(bx0, by1, bounds, scale, margin_px)
+        p1 = _mm_to_px(bx1, by0, bounds, scale, margin_px)
+        rw = max(10.0, p1[0] - p0[0] + 8.0)
+        rh = max(10.0, p1[1] - p0[1] + 8.0)
+        rx = p0[0] - 4.0
+        ry = p0[1] - 4.0
+        cx = rx + rw * 0.5
+        cy = ry + rh * 0.5
+        col = _severity_color(str(item["severity"]))
+        fid = html.escape(str(item["finding_id"]))
+        sev = html.escape(str(item["severity"]))
+        ctype = html.escape(str(item["check_type"]))
+        tip = html.escape(f"{item['finding_id']} [{item['severity']}] {item['check_type']}: {item['actual']}")
+        parts.append(
+            f'<g class="finding-marker" data-finding-id="{fid}" data-severity="{sev}" data-check="{ctype}" '
+            f'data-rx="{rx:.2f}" data-ry="{ry:.2f}" data-rw="{rw:.2f}" data-rh="{rh:.2f}">'
+            f'<title>{tip}</title>'
+            f'<rect class="marker-box" x="{rx:.2f}" y="{ry:.2f}" width="{rw:.2f}" height="{rh:.2f}" '
+            f'rx="2" fill="{col}" fill-opacity="0.18" stroke="{col}" stroke-width="2.4"/>'
+            f'<circle cx="{cx:.2f}" cy="{cy:.2f}" r="3.2" fill="{col}" fill-opacity="0.85"/>'
+            f'<text x="{rx:.2f}" y="{max(12.0, ry - 4.0):.2f}" fill="{col}" '
+            f'font-family="monospace" font-size="11" font-weight="700">{fid}</text>'
+            "</g>"
+        )
+    parts.append("</g></svg>")
+
+    meta = {
+        "x0_mm": round(bounds[0], 6),
+        "y0_mm": round(bounds[1], 6),
+        "x1_mm": round(bounds[2], 6),
+        "y1_mm": round(bounds[3], 6),
+        "scale": round(scale, 6),
+        "margin_px": float(margin_px),
+        "width_px": float(w_int),
+        "height_px": float(h_int),
+    }
+    return "\n".join(parts), meta
+
+
+def write_interactive_html_report(
+    out_path: Path,
+    design_truth: dict[str, Any],
+    fab_index: dict[str, Any],
+    verify_findings: dict[str, Any],
+    *,
+    overlay_format: str = "both",
+    parsed_fab: Any | None = None,
+    out_dir: Path | None = None,
+) -> None:
+    """Write standalone offline interactive report.html (Milestone 4)."""
+    summary = verify_findings["summary"]
+    counts = summary["counts_by_severity"]
+    align = fab_index["alignment"]
+    thresh = summary["threshold_used"]
+    status = str(summary["status"]).upper()
+    is_pass = summary["status"] == "pass"
+    project_id = str(design_truth["meta"]["project_id"])
+    effective_out_dir = out_dir or out_path.parent
+
+    normalized = normalize_findings_payload(verify_findings)
+    enriched_findings: list[dict[str, Any]] = []
+    for item in normalized["findings"]:
+        item_copy = dict(item)
+        item_copy["locate_script"] = build_locate_script(item_copy, zoom=True)
+        item_copy["crop_data_uri"] = (
+            _encode_crop_data_uri(effective_out_dir, item_copy.get("evidence_crop_path"))
+            if overlay_format in {"png", "both"}
+            else None
+        )
+        layer_val = item_copy.get("layer")
+        item_copy["side_hint"] = "bottom" if layer_val == "bottom" else "top"
+        enriched_findings.append(item_copy)
+
+    svg_top, meta_top = _build_interactive_svg(
+        "top", design_truth, align, verify_findings["findings"], parsed_fab
+    )
+    svg_bot, meta_bot = _build_interactive_svg(
+        "bottom", design_truth, align, verify_findings["findings"], parsed_fab
+    )
+
+    embedded_data = {
+        "schema_version": verify_findings.get("schema_version", "1.0"),
+        "project_id": project_id,
+        "tool_version": str(verify_findings["tool_version"]),
+        "truth_mode": str(verify_findings["truth_mode"]),
+        "variant": str(verify_findings["variant"]),
+        "layer_count": int(verify_findings["layer_count"]),
+        "status": str(summary["status"]),
+        "counts": counts,
+        "runtime_ms": summary["runtime_ms"],
+        "peak_memory_mb": summary["peak_memory_mb"],
+        "alignment": align,
+        "thresholds": thresh,
+        "coverage": verify_findings.get("coverage", []),
+        "limitations": verify_findings.get("limitations", []),
+        "degraded_checks": summary.get("degraded_checks", []),
+        "findings": enriched_findings,
+        "svg_meta": {"top": meta_top, "bottom": meta_bot},
+    }
+
+    coverage_html = ", ".join(
+        f"<code>{html.escape(str(c))}</code>" for c in verify_findings.get("coverage", [])
+    )
+    limitations_html = "".join(
+        f"<li>{html.escape(str(lim))}</li>" for lim in verify_findings.get("limitations", [])
+    )
+    degraded_list = summary.get("degraded_checks") or []
+    degraded_html = ""
+    if degraded_list:
+        d_items = "".join(
+            "<li><code>"
+            + html.escape(str(dc["check_name"]))
+            + "</code>: "
+            + html.escape(str(dc["reason"]))
+            + " <em>(fallback: "
+            + html.escape(str(dc["fallback_applied"]))
+            + ")</em></li>"
+            for dc in degraded_list
+        )
+        degraded_html = f'<div class="meta-box"><h4>Degraded / Skipped Checks</h4><ul>{d_items}</ul></div>'
+
+    check_options = sorted({str(f["check_type"]) for f in enriched_findings})
+    check_options_html = "".join(
+        f'<option value="{html.escape(ct)}">{html.escape(ct)}</option>' for ct in check_options
+    )
+    layer_options = sorted({str(f.get("layer") or "multi") for f in enriched_findings})
+    layer_options_html = "".join(
+        f'<option value="{html.escape(ly)}">{html.escape(ly)}</option>' for ly in layer_options
+    )
+
+    badge_cls = "badge-pass" if is_pass else "badge-fail"
+    align_badge_cls = "pill-ok" if align["passed"] else "pill-bad"
+
+    doc = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>jlc-fab-verify Interactive Workbench — {html.escape(project_id)}</title>
+<style>
+  :root {{
+    --bg: #0b1120;
+    --panel: #131c31;
+    --panel2: #1e293b;
+    --border: #2c3b55;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --accent: #38bdf8;
+    --ok: #22c55e;
+    --warn: #f59e0b;
+    --bad: #ef4444;
+  }}
+  * {{ box-sizing: border-box; }}
+  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:var(--bg); color:var(--text); }}
+  code, pre {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }}
+  .topbar {{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; padding:14px 20px; background:var(--panel); border-bottom:1px solid var(--border); }}
+  .title-row {{ display:flex; align-items:center; gap:10px; flex-wrap:wrap; }}
+  .title-row h1 {{ margin:0; font-size:18px; letter-spacing:0.2px; }}
+  .meta-line {{ color:var(--muted); font-size:12px; margin-top:4px; line-height:1.5; }}
+  .badge {{ padding:6px 14px; border-radius:999px; font-weight:700; font-size:13px; color:#fff; }}
+  .badge-pass {{ background:#15803d; }}
+  .badge-fail {{ background:#dc2626; }}
+  .pill {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:600; border:1px solid var(--border); background:var(--panel2); }}
+  .pill-ok {{ color:#4ade80; border-color:#166534; }}
+  .pill-bad {{ color:#fca5a5; border-color:#991b1b; }}
+  .toolbar-bar {{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; padding:8px 20px; background:#0f172a; border-bottom:1px solid var(--border); font-size:12px; }}
+  .btn {{ background:var(--panel2); color:var(--text); border:1px solid var(--border); padding:5px 10px; border-radius:6px; cursor:pointer; font-size:12px; font-weight:500; }}
+  .btn:hover {{ border-color:var(--accent); color:#fff; }}
+  .btn.active {{ background:#0369a1; border-color:var(--accent); color:#fff; }}
+  .btn-primary {{ background:#0284c7; border-color:#38bdf8; color:#fff; }}
+  .btn-primary:hover {{ background:#0369a1; }}
+  .input, select {{ background:#0f172a; color:var(--text); border:1px solid var(--border); border-radius:6px; padding:5px 8px; font-size:12px; }}
+  .details-strip {{ padding:8px 20px; background:#0d1526; border-bottom:1px solid var(--border); }}
+  .details-grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:12px; margin-top:8px; }}
+  .meta-box {{ background:var(--panel); padding:10px 14px; border-radius:8px; border:1px solid var(--border); font-size:12px; }}
+  .meta-box h4 {{ margin:0 0 6px 0; font-size:13px; color:#cbd5e1; }}
+  .meta-box ul {{ margin:4px 0 0 18px; padding:0; }}
+  .workbench {{ display:grid; grid-template-columns: 1.45fr 1fr; gap:14px; padding:14px 20px; align-items:start; }}
+  @media (max-width: 1120px) {{ .workbench {{ grid-template-columns: 1fr; }} }}
+  .card {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; overflow:hidden; }}
+  .card-head {{ display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:10px 14px; background:var(--panel2); border-bottom:1px solid var(--border); }}
+  .viewport-wrap {{ display:grid; grid-template-columns:1fr; gap:10px; padding:10px; }}
+  .viewport-wrap.split {{ grid-template-columns:1fr 1fr; }}
+  .svg-pane {{ position:relative; border:1px solid var(--border); border-radius:8px; background:var(--bg); overflow:hidden; }}
+  .pane-label {{ position:absolute; top:8px; left:10px; z-index:2; background:rgba(15,23,42,0.85); border:1px solid var(--border); padding:2px 8px; border-radius:4px; font-size:11px; color:#cbd5e1; pointer-events:none; }}
+  .pcb-svg {{ width:100%; height:440px; display:block; cursor:grab; user-select:none; }}
+  .pcb-svg:active {{ cursor:grabbing; }}
+  .finding-marker {{ cursor:pointer; }}
+  .finding-marker.selected .marker-box {{ stroke:#ffffff !important; stroke-width:3.6 !important; fill-opacity:0.35 !important; }}
+  .coord-bar {{ display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px; padding:7px 14px; background:#0f172a; border-top:1px solid var(--border); font-size:12px; color:var(--muted); }}
+  .filter-bar {{ display:flex; flex-wrap:wrap; gap:6px; padding:10px 12px; border-bottom:1px solid var(--border); background:#11192d; }}
+  .findings-scroll {{ max-height:300px; overflow-y:auto; }}
+  table {{ width:100%; border-collapse:collapse; }}
+  th, td {{ padding:8px 10px; border-bottom:1px solid #24324a; text-align:left; font-size:12px; vertical-align:top; }}
+  th {{ position:sticky; top:0; background:#0f172a; color:var(--muted); z-index:1; }}
+  tr.finding-row {{ cursor:pointer; }}
+  tr.finding-row:hover {{ background:#1d2a42; }}
+  tr.finding-row.selected {{ background:#163052; outline:1px solid var(--accent); }}
+  .sev {{ padding:2px 6px; border-radius:4px; font-weight:700; text-transform:uppercase; font-size:10px; }}
+  .sev-fatal, .sev-error {{ background:#7f1d1d; color:#fecaca; }}
+  .sev-warn {{ background:#78350f; color:#fde68a; }}
+  .inspector {{ padding:12px 14px; border-top:1px solid var(--border); background:#10182b; }}
+  .inspector-grid {{ display:grid; grid-template-columns:1fr 180px; gap:12px; align-items:start; }}
+  @media (max-width: 720px) {{ .inspector-grid {{ grid-template-columns:1fr; }} }}
+  .crop-thumb {{ width:100%; max-width:180px; border-radius:6px; border:1px solid var(--border); cursor:zoom-in; background:#0f172a; }}
+  .actions-row {{ display:flex; flex-wrap:wrap; gap:8px; margin-top:10px; }}
+  .status-toast {{ margin-top:8px; font-size:12px; color:#7dd3fc; min-height:18px; }}
+  .pass-banner {{ margin:14px; padding:14px 16px; border-radius:8px; background:#052e16; border:1px solid #166534; color:#bbf7d0; font-size:13px; }}
+  .group-card {{ padding:10px 12px; border-bottom:1px solid #24324a; cursor:pointer; }}
+  .group-card:hover {{ background:#1b263c; }}
+  .lightbox {{ position:fixed; inset:0; background:rgba(2,6,23,0.88); display:none; align-items:center; justify-content:center; z-index:99; padding:24px; }}
+  .lightbox.open {{ display:flex; }}
+  .lightbox img {{ max-width:92vw; max-height:88vh; border-radius:8px; border:2px solid var(--accent); }}
+  .hidden {{ display:none !important; }}
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <div>
+      <div class="title-row">
+        <h1>jlc-fab-verify — {html.escape(project_id)}</h1>
+        <span class="pill {align_badge_cls}">align: {align['max_residual_mm']} mm / scale={align['scale_factor']}</span>
+      </div>
+      <div class="meta-line">
+        tool_version={html.escape(str(verify_findings['tool_version']))} | mode={html.escape(str(verify_findings['truth_mode']))} |
+        variant={html.escape(str(verify_findings['variant']))} | layers={verify_findings['layer_count']} |
+        runtime={summary['runtime_ms']} ms | peak_mem={summary['peak_memory_mb']} MB |
+        thresholds: pad_mask={thresh['pad_mask_mm']} mm, stencil={thresh['stencil_mm']} mm,
+        drill={thresh['drill_mm']} mm, cpl={thresh['cpl_mm']} mm / {thresh['cpl_deg']} deg
+      </div>
+    </div>
+    <div class="badge {badge_cls}">{status} (F:{counts['fatal']} E:{counts['error']} W:{counts['warn']})</div>
+  </div>
+
+  <div class="toolbar-bar">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <strong>EasyEDA Pro Bridge:</strong>
+      <input id="bridge-url" class="input" type="text" value="http://127.0.0.1:49635" style="width:190px;" aria-label="Bridge URL"/>
+      <button id="btn-test-bridge" class="btn" type="button">Test Bridge</button>
+      <button id="btn-clear-eda" class="btn" type="button">Clear EDA Highlights</button>
+      <span id="bridge-status" class="pill">Offline / Dual-mode ready</span>
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <button id="btn-export-json" class="btn" type="button">Export Filtered JSON</button>
+      <span style="color:var(--muted);">Keys: Up/Down or J/K select, 0 fit, Esc close zoom</span>
+    </div>
+  </div>
+
+  <details class="details-strip">
+    <summary style="cursor:pointer;font-size:12px;color:#cbd5e1;">
+      <strong>Coverage &amp; Limitations</strong> — Coverage: {coverage_html}
+    </summary>
+    <div class="details-grid">
+      <div class="meta-box">
+        <h4>Coverage</h4>
+        <p>{coverage_html}</p>
+        <h4>Known Limitations</h4>
+        <ul>{limitations_html}</ul>
+      </div>
+      {degraded_html}
+    </div>
+  </details>
+
+  <div class="workbench">
+    <div class="card">
+      <div class="card-head">
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
+          <button class="btn active side-btn" data-side-mode="top" type="button">Top</button>
+          <button class="btn side-btn" data-side-mode="bottom" type="button">Bottom</button>
+          <button class="btn side-btn" data-side-mode="split" type="button">Split</button>
+          <span style="width:8px;"></span>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="outline" checked/> Outline</label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="pads" checked/> Pads</label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="fab_mask" checked/> Mask/Paste</label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="drills" checked/> Drills/Vias</label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="findings" checked/> Findings</label>
+        </div>
+        <div style="display:flex;gap:6px;">
+          <button id="btn-zoom-in" class="btn" type="button">+</button>
+          <button id="btn-zoom-out" class="btn" type="button">-</button>
+          <button id="btn-zoom-fit" class="btn" type="button">Fit</button>
+          <button id="btn-zoom-sel" class="btn" type="button">Zoom Selected</button>
+        </div>
+      </div>
+      <div id="viewport-wrap" class="viewport-wrap">
+        <div id="pane-top" class="svg-pane">
+          <div class="pane-label">TOP LAYER</div>
+          {svg_top}
+        </div>
+        <div id="pane-bottom" class="svg-pane hidden">
+          <div class="pane-label">BOTTOM LAYER</div>
+          {svg_bot}
+        </div>
+      </div>
+      <div class="coord-bar">
+        <span id="cursor-coords">Cursor: move over PCB canvas for mm / mil coordinates</span>
+        <span>Wheel: zoom | Drag: pan | Click red/amber box: inspect</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <strong id="findings-heading">Findings ({len(enriched_findings)})</strong>
+        <div style="display:flex;gap:6px;">
+          <button id="btn-view-list" class="btn active" type="button">List</button>
+          <button id="btn-view-group" class="btn" type="button">Grouped</button>
+        </div>
+      </div>
+      <div class="filter-bar">
+        <button class="btn active sev-pill" data-sev="all" type="button">All</button>
+        <button class="btn sev-pill" data-sev="fatal" type="button">Fatal ({counts['fatal']})</button>
+        <button class="btn sev-pill" data-sev="error" type="button">Error ({counts['error']})</button>
+        <button class="btn sev-pill" data-sev="warn" type="button">Warn ({counts['warn']})</button>
+        <select id="filter-check" aria-label="Check filter"><option value="all">All checks</option>{check_options_html}</select>
+        <select id="filter-layer" aria-label="Layer filter"><option value="all">All layers</option>{layer_options_html}</select>
+        <input id="filter-search" class="input" type="search" placeholder="Search ID, net, designator, cause..." style="flex:1;min-width:140px;"/>
+      </div>
+
+      <div id="pass-empty-state" class="pass-banner {'hidden' if enriched_findings else ''}">
+        All active deterministic cross-source checks passed with zero defects. Interactive PCB viewport on the left remains live for design inspection.
+      </div>
+
+      <div id="findings-list-wrap" class="findings-scroll {'hidden' if not enriched_findings else ''}">
+        <table>
+          <thead>
+            <tr><th>ID</th><th>Sev</th><th>Check</th><th>Layer</th><th>Refs</th><th>Delta</th></tr>
+          </thead>
+          <tbody id="findings-tbody"></tbody>
+        </table>
+      </div>
+      <div id="findings-group-wrap" class="findings-scroll hidden"></div>
+
+      <div id="inspector-panel" class="inspector">
+        <div id="inspector-empty" style="color:var(--muted);font-size:12px;">
+          Select a finding from the list or click a marker box on the PCB canvas to inspect evidence and locate it in EasyEDA Pro.
+        </div>
+        <div id="inspector-body" class="hidden">
+          <div class="inspector-grid">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong id="ins-id" style="font-size:15px;"></strong>
+                <span id="ins-sev" class="sev"></span>
+                <code id="ins-rcc" style="color:#7dd3fc;font-size:12px;"></code>
+              </div>
+              <div id="ins-coords" class="meta-line" style="margin-top:6px;"></div>
+              <div style="margin-top:8px;font-size:12px;">
+                <div><strong>Refs:</strong> <span id="ins-refs"></span></div>
+                <div style="margin-top:4px;"><strong>Expected:</strong> <span id="ins-expected"></span></div>
+                <div style="margin-top:4px;"><strong>Actual:</strong> <span id="ins-actual"></span></div>
+                <div style="margin-top:4px;"><strong>Likely Cause:</strong> <span id="ins-cause"></span></div>
+                <div style="margin-top:6px;"><strong>Remediation Steps:</strong><ol id="ins-steps" style="margin:4px 0 0 18px;padding:0;"></ol></div>
+              </div>
+            </div>
+            <div id="ins-crop-box" style="text-align:center;">
+              <img id="ins-crop-img" class="crop-thumb hidden" alt="Defect evidence crop"/>
+              <div id="ins-no-crop" class="meta-box" style="color:var(--muted);">No PNG crop (run with overlay PNG/both)</div>
+            </div>
+          </div>
+          <div class="actions-row">
+            <button id="btn-locate-eda" class="btn btn-primary" type="button">Locate in EasyEDA Pro</button>
+            <button id="btn-copy-md" class="btn" type="button">Copy Fix Plan (MD)</button>
+            <button id="btn-copy-js" class="btn" type="button">Copy Locate JS</button>
+          </div>
+          <div id="ins-toast" class="status-toast"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="crop-lightbox" class="lightbox" role="dialog" aria-modal="true">
+    <img id="lightbox-img" alt="Zoomed evidence crop"/>
+  </div>
+
+  <script id="jlc-verify-data" type="application/json">{_safe_embed_json(embedded_data)}</script>
+  <script>
+  (function() {{
+    "use strict";
+    const dataEl = document.getElementById("jlc-verify-data");
+    const REPORT = JSON.parse(dataEl.textContent || "{{}}");
+    const FINDINGS = Array.isArray(REPORT.findings) ? REPORT.findings : [];
+    const MM_TO_MIL = 1.0 / 0.0254;
+
+    const state = {{
+      sideMode: "top",
+      viewMode: "list",
+      sev: "all",
+      check: "all",
+      layer: "all",
+      search: "",
+      selectedId: FINDINGS.length ? FINDINGS[0].finding_id : null,
+      bridgeConnected: false,
+      viewBoxes: {{}},
+    }};
+
+    const svgTop = document.getElementById("pcb-svg-top");
+    const svgBot = document.getElementById("pcb-svg-bottom");
+    const wrap = document.getElementById("viewport-wrap");
+    const paneTop = document.getElementById("pane-top");
+    const paneBot = document.getElementById("pane-bottom");
+    const tbody = document.getElementById("findings-tbody");
+    const groupWrap = document.getElementById("findings-group-wrap");
+    const listWrap = document.getElementById("findings-list-wrap");
+    const cursorEl = document.getElementById("cursor-coords");
+    const toastEl = document.getElementById("ins-toast");
+
+    function getFilteredFindings() {{
+      const q = state.search.trim().toLowerCase();
+      return FINDINGS.filter((f) => {{
+        if (state.sev !== "all" && f.severity !== state.sev) return false;
+        if (state.check !== "all" && f.check_type !== state.check) return false;
+        const flayer = f.layer || "multi";
+        if (state.layer !== "all" && flayer !== state.layer) return false;
+        if (!q) return true;
+        const hay = [
+          f.finding_id,
+          f.check_type,
+          f.root_cause_code,
+          flayer,
+          (f.designators || []).join(" "),
+          (f.net_names || []).join(" "),
+          f.actual,
+          f.expected,
+          f.likely_cause,
+        ].join(" ").toLowerCase();
+        return hay.includes(q);
+      }});
+    }}
+
+    function initSvgViewBox(side, svgEl) {{
+      const m = (REPORT.svg_meta || {{}})[side];
+      if (!svgEl || !m) return;
+      state.viewBoxes[side] = {{
+        x: 0,
+        y: 0,
+        w: m.width_px,
+        h: m.height_px,
+        initW: m.width_px,
+        initH: m.height_px,
+      }};
+      applyViewBox(side, svgEl);
+    }}
+
+    function applyViewBox(side, svgEl) {{
+      const vb = state.viewBoxes[side];
+      if (!svgEl || !vb) return;
+      svgEl.setAttribute("viewBox", vb.x.toFixed(2) + " " + vb.y.toFixed(2) + " " + vb.w.toFixed(2) + " " + vb.h.toFixed(2));
+    }}
+
+    function zoomSvg(side, svgEl, factor, cxPx, cyPx) {{
+      const vb = state.viewBoxes[side];
+      if (!svgEl || !vb) return;
+      const newW = Math.max(40, Math.min(vb.initW * 1.4, vb.w * factor));
+      const newH = Math.max(40, Math.min(vb.initH * 1.4, vb.h * factor));
+      const rx = cxPx !== undefined ? (cxPx - vb.x) / vb.w : 0.5;
+      const ry = cyPx !== undefined ? (cyPx - vb.y) / vb.h : 0.5;
+      vb.x = (cxPx !== undefined ? cxPx : vb.x + vb.w * 0.5) - rx * newW;
+      vb.y = (cyPx !== undefined ? cyPx : vb.y + vb.h * 0.5) - ry * newH;
+      vb.w = newW;
+      vb.h = newH;
+      applyViewBox(side, svgEl);
+    }}
+
+    function zoomSvgToFinding(finding) {{
+      if (!finding) return;
+      const side = finding.side_hint === "bottom" ? "bottom" : "top";
+      if (state.sideMode !== "split" && state.sideMode !== side) {{
+        setSideMode(side);
+      }}
+      const svgEl = side === "bottom" ? svgBot : svgTop;
+      const vb = state.viewBoxes[side];
+      const marker = svgEl ? svgEl.querySelector('.finding-marker[data-finding-id="' + finding.finding_id + '"]') : null;
+      if (!vb || !marker) return;
+      const rx = parseFloat(marker.getAttribute("data-rx") || "0");
+      const ry = parseFloat(marker.getAttribute("data-ry") || "0");
+      const rw = parseFloat(marker.getAttribute("data-rw") || "40");
+      const rh = parseFloat(marker.getAttribute("data-rh") || "40");
+      const pad = Math.max(90, Math.max(rw, rh) * 3.5);
+      const targetW = Math.min(vb.initW, rw + pad * 2);
+      const targetH = targetW * (vb.initH / vb.initW);
+      vb.x = rx + rw * 0.5 - targetW * 0.5;
+      vb.y = ry + rh * 0.5 - targetH * 0.5;
+      vb.w = targetW;
+      vb.h = targetH;
+      applyViewBox(side, svgEl);
+    }}
+
+    function setupSvgInteractions(side, svgEl) {{
+      if (!svgEl) return;
+      initSvgViewBox(side, svgEl);
+      let dragging = false;
+      let startX = 0;
+      let startY = 0;
+      let moved = false;
+
+      svgEl.addEventListener("wheel", (ev) => {{
+        ev.preventDefault();
+        const rect = svgEl.getBoundingClientRect();
+        const vb = state.viewBoxes[side];
+        if (!vb || rect.width <= 0 || rect.height <= 0) return;
+        const cx = vb.x + ((ev.clientX - rect.left) / rect.width) * vb.w;
+        const cy = vb.y + ((ev.clientY - rect.top) / rect.height) * vb.h;
+        zoomSvg(side, svgEl, ev.deltaY < 0 ? 0.8 : 1.25, cx, cy);
+      }}, {{ passive: false }});
+
+      svgEl.addEventListener("mousedown", (ev) => {{
+        if (ev.button !== 0) return;
+        dragging = true;
+        moved = false;
+        startX = ev.clientX;
+        startY = ev.clientY;
+      }});
+
+      window.addEventListener("mousemove", (ev) => {{
+        if (!dragging) return;
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+        startX = ev.clientX;
+        startY = ev.clientY;
+        const rect = svgEl.getBoundingClientRect();
+        const vb = state.viewBoxes[side];
+        if (!vb || rect.width <= 0 || rect.height <= 0) return;
+        vb.x -= (dx / rect.width) * vb.w;
+        vb.y -= (dy / rect.height) * vb.h;
+        applyViewBox(side, svgEl);
+      }});
+
+      window.addEventListener("mouseup", () => {{ dragging = false; }});
+
+      svgEl.addEventListener("mousemove", (ev) => {{
+        const m = (REPORT.svg_meta || {{}})[side];
+        const vb = state.viewBoxes[side];
+        const rect = svgEl.getBoundingClientRect();
+        if (!m || !vb || rect.width <= 0 || rect.height <= 0) return;
+        const px = vb.x + ((ev.clientX - rect.left) / rect.width) * vb.w;
+        const py = vb.y + ((ev.clientY - rect.top) / rect.height) * vb.h;
+        const xMm = m.x0_mm + (px - m.margin_px) / m.scale;
+        const yMm = m.y1_mm - (py - m.margin_px) / m.scale;
+        cursorEl.textContent =
+          "Cursor (" + side.toUpperCase() + "): " +
+          xMm.toFixed(3) + " mm, " + yMm.toFixed(3) + " mm  |  " +
+          (xMm * MM_TO_MIL).toFixed(1) + " mil, " + (yMm * MM_TO_MIL).toFixed(1) + " mil";
+      }});
+
+      svgEl.addEventListener("click", (ev) => {{
+        if (moved) return;
+        const target = ev.target && ev.target.closest ? ev.target.closest(".finding-marker") : null;
+        if (target) {{
+          const fid = target.getAttribute("data-finding-id");
+          if (fid) selectFinding(fid, false);
+        }}
+      }});
+    }}
+
+    function setSideMode(mode) {{
+      state.sideMode = mode;
+      document.querySelectorAll(".side-btn").forEach((btn) => {{
+        btn.classList.toggle("active", btn.getAttribute("data-side-mode") === mode);
+      }});
+      wrap.classList.toggle("split", mode === "split");
+      paneTop.classList.toggle("hidden", mode === "bottom");
+      paneBot.classList.toggle("hidden", mode === "top");
+    }}
+
+    function syncMarkerHighlights() {{
+      document.querySelectorAll(".finding-marker").forEach((el) => {{
+        el.classList.toggle("selected", el.getAttribute("data-finding-id") === state.selectedId);
+      }});
+      document.querySelectorAll("tr.finding-row").forEach((el) => {{
+        el.classList.toggle("selected", el.getAttribute("data-finding-id") === state.selectedId);
+      }});
+    }}
+
+    function renderInspector() {{
+      const emptyEl = document.getElementById("inspector-empty");
+      const bodyEl = document.getElementById("inspector-body");
+      const f = FINDINGS.find((x) => x.finding_id === state.selectedId);
+      if (!f) {{
+        emptyEl.classList.remove("hidden");
+        bodyEl.classList.add("hidden");
+        return;
+      }}
+      emptyEl.classList.add("hidden");
+      bodyEl.classList.remove("hidden");
+      document.getElementById("ins-id").textContent = f.finding_id;
+      const sevEl = document.getElementById("ins-sev");
+      sevEl.textContent = f.severity;
+      sevEl.className = "sev sev-" + f.severity;
+      document.getElementById("ins-rcc").textContent = f.root_cause_code || f.check_type;
+      const g = f.mil_geometry || {{}};
+      document.getElementById("ins-coords").textContent =
+        "Layer: " + (f.layer || "multi") +
+        " | Center: (" + g.x_mm + ", " + g.y_mm + ") mm  [" + g.x_mil + ", " + g.y_mil + " mil]";
+      const refs = [].concat(f.designators || [], f.net_names || []).join(", ") || "-";
+      document.getElementById("ins-refs").textContent = refs;
+      document.getElementById("ins-expected").textContent = f.expected || "-";
+      document.getElementById("ins-actual").textContent = f.actual || "-";
+      document.getElementById("ins-cause").textContent = f.likely_cause || "-";
+
+      const stepsEl = document.getElementById("ins-steps");
+      stepsEl.textContent = "";
+      (f.remediation_steps || []).forEach((step) => {{
+        const li = document.createElement("li");
+        li.textContent = step;
+        stepsEl.appendChild(li);
+      }});
+
+      const imgEl = document.getElementById("ins-crop-img");
+      const noCropEl = document.getElementById("ins-no-crop");
+      if (f.crop_data_uri) {{
+        imgEl.src = f.crop_data_uri;
+        imgEl.classList.remove("hidden");
+        noCropEl.classList.add("hidden");
+      }} else {{
+        imgEl.removeAttribute("src");
+        imgEl.classList.add("hidden");
+        noCropEl.classList.remove("hidden");
+      }}
+      toastEl.textContent = "";
+    }}
+
+    function selectFinding(fid, zoomCanvas) {{
+      state.selectedId = fid;
+      syncMarkerHighlights();
+      renderInspector();
+      const f = FINDINGS.find((x) => x.finding_id === fid);
+      if (zoomCanvas && f) zoomSvgToFinding(f);
+    }}
+
+    function renderFindingsTable() {{
+      const filtered = getFilteredFindings();
+      document.getElementById("findings-heading").textContent =
+        "Findings (" + filtered.length + " / " + FINDINGS.length + ")";
+      tbody.textContent = "";
+      filtered.forEach((f) => {{
+        const tr = document.createElement("tr");
+        tr.className = "finding-row" + (f.finding_id === state.selectedId ? " selected" : "");
+        tr.setAttribute("data-finding-id", f.finding_id);
+        const refs = [].concat(f.designators || [], f.net_names || []).join(", ") || "-";
+        const deltaStr = f.delta !== null && f.delta !== undefined
+          ? String(f.delta) + (f.delta_unit ? " " + f.delta_unit : "")
+          : "-";
+
+        const tdId = document.createElement("td");
+        const codeId = document.createElement("code");
+        codeId.textContent = f.finding_id;
+        tdId.appendChild(codeId);
+
+        const tdSev = document.createElement("td");
+        const sp = document.createElement("span");
+        sp.className = "sev sev-" + f.severity;
+        sp.textContent = f.severity;
+        tdSev.appendChild(sp);
+
+        const tdChk = document.createElement("td");
+        const codeChk = document.createElement("code");
+        codeChk.textContent = f.check_type;
+        tdChk.appendChild(codeChk);
+
+        const tdLay = document.createElement("td");
+        tdLay.textContent = f.layer || "-";
+
+        const tdRef = document.createElement("td");
+        tdRef.textContent = refs;
+
+        const tdDel = document.createElement("td");
+        tdDel.textContent = deltaStr;
+
+        tr.append(tdId, tdSev, tdChk, tdLay, tdRef, tdDel);
+        tr.addEventListener("click", () => selectFinding(f.finding_id, true));
+        tbody.appendChild(tr);
+      }});
+
+      groupWrap.textContent = "";
+      const byCode = new Map();
+      filtered.forEach((f) => {{
+        const key = f.root_cause_code || f.check_type;
+        if (!byCode.has(key)) byCode.set(key, []);
+        byCode.get(key).push(f);
+      }});
+      byCode.forEach((items, rcc) => {{
+        const div = document.createElement("div");
+        div.className = "group-card";
+        const head = document.createElement("div");
+        head.style.display = "flex";
+        head.style.justifyContent = "space-between";
+        const strong = document.createElement("strong");
+        strong.textContent = rcc + " (" + items.length + ")";
+        const first = items[0];
+        const sevBadge = document.createElement("span");
+        sevBadge.className = "sev sev-" + first.severity;
+        sevBadge.textContent = first.severity;
+        head.append(strong, sevBadge);
+        const sub = document.createElement("div");
+        sub.className = "meta-line";
+        sub.textContent = "IDs: " + items.map((x) => x.finding_id).join(", ");
+        div.append(head, sub);
+        div.addEventListener("click", () => selectFinding(first.finding_id, true));
+        groupWrap.appendChild(div);
+      }});
+      syncMarkerHighlights();
+    }}
+
+    async function copyText(txt, okMsg) {{
+      try {{
+        if (navigator.clipboard && navigator.clipboard.writeText) {{
+          await navigator.clipboard.writeText(txt);
+          toastEl.textContent = okMsg;
+          return true;
+        }}
+      }} catch (_e) {{}}
+      toastEl.textContent = "Clipboard unavailable in this browser context.";
+      return false;
+    }}
+
+    async function bridgeFetch(path, options) {{
+      const base = (document.getElementById("bridge-url").value || "").trim().replace(/\\/+$/, "");
+      if (!/^http:\\/\\/(127\\.0\\.0\\.1|localhost)(:\\d+)?$/i.test(base)) {{
+        throw new Error("Bridge URL must be http://127.0.0.1:<port> or http://localhost:<port>");
+      }}
+      const resp = await fetch(base + path, options);
+      return await resp.json();
+    }}
+
+    async function testBridge() {{
+      const pill = document.getElementById("bridge-status");
+      try {{
+        const health = await bridgeFetch("/health", {{ method: "GET" }});
+        const gwOk = health.gateway && health.gateway.connected;
+        state.bridgeConnected = Boolean(health.ok);
+        pill.textContent = gwOk
+          ? "Bridge + EasyEDA Gateway Connected"
+          : "Companion Online (Gateway Waiting)";
+        pill.className = "pill " + (gwOk ? "pill-ok" : "");
+      }} catch (err) {{
+        state.bridgeConnected = false;
+        pill.textContent = "Bridge Offline (Dual-mode fallback)";
+        pill.className = "pill";
+      }}
+    }}
+
+    document.querySelectorAll(".side-btn").forEach((btn) => {{
+      btn.addEventListener("click", () => setSideMode(btn.getAttribute("data-side-mode") || "top"));
+    }});
+    document.querySelectorAll(".layer-toggle").forEach((cb) => {{
+      cb.addEventListener("change", () => {{
+        const layer = cb.getAttribute("data-layer");
+        document.querySelectorAll('g[data-layer="' + layer + '"]').forEach((g) => {{
+          g.style.display = cb.checked ? "" : "none";
+        }});
+      }});
+    }});
+    document.getElementById("btn-zoom-in").addEventListener("click", () => {{
+      if (state.sideMode !== "bottom") zoomSvg("top", svgTop, 0.75);
+      if (state.sideMode !== "top") zoomSvg("bottom", svgBot, 0.75);
+    }});
+    document.getElementById("btn-zoom-out").addEventListener("click", () => {{
+      if (state.sideMode !== "bottom") zoomSvg("top", svgTop, 1.33);
+      if (state.sideMode !== "top") zoomSvg("bottom", svgBot, 1.33);
+    }});
+    document.getElementById("btn-zoom-fit").addEventListener("click", () => {{
+      initSvgViewBox("top", svgTop);
+      initSvgViewBox("bottom", svgBot);
+    }});
+    document.getElementById("btn-zoom-sel").addEventListener("click", () => {{
+      const f = FINDINGS.find((x) => x.finding_id === state.selectedId);
+      if (f) zoomSvgToFinding(f);
+    }});
+
+    document.querySelectorAll(".sev-pill").forEach((btn) => {{
+      btn.addEventListener("click", () => {{
+        state.sev = btn.getAttribute("data-sev") || "all";
+        document.querySelectorAll(".sev-pill").forEach((b) => b.classList.toggle("active", b === btn));
+        renderFindingsTable();
+      }});
+    }});
+    document.getElementById("filter-check").addEventListener("change", (ev) => {{
+      state.check = ev.target.value;
+      renderFindingsTable();
+    }});
+    document.getElementById("filter-layer").addEventListener("change", (ev) => {{
+      state.layer = ev.target.value;
+      renderFindingsTable();
+    }});
+    document.getElementById("filter-search").addEventListener("input", (ev) => {{
+      state.search = ev.target.value || "";
+      renderFindingsTable();
+    }});
+    document.getElementById("btn-view-list").addEventListener("click", () => {{
+      state.viewMode = "list";
+      listWrap.classList.toggle("hidden", !FINDINGS.length);
+      groupWrap.classList.add("hidden");
+      document.getElementById("btn-view-list").classList.add("active");
+      document.getElementById("btn-view-group").classList.remove("active");
+    }});
+    document.getElementById("btn-view-group").addEventListener("click", () => {{
+      state.viewMode = "group";
+      listWrap.classList.add("hidden");
+      groupWrap.classList.toggle("hidden", !FINDINGS.length);
+      document.getElementById("btn-view-list").classList.remove("active");
+      document.getElementById("btn-view-group").classList.add("active");
+    }});
+
+    document.getElementById("btn-test-bridge").addEventListener("click", testBridge);
+    document.getElementById("btn-clear-eda").addEventListener("click", async () => {{
+      try {{
+        const res = await bridgeFetch("/clear", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{}}),
+        }});
+        toastEl.textContent = res.gateway_executed
+          ? "Cleared indicator markers & selection in EasyEDA Pro."
+          : "Bridge responded, but EasyEDA Run API Gateway is not connected.";
+      }} catch (_err) {{
+        toastEl.textContent = "Companion bridge offline (start jlc-verify-bridge serve).";
+      }}
+    }});
+
+    document.getElementById("btn-locate-eda").addEventListener("click", async () => {{
+      const f = FINDINGS.find((x) => x.finding_id === state.selectedId);
+      if (!f) return;
+      try {{
+        const res = await bridgeFetch("/locate", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ finding: f }}),
+        }});
+        if (res.gateway_executed) {{
+          toastEl.textContent = "Located " + f.finding_id + " in EasyEDA Pro!";
+          return;
+        }}
+        await copyText(f.locate_script || "", "Gateway offline — copied locate JS to clipboard.");
+      }} catch (_err) {{
+        await copyText(f.locate_script || "", "Bridge offline — copied EasyEDA locate JS to clipboard.");
+      }}
+    }});
+
+    document.getElementById("btn-copy-md").addEventListener("click", () => {{
+      const f = FINDINGS.find((x) => x.finding_id === state.selectedId);
+      if (!f) return;
+      const md = [
+        "### " + f.finding_id + " [" + f.severity.toUpperCase() + "] " + (f.root_cause_code || f.check_type),
+        "- Layer: " + (f.layer || "multi"),
+        "- Center (mm): (" + f.mil_geometry.x_mm + ", " + f.mil_geometry.y_mm + ")",
+        "- Expected: " + f.expected,
+        "- Actual: " + f.actual,
+        "- Remediation:",
+        ...(f.remediation_steps || []).map((s, idx) => "  " + (idx + 1) + ". " + s),
+      ].join("\\n");
+      copyText(md, "Copied Markdown fix plan for " + f.finding_id + ".");
+    }});
+
+    document.getElementById("btn-copy-js").addEventListener("click", () => {{
+      const f = FINDINGS.find((x) => x.finding_id === state.selectedId);
+      if (!f) return;
+      copyText(f.locate_script || "", "Copied EasyEDA Pro locate JS snippet for " + f.finding_id + ".");
+    }});
+
+    document.getElementById("btn-export-json").addEventListener("click", () => {{
+      const blob = new Blob([JSON.stringify(getFilteredFindings(), null, 2)], {{ type: "application/json" }});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "filtered_findings.json";
+      a.click();
+      URL.revokeObjectURL(url);
+    }});
+
+    const lightbox = document.getElementById("crop-lightbox");
+    const lightboxImg = document.getElementById("lightbox-img");
+    document.getElementById("ins-crop-img").addEventListener("click", (ev) => {{
+      if (!ev.target.src) return;
+      lightboxImg.src = ev.target.src;
+      lightbox.classList.add("open");
+    }});
+    lightbox.addEventListener("click", () => lightbox.classList.remove("open"));
+
+    document.addEventListener("keydown", (ev) => {{
+      if (ev.target && ["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
+      if (ev.key === "Escape") {{
+        lightbox.classList.remove("open");
+        return;
+      }}
+      if (ev.key === "0") {{
+        initSvgViewBox("top", svgTop);
+        initSvgViewBox("bottom", svgBot);
+        return;
+      }}
+      const filtered = getFilteredFindings();
+      if (!filtered.length) return;
+      const curIdx = filtered.findIndex((x) => x.finding_id === state.selectedId);
+      if (ev.key === "ArrowDown" || ev.key === "j" || ev.key === "J") {{
+        ev.preventDefault();
+        const next = filtered[Math.min(filtered.length - 1, Math.max(0, curIdx + 1))];
+        selectFinding(next.finding_id, true);
+      }} else if (ev.key === "ArrowUp" || ev.key === "k" || ev.key === "K") {{
+        ev.preventDefault();
+        const prev = filtered[Math.max(0, curIdx - 1)];
+        selectFinding(prev.finding_id, true);
+      }}
+    }});
+
+    setupSvgInteractions("top", svgTop);
+    setupSvgInteractions("bottom", svgBot);
+    renderFindingsTable();
+    renderInspector();
+    syncMarkerHighlights();
+  }})();
+  </script>
+</body>
+</html>
+"""
+    out_path.write_text(doc, encoding="utf-8")

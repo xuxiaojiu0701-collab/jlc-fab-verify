@@ -13,6 +13,7 @@ from typing import Any, BinaryIO
 
 from . import SCHEMA_VERSION, __version__
 from .agent_report import compare_agent_reports
+from .eda_bridge import EasyEDABridgeClient, _find_finding, load_findings_from_path
 from .exit_codes import (
     EXIT_CLI_UNAVAILABLE,
     EXIT_DEFECT,
@@ -164,6 +165,38 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "inputSchema": {
             "type": "object",
             "properties": {},
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "locate_finding_in_easyeda",
+        "description": (
+            "Locate and highlight a verification finding inside a running EasyEDA Pro instance via the "
+            "loopback Run API Gateway (127.0.0.1:49620-49629), converting mm coordinates to PCB mil units "
+            "and returning a deterministic read-only locate JS payload if the gateway is offline."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "report_dir": {
+                    "type": "string",
+                    "description": "Output directory containing verify_findings.json or agent_report.json.",
+                },
+                "finding_id": {
+                    "type": "string",
+                    "description": "Finding ID to highlight & zoom to (e.g. 'F-0001').",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "If true, generate mil geometry & locate JS without calling the live gateway.",
+                },
+                "gateway_url": {
+                    "type": "string",
+                    "description": "Optional explicit loopback EasyEDA API Gateway URL (http://127.0.0.1:<port>).",
+                },
+            },
+            "required": ["report_dir", "finding_id"],
             "additionalProperties": False,
         },
     },
@@ -432,12 +465,46 @@ def _tool_get_verification_capabilities(_args: dict[str, Any]) -> dict[str, Any]
     )
 
 
+def _tool_locate_finding_in_easyeda(args: dict[str, Any]) -> dict[str, Any]:
+    raw_dir = args.get("report_dir")
+    raw_fid = args.get("finding_id")
+    if not isinstance(raw_dir, str) or not raw_dir.strip():
+        raise ValueError("report_dir must be a non-empty string.")
+    if not isinstance(raw_fid, str) or not raw_fid.strip():
+        raise ValueError("finding_id must be a non-empty string.")
+
+    report_path = Path(raw_dir.strip())
+    try:
+        payload = load_findings_from_path(report_path)
+    except (FileNotFoundError, ValueError, json.JSONDecodeError) as exc:
+        return _tool_err(str(exc))
+
+    finding = _find_finding(payload, raw_fid.strip())
+    if finding is None:
+        return _tool_err(f"Finding '{raw_fid.strip()}' not found in '{report_path}'.")
+
+    raw_gw = args.get("gateway_url")
+    gw_url = str(raw_gw).strip() if isinstance(raw_gw, str) and raw_gw.strip() else None
+    client = EasyEDABridgeClient(gateway_url=gw_url)
+    res = client.locate_finding(finding, dry_run=bool(args.get("dry_run", False)))
+    res.update(
+        {
+            "root_cause_code": finding.get("root_cause_code"),
+            "designators": list(finding.get("designators") or []),
+            "net_names": list(finding.get("net_names") or []),
+            "location_mm": finding.get("location_mm"),
+        }
+    )
+    return _tool_ok(res)
+
+
 _TOOL_DISPATCH = {
     "verify_fab_package": _tool_verify_fab_package,
     "inspect_project_variants": _tool_inspect_project_variants,
     "explain_finding": _tool_explain_finding,
     "compare_verification_runs": _tool_compare_verification_runs,
     "get_verification_capabilities": _tool_get_verification_capabilities,
+    "locate_finding_in_easyeda": _tool_locate_finding_in_easyeda,
 }
 
 

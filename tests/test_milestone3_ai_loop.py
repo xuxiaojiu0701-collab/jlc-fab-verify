@@ -321,6 +321,7 @@ class TestMilestone3AILoop(unittest.TestCase):
                     "explain_finding",
                     "compare_verification_runs",
                     "get_verification_capabilities",
+                    "locate_finding_in_easyeda",
                 },
             )
 

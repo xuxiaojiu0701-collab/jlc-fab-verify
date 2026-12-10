@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1"/>
+<title>jlc-fab-verify Inspector</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:12px; }
+  .head { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 12px; background:#1e293b; border-radius:8px; border:1px solid #334155; }
+  .title { font-size:15px; font-weight:700; }
+  .badge { padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; background:#334155; color:#cbd5e1; }
+  .badge.pass { background:#15803d; color:#fff; }
+  .badge.fail { background:#dc2626; color:#fff; }
+  .controls { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
+  .btn { background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; }
+  .btn:hover { border-color:#38bdf8; }
+  .btn.active { background:#0284c7; border-color:#38bdf8; color:#fff; }
+  .input { background:#0f172a; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:5px 8px; font-size:12px; flex:1; min-width:140px; }
+  .list { margin-top:10px; display:flex; flex-direction:column; gap:8px; max-height:430px; overflow-y:auto; }
+  .card { background:#131c31; border:1px solid #2c3b55; border-radius:8px; padding:10px; cursor:pointer; }
+  .card:hover { border-color:#38bdf8; background:#18243d; }
+  .card-top { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .sev { padding:2px 6px; border-radius:4px; font-size:10px; font-weight:700; text-transform:uppercase; }
+  .sev-fatal, .sev-error { background:#7f1d1d; color:#fecaca; }
+  .sev-warn { background:#78350f; color:#fde68a; }
+  .meta { font-size:11px; color:#94a3b8; margin-top:4px; }
+  .detail { margin-top:6px; font-size:12px; line-height:1.45; }
+  .status { margin-top:10px; font-size:12px; color:#7dd3fc; min-height:18px; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <div>
+      <div class="title">jlc-fab-verify Inspector</div>
+      <div id="summary-line" class="meta">Load verify_findings.json or agent_report.json</div>
+    </div>
+    <span id="status-badge" class="badge">NO REPORT</span>
+  </div>
+
+  <div class="controls">
+    <button id="btn-load-eda" class="btn" type="button">Open JSON via EDA</button>
+    <label class="btn">Choose File<input id="file-input" type="file" accept=".json" style="display:none;"/></label>
+    <button id="btn-sync-bridge" class="btn" type="button">Sync Bridge (:49635)</button>
+    <button id="btn-clear" class="btn" type="button">Clear Highlights</button>
+  </div>
+
+  <div class="controls">
+    <button class="btn active sev-btn" data-sev="all" type="button">All</button>
+    <button class="btn sev-btn" data-sev="fatal" type="button">Fatal</button>
+    <button class="btn sev-btn" data-sev="error" type="button">Error</button>
+    <button class="btn sev-btn" data-sev="warn" type="button">Warn</button>
+    <input id="search-input" class="input" type="search" placeholder="Filter by ID, net, designator..."/>
+  </div>
+
+  <div id="findings-list" class="list"></div>
+  <div id="panel-status" class="status"></div>
+
+  <script>
+  (function() {
+    "use strict";
+    let report = null;
+    let sevFilter = "all";
+    let searchFilter = "";
+
+    const listEl = document.getElementById("findings-list");
+    const statusEl = document.getElementById("panel-status");
+    const summaryEl = document.getElementById("summary-line");
+    const badgeEl = document.getElementById("status-badge");
+
+    function hasEdaBus() {
+      return typeof eda !== "undefined" && eda.sys_MessageBus && typeof eda.sys_MessageBus.rpcCall === "function";
+    }
+
+    function normalizeLocal(raw) {
+      if (raw && Array.isArray(raw.findings)) return raw;
+      if (raw && raw.report_type === "jlc_fab_verify_agent_report") {
+        const items = [];
+        (raw.root_cause_groups || []).forEach((grp) => {
+          (grp.affected_locations_mm || []).forEach((loc) => {
+            items.push({
+              finding_id: loc.finding_id || grp.group_id,
+              check_type: grp.check_type,
+              root_cause_code: grp.root_cause_code,
+              severity: grp.severity,
+              layer: loc.layer || null,
+              designators: loc.designators || grp.designators || [],
+              net_names: loc.net_names || grp.net_names || [],
+              pcb_primitive_ids: [],
+              location_mm: { x: loc.x, y: loc.y, bbox_mm: [loc.x - 0.5, loc.y - 0.5, loc.x + 0.5, loc.y + 0.5] },
+              expected: loc.expected || "",
+              actual: loc.actual || "",
+              remediation_steps: grp.remediation_steps || [],
+            });
+          });
+        });
+        const b = raw.board || {};
+        return {
+          status: String(raw.verdict || "FAIL").toUpperCase() === "PASS" ? "pass" : "fail",
+          variant: b.variant || "default",
+          layer_count: b.layer_count || 2,
+          findings: items,
+        };
+      }
+      throw new Error("Unsupported report format");
+    }
+
+    function render() {
+      listEl.textContent = "";
+      if (!report) return;
+      const items = (report.findings || []).filter((f) => {
+        if (sevFilter !== "all" && f.severity !== sevFilter) return false;
+        const q = searchFilter.trim().toLowerCase();
+        if (!q) return true;
+        return [
+          f.finding_id,
+          f.check_type,
+          f.root_cause_code,
+          (f.designators || []).join(" "),
+          (f.net_names || []).join(" "),
+          f.actual,
+        ].join(" ").toLowerCase().includes(q);
+      });
+
+      const isPass = report.status === "pass";
+      badgeEl.textContent = isPass ? "PASS" : "FAIL (" + (report.findings || []).length + ")";
+      badgeEl.className = "badge " + (isPass ? "pass" : "fail");
+      summaryEl.textContent =
+        "variant=" + (report.variant || "default") +
+        " | layers=" + (report.layer_count || "-") +
+        " | showing " + items.length + " finding(s)";
+
+      if (items.length === 0) {
+        const note = document.createElement("div");
+        note.className = "meta";
+        note.textContent = isPass
+          ? "All cross-source verification checks passed with zero defects."
+          : "No findings match the current filter.";
+        listEl.appendChild(note);
+        return;
+      }
+
+      items.forEach((f) => {
+        const card = document.createElement("div");
+        card.className = "card";
+
+        const top = document.createElement("div");
+        top.className = "card-top";
+        const left = document.createElement("div");
+        const strong = document.createElement("strong");
+        strong.textContent = f.finding_id + " · " + (f.root_cause_code || f.check_type);
+        left.appendChild(strong);
+
+        const sev = document.createElement("span");
+        sev.className = "sev sev-" + f.severity;
+        sev.textContent = f.severity;
+        top.append(left, sev);
+
+        const meta = document.createElement("div");
+        meta.className = "meta";
+        const refs = [].concat(f.designators || [], f.net_names || []).join(", ") || "-";
+        const loc = f.location_mm || { x: 0, y: 0 };
+        meta.textContent =
+          "Layer: " + (f.layer || "multi") + " | Refs: " + refs +
+          " | (" + Number(loc.x || 0).toFixed(3) + ", " + Number(loc.y || 0).toFixed(3) + ") mm";
+
+        const det = document.createElement("div");
+        det.className = "detail";
+        det.textContent = f.actual || f.expected || "";
+
+        card.append(top, meta, det);
+        card.addEventListener("click", async () => {
+          if (!hasEdaBus()) {
+            statusEl.textContent = "EasyEDA message bus unavailable outside extension host.";
+            return;
+          }
+          try {
+            const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.locate", f);
+            statusEl.textContent = "Located " + f.finding_id + " (zoomed=" + Boolean(res && res.zoomed) + ").";
+          } catch (err) {
+            statusEl.textContent = "Locate error: " + String(err);
+          }
+        });
+        listEl.appendChild(card);
+      });
+    }
+
+    function applyReport(raw) {
+      report = normalizeLocal(raw);
+      render();
+      statusEl.textContent = "Loaded " + (report.findings || []).length + " finding(s). Click any item to locate on PCB.";
+    }
+
+    document.getElementById("btn-load-eda").addEventListener("click", async () => {
+      if (!hasEdaBus()) {
+        statusEl.textContent = "Open via EasyEDA Pro host to use native dialog, or use Choose File.";
+        return;
+      }
+      try {
+        const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.loadFile");
+        if (res) applyReport(res);
+      } catch (err) {
+        statusEl.textContent = "Failed to load JSON via EDA: " + String(err);
+      }
+    });
+
+    document.getElementById("file-input").addEventListener("change", async (ev) => {
+      const f = ev.target.files && ev.target.files[0];
+      if (!f) return;
+      try {
+        applyReport(JSON.parse(await f.text()));
+      } catch (err) {
+        statusEl.textContent = "Invalid JSON file: " + String(err);
+      }
+    });
+
+    document.getElementById("btn-sync-bridge").addEventListener("click", async () => {
+      try {
+        const resp = await fetch("http://127.0.0.1:49635/report/findings");
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        applyReport(await resp.json());
+      } catch (err) {
+        statusEl.textContent = "Bridge sync failed: " + String(err);
+      }
+    });
+
+    document.getElementById("btn-clear").addEventListener("click", async () => {
+      if (!hasEdaBus()) return;
+      try {
+        await eda.sys_MessageBus.rpcCall("jlc_fab_verify.clear");
+        statusEl.textContent = "Cleared PCB highlights & indicators.";
+      } catch (err) {
+        statusEl.textContent = "Clear error: " + String(err);
+      }
+    });
+
+    document.querySelectorAll(".sev-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        sevFilter = btn.getAttribute("data-sev") || "all";
+        document.querySelectorAll(".sev-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        render();
+      });
+    });
+
+    document.getElementById("search-input").addEventListener("input", (ev) => {
+      searchFilter = ev.target.value || "";
+      render();
+    });
+
+    if (hasEdaBus()) {
+      if (typeof eda.sys_MessageBus.subscribe === "function") {
+        eda.sys_MessageBus.subscribe("jlc_fab_verify.reportLoaded", (msg) => {
+          if (msg) applyReport(msg);
+        });
+      }
+      eda.sys_MessageBus.rpcCall("jlc_fab_verify.getLastReport")
+        .then((res) => { if (res) applyReport(res); })
+        .catch(() => {});
+    }
+  })();
+  </script>
+</body>
+</html>

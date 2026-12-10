@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .agent_report import build_agent_report, render_agent_markdown
 from .aligner import transform_point
+from .html_report import write_interactive_html_report
 
 MAX_EVIDENCE_CROPS = 50
 BG_COLOR = "#0f172a"
@@ -531,152 +532,6 @@ def _write_markdown_report(
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _write_html_report(
-    out_path: Path,
-    design_truth: dict[str, Any],
-    fab_index: dict[str, Any],
-    verify_findings: dict[str, Any],
-    overlay_format: str,
-) -> None:
-    summary = verify_findings["summary"]
-    counts = summary["counts_by_severity"]
-    align = fab_index["alignment"]
-    thresh = summary["threshold_used"]
-    status = str(summary["status"]).upper()
-    badge_bg = "#16a34a" if summary["status"] == "pass" else "#dc2626"
-
-    coverage_html = ", ".join(
-        f"<code>{html.escape(str(c))}</code>" for c in verify_findings.get("coverage", [])
-    )
-    limitations_items = "".join(
-        f"<li>{html.escape(str(lim))}</li>" for lim in verify_findings.get("limitations", [])
-    )
-    degraded_list = summary.get("degraded_checks") or []
-    degraded_html = ""
-    if degraded_list:
-        d_items = "".join(
-            "<li><code>"
-            + html.escape(str(dc["check_name"]))
-            + "</code>: "
-            + html.escape(str(dc["reason"]))
-            + " <em>(fallback: "
-            + html.escape(str(dc["fallback_applied"]))
-            + ")</em></li>"
-            for dc in degraded_list
-        )
-        degraded_html = f'<div class="card"><h3>Degraded / Skipped Checks</h3><ul>{d_items}</ul></div>'
-
-    overlay_cards: list[str] = []
-    for side in ("top", "bottom"):
-        if overlay_format in {"png", "both"}:
-            img_name = f"overlay_{side}.png"
-            overlay_cards.append(
-                f'<div class="card"><h3>{side.upper()} Overlay</h3>'
-                f'<img src="{img_name}" alt="{side} overlay" style="max-width:100%;border-radius:6px"/></div>'
-            )
-        elif overlay_format == "svg":
-            svg_name = f"overlay_{side}.svg"
-            overlay_cards.append(
-                f'<div class="card"><h3>{side.upper()} Overlay</h3>'
-                f'<img src="{svg_name}" alt="{side} overlay" style="max-width:100%;border-radius:6px"/></div>'
-            )
-
-    rows_html: list[str] = []
-    for f in verify_findings["findings"]:
-        refs = html.escape(", ".join(f.get("designators") or []) or ", ".join(f.get("net_names") or []) or "-")
-        delta_str = (
-            html.escape(f"{f['delta']} {f['delta_unit'] or ''}".strip())
-            if f.get("delta") is not None
-            else "-"
-        )
-        crop = f.get("evidence_crop_path")
-        crop_html = (
-            f'<a href="{html.escape(crop)}"><img src="{html.escape(crop)}" alt="crop" width="96"/></a>'
-            if crop
-            else "-"
-        )
-        rows_html.append(
-            "<tr>"
-            f"<td><code>{html.escape(str(f['finding_id']))}</code></td>"
-            f"<td><span class='sev sev-{html.escape(str(f['severity']))}'>{html.escape(str(f['severity']))}</span></td>"
-            f"<td><code>{html.escape(str(f['check_type']))}</code></td>"
-            f"<td><code>{html.escape(str(f['layer'] or '-'))}</code></td>"
-            f"<td>{refs}</td>"
-            f"<td>{html.escape(str(f['expected']))}</td>"
-            f"<td>{html.escape(str(f['actual']))}</td>"
-            f"<td>{delta_str}</td>"
-            f"<td>{crop_html}</td>"
-            "</tr>"
-        )
-
-    findings_section = (
-        "<p class='ok-note'>All deterministic checks passed with zero findings.</p>"
-        if not rows_html
-        else (
-            "<table><thead><tr>"
-            "<th>ID</th><th>Severity</th><th>Check</th><th>Layer</th><th>Refs</th>"
-            "<th>Expected</th><th>Actual</th><th>Delta</th><th>Evidence</th>"
-            "</tr></thead><tbody>"
-            + "".join(rows_html)
-            + "</tbody></table>"
-        )
-    )
-
-    doc = f"""<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8"/>
-<title>jlc-fab-verify Report — {html.escape(str(design_truth['meta']['project_id']))}</title>
-<style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background:#0b1120; color:#e2e8f0; margin:24px; }}
-  .header {{ display:flex; align-items:center; justify-content:space-between; background:#1e293b; padding:16px 20px; border-radius:10px; }}
-  .badge {{ background:{badge_bg}; color:#fff; padding:6px 14px; border-radius:999px; font-weight:700; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:16px; margin-top:16px; }}
-  .card {{ background:#1e293b; padding:16px; border-radius:10px; }}
-  table {{ width:100%; border-collapse:collapse; margin-top:16px; background:#1e293b; border-radius:10px; overflow:hidden; }}
-  th, td {{ padding:10px 12px; border-bottom:1px solid #334155; text-align:left; font-size:13px; vertical-align:top; }}
-  th {{ background:#0f172a; color:#94a3b8; }}
-  .sev {{ padding:2px 8px; border-radius:4px; font-weight:600; text-transform:uppercase; font-size:11px; }}
-  .sev-fatal, .sev-error {{ background:#7f1d1d; color:#fecaca; }}
-  .sev-warn {{ background:#78350f; color:#fde68a; }}
-  .ok-note {{ color:#4ade80; font-weight:600; margin-top:16px; }}
-</style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <h1 style="margin:0;font-size:20px;">jlc-fab-verify — {html.escape(str(design_truth['meta']['project_id']))}</h1>
-      <div style="color:#94a3b8;font-size:13px;margin-top:4px;">
-        version={html.escape(str(verify_findings['tool_version']))} | mode={html.escape(verify_findings['truth_mode'])} |
-        variant={html.escape(verify_findings['variant'])} | layers={verify_findings['layer_count']} |
-        runtime={summary['runtime_ms']} ms | peak_mem={summary['peak_memory_mb']} MB
-      </div>
-      <div style="color:#94a3b8;font-size:12px;margin-top:4px;">
-        align: dx={align['dx_mm']} mm, dy={align['dy_mm']} mm, rot={align['rotation_deg']} deg,
-        scale={align['scale_factor']}, residual={align['max_residual_mm']} mm, passed={align['passed']} |
-        thresholds: pad_mask={thresh['pad_mask_mm']} mm, stencil={thresh['stencil_mm']} mm,
-        drill={thresh['drill_mm']} mm, cpl={thresh['cpl_mm']} mm / {thresh['cpl_deg']} deg
-      </div>
-    </div>
-    <div class="badge">{status} (F:{counts['fatal']} E:{counts['error']} W:{counts['warn']})</div>
-  </div>
-  <div class="grid">
-    <div class="card">
-      <h3>Coverage &amp; Limitations</h3>
-      <p style="font-size:13px;"><strong>Coverage:</strong> {coverage_html}</p>
-      <ul style="font-size:13px;margin-bottom:0;">{limitations_items}</ul>
-    </div>
-    {degraded_html}
-  </div>
-  <div class="grid">{''.join(overlay_cards)}</div>
-  <h2 style="margin-top:24px;">Findings ({len(verify_findings['findings'])})</h2>
-  {findings_section}
-</body>
-</html>
-"""
-    out_path.write_text(doc, encoding="utf-8")
-
-
 def render_verification_outputs(
     out_dir: Path,
     design_truth: dict[str, Any],
@@ -737,7 +592,15 @@ def render_verification_outputs(
 
     if report_format in {"html", "all"}:
         html_path = out_dir / "report.html"
-        _write_html_report(html_path, design_truth, fab_index, verify_findings, overlay_format)
+        write_interactive_html_report(
+            html_path,
+            design_truth,
+            fab_index,
+            verify_findings,
+            overlay_format=overlay_format,
+            parsed_fab=parsed_fab,
+            out_dir=out_dir,
+        )
         written.append(html_path)
 
     if report_format in {"agent", "all"}:

@@ -60,3 +60,8 @@ jobs:
           PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol agent-report --out ./ci_eval_agent
           PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./ci_eval_mcp
           rm -rf ./ci_eval_agent ./ci_eval_mcp
+
+      - name: Build and validate Milestone 4 EasyEDA Pro .eext extension package
+        run: |
+          python scripts/build_eext.py --out ./ci_eext/jlc-fab-verify-inspector.eext
+          rm -rf ./ci_eext
