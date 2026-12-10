@@ -65,3 +65,10 @@ jobs:
         run: |
           python scripts/build_eext.py --out ./ci_eext/jlc-fab-verify-inspector.eext
           rm -rf ./ci_eext
+
+      - name: Smoke-test Milestone 6 one-click demo showcase hub
+        run: |
+          PYTHONPATH=src python scripts/run_demo_showcase.py --out ./ci_demo_showcase
+          test -f ./ci_demo_showcase/index.html
+          test -f ./ci_demo_showcase/demo_manifest.json
+          rm -rf ./ci_demo_showcase

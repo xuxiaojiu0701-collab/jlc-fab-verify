@@ -107,6 +107,26 @@ class TestSafetyAndCLI(unittest.TestCase):
             )
             self.assertEqual(code_conflict, EXIT_INPUT_ERROR)
 
+            slip_zip = base / "cli_slip.zip"
+            with zipfile.ZipFile(slip_zip, "w") as zf:
+                zf.writestr("../evil_cli.txt", "pwned")
+            code_slip = cli_main(
+                [
+                    "--project",
+                    str(ROOT_DIR / "examples" / "board_b_4layer" / "project"),
+                    "--package",
+                    str(slip_zip),
+                    "--out",
+                    str(base / "out_slip_cli"),
+                    "--report-format",
+                    "json",
+                    "--overlay-format",
+                    "none",
+                ]
+            )
+            self.assertEqual(code_slip, EXIT_INPUT_ERROR)
+            self.assertFalse((base / "evil_cli.txt").exists())
+
 
 if __name__ == "__main__":
     unittest.main()

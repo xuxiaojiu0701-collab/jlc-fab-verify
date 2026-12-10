@@ -6,6 +6,8 @@
 ![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro-.eprj3%20V4.1.70%2B-orange)
 ![Track](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%20AI%E7%94%9F%E6%80%81%E7%83%AD%E8%BA%AB%E8%B5%9B-%E5%B7%A5%E5%85%B7%E7%94%9F%E6%80%81%E8%B5%9B%E9%81%93-red)
 
+> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 参赛赛道：工具生态赛道 ｜ 开源协议：MIT License ｜ 完整量化评测报告见 [docs/EVALUATION_REPORT.md](docs/EVALUATION_REPORT.md)
+
 `jlc-fab-verify` 是一款面向嘉立创 EDA 专业版（`.eprj3`）的**纯只读、零 GUI 依赖、100% 确定性**跨源生产包一致性核验引擎。它直接以 `.eprj3` 源工程（`.epcb2` / `.esch2` / `.evar`）为设计意图真值，对导出的 Gerber RS-274X、Excellon 钻孔（含 `G85` 槽孔与负片内电层）、钢网开孔、BOM `.xlsx` 与 UTF-16 CPL 进行反向几何提取、反作弊刚体配准与 1-bit 无抗锯齿光栅连通域重建，在打样与 SMT 贴片下单前拦截致命交付错漏，并通过单文件交互式 `report.html`、EasyEDA Pro 原生扩展（`.eext` + `jlc-verify-bridge`）与原生 MCP Server（`jlc-verify-mcp`）打通人工复检与 AI Agent 闭环修复。
 
 ---
@@ -62,14 +64,14 @@ flowchart LR
 
 ## 实测视觉证据（Board-B 官方 4 层板）
 
-以下图片由 [generate_readme_assets.py](file:///f:/Gemini/EDA1/scripts/generate_readme_assets.py) 在只读模式下基于真实 4 层板 `examples/board_b_4layer` 生成：
+以下图片由 [generate_readme_assets.py](scripts/generate_readme_assets.py) 在只读模式下基于真实 4 层板 `examples/board_b_4layer` 生成：
 
 | 干净基线叠图（`exit=0`, `0` 缺陷） | 复合缺陷注入整板红框（短路 + 缺孔 + 旋偏） | 局部放大证据裁剪（`U1:32-33` 铜皮桥接） |
 | :---: | :---: | :---: |
 | ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | ![Board-B Defect Overlay](docs/assets/board_b_defect_overlay.png) | ![Board-B Defect Crop](docs/assets/board_b_defect_crop.png) |
 
-- **交互式离线 `report.html` 工作台**（[html_report.py](file:///f:/Gemini/EDA1/src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 双面 SVG 交互视口，滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端联动跳转。
-- **EasyEDA Pro 客户端双模联动**（[eda_bridge.py](file:///f:/Gemini/EDA1/src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](file:///f:/Gemini/EDA1/extensions/easyeda-pro/README.md)）：
+- **交互式离线 `report.html` 工作台**（[html_report.py](src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 双面 SVG 交互视口，滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端联动跳转。
+- **EasyEDA Pro 客户端双模联动**（[eda_bridge.py](src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](extensions/easyeda-pro/README.md)）：
   - **Mode A（原生 `.eext` 扩展）**：在 EasyEDA Pro 扩展管理器导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`，离线载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
   - **Mode B（`jlc-verify-bridge` + `Run API Gateway`）**：在 `report.html` 或 AI MCP 会话中直接驱动本地回环网桥（`127.0.0.1`），实现从质检报告直达编辑器画布的闭环定位。
 
@@ -210,6 +212,34 @@ PYTHONPATH=src python tests/mutation_suite.py --board all --out ./tmp_out/mutati
 # 4) 离线多模型协议兼容性评测
 PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol agent-report --out ./tmp_out/eval_agent
 PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./tmp_out/eval_mcp
+
+# 5) 一键生成 5 场景评审演示集散中心（含 offline index.html 与 SHA-256 只读校验）
+PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase
+```
+
+### 6. 可一键复现的验收用例（正常 + 异常 + 安全拦截）
+
+| 用例编号 | 场景说明 | 一键复现命令（在仓库根目录执行） | 预期退出码与可验证输出 |
+| :---: | :--- | :--- | :--- |
+| **AC-01** | 4 层参考板干净基线（Board-B，294 器件 / 4 `G85` 槽孔） | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_b_4layer/project --package examples/board_b_4layer/fab_clean.zip --out ./tmp_out/ac01` | 退出码 `0`；`fatal=0, error=0, warn=0`；输出 `report.html`、`verify_findings.json`、`agent_report.json` 与叠图 |
+| **AC-02** | 2 层板天然断路拦截（Board-A，`GND`/`VCC` 未布完线） | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_a_2layer/project --package examples/board_a_2layer/fab_clean.zip --out ./tmp_out/ac02` | 退出码 `1`；精准捕获 `GND`/`VCC` 两处 `net_open`，其余 6 类检查 `0` 误报，附带 `crops/*.png` |
+| **AC-03** | 原生 `.evar` 装配变体 DNP 漏网拦截（Board-C `--variant lite`） | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_c_variant/project --package examples/board_c_variant/fab_default_clean.zip --variant lite --out ./tmp_out/ac03` | 退出码 `1`；识别 `C1, R1, R2` 禁装器件误留在默认 CPL/BOM 中（`DNP_VARIANT_LEAK_CPL` / `DNP_VARIANT_LEAK_BOM`） |
+| **AC-04** | 评审一站式 5 场景演示中心（含复合致命缺陷、1% 缩放反作弊、Zip Slip 拦截） | `PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase` | 退出码 `0`；生成 `demo_showcase/index.html`、`demo_manifest.json`、`DEMO_SUMMARY.md`，6 项源输入 SHA-256 全不变 |
+| **AC-05** | AI Agent 精简诊断输出 + 多模型闭环基准 | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_a_2layer/project --package examples/board_a_2layer/fab_clean.zip --out ./tmp_out/ac05 --report-format agent --overlay-format none --stdout` | 退出码 `1`；`stdout` 输出合法 JSON，`stderr` 输出状态摘要；配合 `benchmarks/multi_model_eval.py --mode mock` 双协议 `5/5` 通过 |
+| **AC-06** | 安全防线拦截（`--out` 写入输入目录内部拒绝执行） | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_b_4layer/project --package examples/board_b_4layer/fab_clean.zip --out examples/board_b_4layer/project/forbidden_out` | 退出码 `2`；`stderr` 打印隔离报错并拒绝创建目标目录，源工程保持 0 写入 |
+
+更多实测数据、边界矩阵与多厂商实测说明请参阅 [完整量化评测报告（docs/EVALUATION_REPORT.md）](docs/EVALUATION_REPORT.md)。
+
+---
+
+## 演示视频（Demo Video）
+
+- **公开演示视频链接**：`待上传公开链接后回填`（录制脚本、5 场景现场演示总控板与提交清单已就绪）
+- **本地一键重现视频演示环境**：
+
+```bash
+PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase
+# 然后用浏览器直接打开 ./demo_showcase/index.html，可一键浏览 5 个场景的 report.html 与只读 SHA-256 校验表
 ```
 
 ---
@@ -244,6 +274,7 @@ jlc-fab-verify/
 │   └── jlc_cpl_rotation_offsets.yaml         # CPL 封装旋转角偏移校准配置
 ├── docs/
 │   ├── assets/                               # README 实测叠加图与证据裁剪图
+│   ├── EVALUATION_REPORT.md                  # Milestone 6 完整量化评测报告与目标追溯矩阵
 │   ├── INTERACTIVE_REPORT_AND_EDA_BRIDGE.md  # 单文件工作台与双模客户端联动指南
 │   ├── MCP_AND_SKILL_GUIDE.md                # MCP Server 与多客户端挂载指南
 │   └── PHASE0_SPIKE_GUIDE.md                 # 真实工程导出与技术排雷指南
@@ -253,6 +284,7 @@ jlc-fab-verify/
 ├── scripts/
 │   ├── build_eext.py                         # 确定性打包 jlc-fab-verify-inspector.eext
 │   ├── generate_readme_assets.py             # 只读生成 README 展示 PNG 证据图
+│   ├── run_demo_showcase.py                  # 一键运行 5 场景演示套并生成离线 index.html 总控台
 │   └── spike/                                # Phase 0 技术探针脚本
 ├── skills/jlc-fab-verify/SKILL.md            # 标准 AI Agent Skill 规范
 ├── src/jlc_fab_verify/                       # 核心核验引擎、交互报告、桥接器与 MCP Server

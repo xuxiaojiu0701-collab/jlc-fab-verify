@@ -190,7 +190,10 @@ def run_verification(
     # 2. Fabrication package parsing
     try:
         parsed_fab = load_fabrication_package(package_path)
-    except (FabParseError, UnsafeArchiveError, OSError) as exc:
+    except UnsafeArchiveError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR, None, []
+    except (FabParseError, OSError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return EXIT_PARSE_OR_ALIGN_ERROR, None, []
 
