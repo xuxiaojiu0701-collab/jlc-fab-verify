@@ -1125,6 +1125,208 @@ const ext = require({ext_js_path});
         self.assertTrue(dry_json["dry_run"])
         self.assertIn("--onefile", dry_json["command"])
 
+    def test_security_hardening_truncated_agent_lookup_and_eext_loop_fixes(self) -> None:
+        from jlc_fab_verify.eda_bridge import _extract_alignment_summary, normalize_findings_payload
+
+        # 1. Flat agent_report alignment & truncated finding_ids (> 20) remain locateable
+        fake_agent = {
+            "schema_version": "1.0",
+            "report_type": "jlc_fab_verify_agent_report",
+            "tool_version": "0.1.0",
+            "verdict": "FAIL",
+            "exit_code_hint": 1,
+            "board": {
+                "project_id": "trunc_test",
+                "variant": "default",
+                "layer_count": 2,
+                "truth_mode": "direct",
+                "alignment_passed": True,
+                "max_residual_mm": 0.0012,
+                "scale_factor": 1.0,
+            },
+            "counts": {"fatal": 0, "error": 25, "warn": 0, "total": 25},
+            "runtime_ms": 10.0,
+            "peak_memory_mb": 20.0,
+            "degraded_checks": [],
+            "limitations": [],
+            "root_cause_groups": [
+                {
+                    "group_id": "RCG-01",
+                    "root_cause_code": "MISSING_STENCIL_OPENING",
+                    "severity": "error",
+                    "check_type": "stencil",
+                    "count": 25,
+                    "finding_ids": [f"F-{i:04d}" for i in range(1, 26)],
+                    "designators": ["U1"],
+                    "net_names": ["GND"],
+                    "layers": ["top"],
+                    "affected_locations_mm": [
+                        {
+                            "finding_id": f"F-{i:04d}",
+                            "x": float(i),
+                            "y": 2.0,
+                            "layer": "top",
+                            "designators": ["U1"],
+                            "net_names": ["GND"],
+                            "expected": "paste",
+                            "actual": "missing",
+                        }
+                        for i in range(1, 21)
+                    ],
+                    "truncated_count": 5,
+                    "likely_cause": "paste missing",
+                    "remediation_steps": ["Fix paste"],
+                    "easyeda_pro_target": {"editor": "pcb", "zoom_mm": [12.5, 8.25]},
+                }
+            ],
+        }
+        al_flat = _extract_alignment_summary(None, fake_agent)
+        self.assertIsNotNone(al_flat)
+        assert al_flat is not None
+        self.assertEqual(al_flat["max_residual_mm"], 0.0012)
+        norm = normalize_findings_payload(fake_agent)
+        self.assertEqual(len(norm["findings"]), 25)
+        f25 = next(f for f in norm["findings"] if f["finding_id"] == "F-0025")
+        self.assertEqual(f25["location_mm"]["x"], 12.5)
+        self.assertEqual(f25["location_mm"]["y"], 8.25)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rep_dir = Path(tmp) / "agent_only"
+            rep_dir.mkdir()
+            (rep_dir / "agent_report.json").write_text(json.dumps(fake_agent), encoding="utf-8")
+            loc_truncated = handle_jsonrpc_message(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 901,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "locate_finding_in_easyeda",
+                        "arguments": {"report_dir": str(rep_dir), "finding_id": "F-0025", "dry_run": True},
+                    },
+                }
+            )
+            assert loc_truncated is not None
+            self.assertFalse(loc_truncated["result"]["isError"])
+            self.assertEqual(loc_truncated["result"]["structuredContent"]["finding_id"], "F-0025")
+
+        # 2. report.html recognizes extension_connected and bridge_dispatched
+        with tempfile.TemporaryDirectory() as tmp:
+            out_a = Path(tmp) / "out_a"
+            run_verification(
+                project_path=BOARD_A_DIR / "project",
+                truth_path=None,
+                package_path=BOARD_A_DIR / "fab_clean.zip",
+                out_dir=out_a,
+                report_format="html",
+                overlay_format="none",
+            )
+            html_txt = (out_a / "report.html").read_text(encoding="utf-8")
+            self.assertIn("extension_connected", html_txt)
+            self.assertIn("bridge_dispatched", html_txt)
+
+        # 3. Companion bridge CSRF/CORS hardening & /verify-live non-default variant check
+        bridge_srv = create_bridge_server(host="127.0.0.1", port=0)
+        br_url = f"http://127.0.0.1:{bridge_srv.server_port}"
+        th = threading.Thread(target=bridge_srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            # text/plain simple POST blocked with 415
+            req_txt = urllib.request.Request(
+                f"{br_url}/clear",
+                data=b"{}",
+                headers={"Content-Type": "text/plain"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_415:
+                urllib.request.urlopen(req_txt, timeout=2.0)
+            self.assertEqual(cm_415.exception.code, 415)
+
+            # Origin: null blocked on /variants & /verify with 403 and no ACAO header
+            req_null_var = urllib.request.Request(
+                f"{br_url}/variants",
+                data=json.dumps({"project_path": str(BOARD_C_DIR / "project")}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": "null"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_403:
+                urllib.request.urlopen(req_null_var, timeout=2.0)
+            self.assertEqual(cm_403.exception.code, 403)
+            self.assertIsNone(cm_403.exception.headers.get("Access-Control-Allow-Origin"))
+
+            # Origin: https://evil.example blocked on POST /locate with 403
+            req_evil_loc = urllib.request.Request(
+                f"{br_url}/locate",
+                data=json.dumps({"finding_id": "F-0001"}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": "https://evil.example"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_evil:
+                urllib.request.urlopen(req_evil_loc, timeout=2.0)
+            self.assertEqual(cm_evil.exception.code, 403)
+
+            # /verify-live with raw epcb2_source + non-default variant returns 400
+            with zipfile.ZipFile(BOARD_B_DIR / "fab_clean.zip", "r") as zf:
+                gname = next(n for n in zf.namelist() if n.lower().endswith(".zip"))
+                gb64 = base64.b64encode(zf.read(gname)).decode("ascii")
+            epcb2_txt = (BOARD_B_DIR / "project" / "pcb" / "PCB1.epcb2").read_text(encoding="utf-8")
+            req_live_var = urllib.request.Request(
+                f"{br_url}/verify-live",
+                data=json.dumps(
+                    {
+                        "epcb2_source": epcb2_txt,
+                        "gerber_zip_b64": gb64,
+                        "variant": "lite",
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_live:
+                urllib.request.urlopen(req_live_var, timeout=5.0)
+            self.assertEqual(cm_live.exception.code, 400)
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            th.join(timeout=2.0)
+
+        # 4. Node.js .eext non-string callback guard + rapid stop/start epoch cancellation + committed .eext parity
+        node = shutil.which("node")
+        if node:
+            ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
+            node_test = f"""
+const assert = require('assert');
+let abortedCount = 0;
+globalThis.AbortController = class {{
+  constructor() {{ this.signal = {{ aborted: false }}; }}
+  abort() {{ this.signal.aborted = true; abortedCount += 1; }}
+}};
+globalThis.fetch = async (_url, opts) => new Promise((_resolve, reject) => {{
+  setTimeout(() => reject(new Error(opts && opts.signal && opts.signal.aborted ? 'aborted' : 'timeout')), 200);
+}});
+globalThis.eda = {{
+  sys_MessageBus: {{ rpcService: () => {{}}, publish: () => {{}} }},
+  sys_Message: {{ showToastMessage: () => {{}} }},
+}};
+const ext = require({ext_js_path});
+(async () => {{
+  const st1 = await ext.toggleBridgeLink({{ clickEvent: true }});
+  assert.strictEqual(st1.running, true);
+  assert.strictEqual(st1.bridgeUrl, 'http://127.0.0.1:49635');
+  const st2 = await ext.toggleBridgeLink({{ clickEvent: true }});
+  assert.strictEqual(st2.running, false);
+  assert.ok(abortedCount >= 1);
+  console.log(JSON.stringify({{ ok: true, abortedCount }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+            proc = subprocess.run([node, "-e", node_test], capture_output=True, check=True)
+            self.assertTrue(json.loads(proc.stdout.decode("utf-8"))["ok"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fresh_eext = Path(tmp) / "fresh.eext"
+            build_eext_package(EXT_DIR, fresh_eext)
+            committed_eext = EXT_DIR / "jlc-fab-verify-inspector.eext"
+            self.assertEqual(committed_eext.read_bytes(), fresh_eext.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

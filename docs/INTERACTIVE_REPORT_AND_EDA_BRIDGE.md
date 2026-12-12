@@ -87,10 +87,12 @@ When an AI agent runs [`jlc-verify-mcp`](../src/jlc_fab_verify/mcp_server.py):
 ### Other `jlc-verify-bridge` Subcommands
 
 ```bash
+jlc-verify-bridge --version   # or -V
 jlc-verify-bridge status
 jlc-verify-bridge locate --report ./out_board_a --finding-id F-0001 --dry-run
 jlc-verify-bridge locate --report ./out_board_a --finding-id F-0001
 jlc-verify-bridge clear
+jlc-verify-bridge build-eext --ext-dir ./extensions/easyeda-pro --out ./extensions/easyeda-pro/jlc-fab-verify-inspector.eext
 ```
 
 ---
@@ -98,5 +100,5 @@ jlc-verify-bridge clear
 ## 4. Security & Read-Only Boundaries
 
 - **Read-Only APIs Only**: Both `.eext` and `jlc-verify-bridge` exclusively invoke read, export, selection, net highlight, indicator marker, and viewport zoom APIs. They never create, modify, or delete PCB primitives.
-- **Loopback-Only Enforcement**: Outbound probes and the companion HTTP server reject any non-loopback host (`Only 127.0.0.1 and localhost are allowed`), enforce a strict local CORS allowlist (`null`, `127.0.0.1`, `localhost`), enforce path-traversal checks on crop filenames, and validate live upload filenames/extensions.
+- **Loopback-Only Enforcement & CSRF/CORS Hardening**: Outbound probes and the companion HTTP server reject any non-loopback host (`Only 127.0.0.1 and localhost are allowed`), require `Content-Type: application/json` (`415` otherwise) on all `POST` endpoints, validate request `Origin` headers (`403` for disallowed origins; `Origin: null` is only permitted on local `report.html` viewer/locate routes and never on `/verify`, `/verify-live`, `/variants`, `/push-report`, `/events`, or `/events/ack`), enforce path-traversal checks on crop filenames, and validate live upload filenames/extensions.
 - **Offline XSS-Safe Embedding**: All embedded report JSON is escaped (`</` -> `<\/`, `<!--` -> `<\!--`, Unicode line separators) and rendered via safe DOM APIs (`textContent`).

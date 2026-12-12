@@ -74,6 +74,10 @@ EXCLUDED_MODULES = (
 )
 
 
+def _bridge_binary_name() -> str:
+    return "jlc-verify-bridge.exe" if sys.platform == "win32" else "jlc-verify-bridge"
+
+
 def _sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -141,6 +145,7 @@ def build_pyinstaller_command(
     data_specs = (
         (root / "config" / "layer_patterns.yaml", "config"),
         (root / "config" / "jlc_cpl_rotation_offsets.yaml", "config"),
+        (root / "skills" / "jlc-fab-verify" / "SKILL.md", "skills/jlc-fab-verify"),
     )
     for src_file, dest_dir in data_specs:
         if not src_file.is_file():
@@ -496,7 +501,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 0
 
-    exe_path = dist_dir / "jlc-verify-bridge.exe"
+    exe_path = dist_dir / _bridge_binary_name()
     if args.smoke_only:
         bundle_info = assemble_release_bundle(
             ROOT_DIR,
@@ -535,7 +540,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"[build_bridge_exe] PyInstaller failed with exit code {proc.returncode}", file=sys.stderr)
         return int(proc.returncode)
 
-    exe_path = dist_dir / "jlc-verify-bridge.exe"
+    exe_path = dist_dir / _bridge_binary_name()
     bundle_info = assemble_release_bundle(
         ROOT_DIR,
         exe_path=exe_path,

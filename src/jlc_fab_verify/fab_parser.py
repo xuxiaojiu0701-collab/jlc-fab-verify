@@ -16,7 +16,7 @@ import yaml
 
 from ._resources import resolve_bundled_path
 from .aligner import compute_dynamic_thresholds
-from .safety import compute_path_sha256, safe_extract_zip
+from .safety import UnsafeArchiveError, compute_path_sha256, safe_extract_zip
 
 DEFAULT_LAYER_PATTERNS_PATH = resolve_bundled_path("config/layer_patterns.yaml")
 
@@ -205,9 +205,11 @@ def _normalize_deg(angle_deg: float) -> float:
 def _load_layer_patterns(layer_patterns_path: Path | None) -> dict[str, Any]:
     path = layer_patterns_path or resolve_bundled_path("config/layer_patterns.yaml")
     if not path.is_file():
-        return {}
+        raise FabParseError(f"Layer patterns configuration not found: '{path}'")
     loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return loaded if isinstance(loaded, dict) else {}
+    if not isinstance(loaded, dict) or not loaded:
+        raise FabParseError(f"Layer patterns configuration is invalid or empty: '{path}'")
+    return loaded
 
 
 def _has_excellon_signature(head_text: str) -> bool:
@@ -1783,15 +1785,27 @@ def _parse_cpl_file(path: Path) -> list[CplRow]:
     return out
 
 
+def _consume_zip_budget(extracted: list[Path], dest_dir: Path, budget: list[int]) -> None:
+    spent_bytes = sum(p.stat().st_size for p in extracted if p.is_file())
+    spent_entries = sum(1 for _ in dest_dir.rglob("*"))
+    budget[0] -= spent_bytes
+    budget[1] -= spent_entries
+    if budget[0] < 0 or budget[1] < 0:
+        raise UnsafeArchiveError("Cumulative archive extraction budget exceeded.")
+
+
 def _collect_fab_files(
     scan_root: Path,
     nested_root: Path,
     prefix: str = "",
     depth: int = 0,
     counter: list[int] | None = None,
+    budget: list[int] | None = None,
 ) -> list[tuple[str, Path]]:
     if counter is None:
         counter = [0]
+    if budget is None:
+        budget = [200 * 1024 * 1024, 2000]
     collected: list[tuple[str, Path]] = []
     for file_path in sorted(scan_root.rglob("*")):
         if not file_path.is_file():
@@ -1799,9 +1813,17 @@ def _collect_fab_files(
         rel = file_path.relative_to(scan_root).as_posix()
         full_rel = f"{prefix}/{rel}" if prefix else rel
         if file_path.suffix.lower() == ".zip" and depth < 2:
+            if budget[0] <= 0 or budget[1] <= 0:
+                raise UnsafeArchiveError("Cumulative archive extraction budget exceeded.")
             counter[0] += 1
             dest_dir = nested_root / f"zip_{counter[0]}_{file_path.stem}"
-            safe_extract_zip(file_path, dest_dir)
+            extracted = safe_extract_zip(
+                file_path,
+                dest_dir,
+                max_total_bytes=budget[0],
+                max_files=budget[1],
+            )
+            _consume_zip_budget(extracted, dest_dir, budget)
             collected.extend(
                 _collect_fab_files(
                     dest_dir,
@@ -1809,6 +1831,7 @@ def _collect_fab_files(
                     prefix=full_rel,
                     depth=depth + 1,
                     counter=counter,
+                    budget=budget,
                 )
             )
             continue
@@ -1892,15 +1915,22 @@ def load_fabrication_package(
     with tempfile.TemporaryDirectory(prefix="jlc_fab_parse_") as tmp_dir:
         tmp_path = Path(tmp_dir)
         nested_root = tmp_path / "_nested"
+        budget = [200 * 1024 * 1024, 2000]
         if resolved.is_file():
             if resolved.suffix.lower() != ".zip":
                 raise FabParseError(f"Unsupported fabrication package format: {resolved}")
             top_root = tmp_path / "_top"
-            safe_extract_zip(resolved, top_root)
+            extracted = safe_extract_zip(
+                resolved,
+                top_root,
+                max_total_bytes=budget[0],
+                max_files=budget[1],
+            )
+            _consume_zip_budget(extracted, top_root, budget)
         else:
             top_root = resolved
 
-        collected = _collect_fab_files(top_root, nested_root)
+        collected = _collect_fab_files(top_root, nested_root, budget=budget)
         inner_copper_candidates: list[str] = []
 
         for rel, file_path in collected:

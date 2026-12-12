@@ -116,12 +116,26 @@ def _select_anchor_clouds(
     )
 
 
-def _nearest_distances(src: np.ndarray, dst: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+def _nearest_distances(
+    src: np.ndarray,
+    dst: np.ndarray,
+    *,
+    chunk_size: int = 512,
+) -> tuple[np.ndarray, np.ndarray]:
     """Compute nearest destination index and Euclidean distance for each source point."""
-    diff = src[:, None, :] - dst[None, :, :]
-    dists = np.linalg.norm(diff, axis=2)
-    nn_idx = np.argmin(dists, axis=1)
-    nn_dist = dists[np.arange(len(src)), nn_idx]
+    n_src = len(src)
+    if n_src == 0:
+        return np.empty(0, dtype=np.intp), np.empty(0, dtype=float)
+    step = max(1, int(chunk_size))
+    nn_idx = np.empty(n_src, dtype=np.intp)
+    nn_dist = np.empty(n_src, dtype=float)
+    for start in range(0, n_src, step):
+        end = min(n_src, start + step)
+        diff = src[start:end, None, :] - dst[None, :, :]
+        sq_dists = np.sum(diff * diff, axis=2)
+        chunk_idx = np.argmin(sq_dists, axis=1)
+        nn_idx[start:end] = chunk_idx
+        nn_dist[start:end] = np.sqrt(sq_dists[np.arange(end - start), chunk_idx])
     return nn_idx, nn_dist
 
 

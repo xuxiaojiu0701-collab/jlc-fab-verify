@@ -1,0 +1,95 @@
+# Layer identification patterns for EasyEDA/JLC, Protel, Gerber G04 comments, and Gerber X2 (%TF.FileFunction)
+version: "1.0"
+
+gerber_x2_file_function:
+  top_copper:
+    - "^Copper,L1,Top"
+  bottom_copper:
+    - "^Copper,L\\d+,Bot"
+  inner_coppers:
+    - "^Copper,L\\d+,Inr"
+  top_mask:
+    - "^Soldermask,Top"
+  bottom_mask:
+    - "^Soldermask,Bot"
+  top_paste:
+    - "^Paste,Top"
+  bottom_paste:
+    - "^Paste,Bot"
+  outline:
+    - "^Profile"
+  drill_pth:
+    - "^Plated,.*,(PTH|Through)"
+  drill_npth:
+    - "^NonPlated,.*,(NPTH|Through)"
+
+# Default EasyEDA Pro Gerber export omits X2 %TF.FileFunction and uses G04 Layer: <Name>*
+gerber_g04_layer_comments:
+  top_copper:
+    - "^TopLayer$"
+  bottom_copper:
+    - "^BottomLayer$"
+  inner_coppers:
+    - "^InnerLayer\\d+$"
+  top_mask:
+    - "^TopSolderMaskLayer$"
+  bottom_mask:
+    - "^BottomSolderMaskLayer$"
+  top_paste:
+    - "^TopPasteMaskLayer$"
+  bottom_paste:
+    - "^BottomPasteMaskLayer$"
+  outline:
+    - "^BoardOutlineLayer$"
+
+filename_patterns:
+  top_copper:
+    - "Gerber_TopLayer\\.GTL$"
+    - "(?i).*top.*copper.*\\.g(tl|br)$"
+    - "(?i).*\\.(gtl|cmp)$"
+  bottom_copper:
+    - "Gerber_BottomLayer\\.GBL$"
+    - "(?i).*bot(tom)?.*copper.*\\.g(bl|br)$"
+    - "(?i).*\\.(gbl|sol)$"
+  inner_coppers:
+    - "Gerber_InnerLayer(\\d+)\\.G(\\d+)$"
+    - "(?i).*inner\\d+.*\\.g\\d+$"
+    - "(?i).*\\.g[1-9]\\d*$"
+  top_mask:
+    - "Gerber_TopSolderMaskLayer\\.GTS$"
+    - "(?i).*top.*mask.*\\.g(ts|br)$"
+    - "(?i).*\\.gts$"
+  bottom_mask:
+    - "Gerber_BottomSolderMaskLayer\\.GBS$"
+    - "(?i).*bot(tom)?.*mask.*\\.g(bs|br)$"
+    - "(?i).*\\.gbs$"
+  top_paste:
+    - "Gerber_TopPasteMaskLayer\\.GTP$"
+    - "(?i).*top.*paste.*\\.g(tp|br)$"
+    - "(?i).*\\.gtp$"
+  bottom_paste:
+    - "Gerber_BottomPasteMaskLayer\\.GBP$"
+    - "(?i).*bot(tom)?.*paste.*\\.g(bp|br)$"
+    - "(?i).*\\.gbp$"
+  outline:
+    - "Gerber_BoardOutlineLayer\\.GKO$"
+    - "(?i).*(outline|profile|boardoutline).*\\.(gko|gm1|gbr)$"
+    - "(?i).*\\.(gko|gm1)$"
+  # Check drill_pth_via before drill_pth; deduplicate when Drill_PTH_Through.DRL is also present
+  drill_pth_via:
+    - "Drill_PTH_Through_Via.*\\.(DRL|TXT|XLN)$"
+    - "(?i).*pth.*via.*\\.(drl|txt|xln)$"
+  drill_pth:
+    - "Drill_PTH_Through.*\\.(DRL|TXT|XLN)$"
+    - "(?i).*pth.*\\.(drl|txt|xln)$"
+  drill_npth:
+    - "Drill_NPTH_Through.*\\.(DRL|TXT|XLN)$"
+    - "(?i).*npth.*\\.(drl|txt|xln)$"
+  drill_merged_fallback:
+    - "(?i).*\\.(drl|xln)$"
+  cpl_file:
+    - "(?i)^Pick(And)?Place_.*\\.(csv|xlsx)$"
+    - "(?i).*(cpl|pick(and|_)?place|pos|centroid).*\\.(csv|xlsx)$"
+  bom_file:
+    - "(?i)^BOM_.*\\.(csv|xlsx)$"
+    - "(?i).*bom.*\\.(csv|xlsx)$"

@@ -26,8 +26,12 @@ Standardized, reproducible evaluation harness verifying LLM & AI Agent compatibi
 
 ### 1. List Configured Providers & Credential Env Status
 
+17 provider entries are pre-registered in `benchmarks/providers.yaml` (15 cloud providers/routers: `gemini`, `openai`, `anthropic`, `deepseek`, `qwen`, `kimi`, `glm`, `minimax`, `grok`, `doubao`, `mistral`, `groq`, `nvidia`, `siliconflow`, `openrouter`, plus `ollama_local` and `mock_deterministic`):
+
 ```bash
 PYTHONPATH=src python benchmarks/multi_model_eval.py --list-providers
+# Windows PowerShell:
+# $env:PYTHONPATH="src"; python benchmarks/multi_model_eval.py --list-providers
 ```
 
 ### 2. Offline CI Verification (`mock` Mode — Agent Report & Live MCP Stdio Loop)
@@ -39,14 +43,17 @@ PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol
 
 ### 3. Live Multi-Provider Evaluation
 
-Set one or more API key environment variables (e.g. `GEMINI_API_KEY`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `DEEPSEEK_API_KEY`, `DASHSCOPE_API_KEY`, `MOONSHOT_API_KEY`, `ZHIPU_API_KEY`, `MINIMAX_API_KEY`, `XAI_API_KEY`, `ARK_API_KEY`):
+Copy `.env.example` to `.env` (gitignored) and fill one or more API key environment variables (optional `*_BASE_URL` / `*_MODEL` overrides are also supported). The runner auto-loads `.env` unless `--no-dotenv` is passed, retries transient HTTP 408/429/5xx errors, and saves incremental per-provider results under `<out>/providers/<name>.json`:
 
 ```bash
 PYTHONPATH=src python benchmarks/multi_model_eval.py \
   --mode live \
   --eval-protocol mcp-closed-loop \
   --providers all-configured \
+  --max-retries 3 \
+  --timeout 90 \
   --out ./tmp_out/eval_live
+# Optional flags: --env-file <path> | --no-dotenv | --model-override provider=model | --base-url-override provider=url
 ```
 
 ### 4. Merge Multiple Vendor Runs Into One Matrix

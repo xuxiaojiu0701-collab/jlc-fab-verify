@@ -5,10 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   contracts-and-unit-tests:
-    name: Contracts, Safety & Spike Smoke Tests
+    name: Contracts, Packaging, Safety & Spike Smoke Tests
     runs-on: ubuntu-latest
 
     steps:
@@ -21,10 +22,20 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install core dependencies
+      - name: Install package and optional [fab] dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install jsonschema openpyxl numpy Pillow PyYAML
+          pip install ".[fab]"
+
+      - name: Verify non-editable wheel install and console scripts outside repo
+        run: |
+          jlc-verify --version
+          jlc-verify-mcp --version
+          jlc-verify-bridge --version
+          OUT_TMP="$(mktemp -d)"
+          (cd /tmp && jlc-verify --project "$GITHUB_WORKSPACE/examples/board_b_4layer/project" --package "$GITHUB_WORKSPACE/examples/board_b_4layer/fab_clean.zip" --out "$OUT_TMP/board_b" --report-format agent --overlay-format none)
+          python validate_contracts.py --schema agent_report "$OUT_TMP/board_b/agent_report.json"
+          rm -rf "$OUT_TMP"
 
       - name: Validate Schema v1.0 contracts and golden fixtures
         run: |
@@ -61,9 +72,10 @@ jobs:
           PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./ci_eval_mcp
           rm -rf ./ci_eval_agent ./ci_eval_mcp
 
-      - name: Build and validate Milestone 4 EasyEDA Pro .eext extension package
+      - name: Build and verify Milestone 4 EasyEDA Pro .eext package parity
         run: |
           python scripts/build_eext.py --out ./ci_eext/jlc-fab-verify-inspector.eext
+          cmp -s ./ci_eext/jlc-fab-verify-inspector.eext ./extensions/easyeda-pro/jlc-fab-verify-inspector.eext
           rm -rf ./ci_eext
 
       - name: Smoke-test Milestone 6 one-click demo showcase hub
@@ -72,3 +84,35 @@ jobs:
           test -f ./ci_demo_showcase/index.html
           test -f ./ci_demo_showcase/demo_manifest.json
           rm -rf ./ci_demo_showcase
+
+  build-windows-bridge:
+    name: Build & Smoke-Test Standalone Windows Bridge EXE
+    runs-on: windows-latest
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install package and PyInstaller
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[fab]" pyinstaller
+
+      - name: Build single-file bridge executable and run isolated smoke test
+        run: |
+          python scripts/build_bridge_exe.py --smoke-test
+
+      - name: Upload Windows standalone release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: jlc-fab-verify-windows-release
+          path: |
+            dist/jlc-fab-verify-windows-release.zip
+            extensions/easyeda-pro/jlc-fab-verify-inspector.eext

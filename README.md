@@ -43,7 +43,7 @@ flowchart LR
     FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
     ENG --> CLI["CLI 与无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html 工作台"]
-    ENG --> EDA["EasyEDA Pro 双模联动 (.eext + jlc-verify-bridge)"]
+    ENG --> EDA["EasyEDA Pro 三模式联动 (.eext v0.2.0 + jlc-verify-bridge)"]
     ENG --> MCP["AI Agent 闭环 (jlc-verify-mcp + --report-format agent + SKILL.md)"]
 ```
 
@@ -70,10 +70,11 @@ flowchart LR
 | :---: | :---: | :---: |
 | ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | ![Board-B Defect Overlay](docs/assets/board_b_defect_overlay.png) | ![Board-B Defect Crop](docs/assets/board_b_defect_crop.png) |
 
-- **交互式离线 `report.html` 工作台**（[html_report.py](src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 双面 SVG 交互视口，滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端联动跳转。
-- **EasyEDA Pro 客户端双模联动**（[eda_bridge.py](src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](extensions/easyeda-pro/README.md)）：
-  - **Mode A（原生 `.eext` 扩展）**：在 EasyEDA Pro 扩展管理器导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`，离线载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
-  - **Mode B（`jlc-verify-bridge` + `Run API Gateway`）**：在 `report.html` 或 AI MCP 会话中直接驱动本地回环网桥（`127.0.0.1`），实现从质检报告直达编辑器画布的闭环定位。
+- **交互式离线 `report.html` 工作台**（[html_report.py](src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 双面 SVG 交互视口内嵌对齐的 1-bit Gerber 铜皮叠图、滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐（含 `Copper`）、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端 `.eext` / Gateway 联动跳转。
+- **EasyEDA Pro 客户端三模式联动**（[eda_bridge.py](src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](extensions/easyeda-pro/README.md)）：
+  - **Mode A — 离线只读 JSON 核查**：零本地服务，在 EasyEDA Pro 导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.2.0`），直接载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
+  - **Mode B — 客户端一键实检与 `.evar` 变体校对**：搭配本地免 Python 单文件 `jlc-verify-bridge.exe`（默认 `http://127.0.0.1:49635/` 状态面板），在 EasyEDA Pro 顶部菜单点击 **One-Click Export & Verify Current PCB** 即刻只读导出 Gerber/BOM/CPL 实检，或选择外部工程/变体压缩包运行全量校验、预览高清铜皮裁剪图并一键 **Copy AI Fix Prompt**。
+  - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` 双向闭环**：AI 编程助手调用 `jlc-verify-mcp` 时自动同步结果到活跃网桥，`locate_finding_in_easyeda` 优先经由已连接的 `.eext` 实时高亮居中画布（离线时回退至 `Run API Gateway` 或确定性只读 JS）。
 
 ---
 
@@ -121,10 +122,10 @@ flowchart LR
 
 ### 3. 多模型生态兼容性套件（`benchmarks/multi_model_eval.py`）
 
-内置统一 5 任务真板与闭环修复评测基准（涵盖 `T1_board_b_clean` 防幻觉、`T2_board_a_net_open`、`T3_board_c_variant_lite`、`T4_board_b_cpl_rot90`、`T5_board_b_compound_fatal`），配置 10 家全球模型厂商协议模板（Google Gemini、OpenAI、Anthropic、DeepSeek、Alibaba Qwen、Moonshot Kimi、Zhipu GLM、MiniMax、xAI Grok、ByteDance Doubao 及本地 Ollama）。
+内置统一 5 任务真板与闭环修复评测基准（涵盖 `T1_board_b_clean` 防幻觉、`T2_board_a_net_open`、`T3_board_c_variant_lite`、`T4_board_b_cpl_rot90`、`T5_board_b_compound_fatal`），预置 **15 家全球云端厂商/路由**（Google Gemini、OpenAI、Anthropic、DeepSeek、Alibaba Qwen、Moonshot Kimi、Zhipu GLM、MiniMax、xAI Grok、ByteDance Doubao、Mistral AI、Groq、NVIDIA NIM、SiliconFlow、OpenRouter）及本地 Ollama、离线确定性基线共 **17 项**配置模板（支持 `.env.example` -> `.env` 自动加载）。
 
 - **离线 CI 确定性基准（`--mode mock`）**：`agent-report` `5/5`（`avg_score=100.0`, `COMPATIBLE`）、`mcp-closed-loop` `5/5`（`avg_score=100.0`, `COMPATIBLE`）。
-- **多厂商实测命令**（配置对应 API Key 环境变量后运行）：
+- **多厂商实测命令**（复制 `.env.example` 为 `.env` 并填入一个或多个 API Key 后运行；Windows PowerShell 将 `PYTHONPATH=src` 写为 `$env:PYTHONPATH="src";`）：
 
 ```bash
 PYTHONPATH=src python benchmarks/multi_model_eval.py \
@@ -138,14 +139,14 @@ PYTHONPATH=src python benchmarks/multi_model_eval.py \
 
 ## 快速开始
 
-### 1. 安装依赖与开发模式安装
+### 1. 安装依赖（标准安装 / 开发模式安装）
 
 ```bash
 pip install -r requirements.txt
-pip install -e .
+pip install .          # 或开发模式：pip install -e .
 ```
 
-> 核心校验零依赖 GUI 即可运行；`pygerber` / `gerbonara` / `opencv-python-headless` 为增强可选项，未安装时自动无缝切换内置纯 Python RS-274X 与 Pillow 1-bit 回退引擎。
+> 核心校验零依赖 GUI 即可运行；`pygerber` / `gerbonara` / `opencv-python-headless` 为增强可选项（`pip install ".[fab]"`），未安装时自动无缝切换内置纯 Python RS-274X 与 Pillow 1-bit 回退引擎。Windows 非管理员终端未执行 `pip install` 直接跑源码时，可在 PowerShell 先设置 `$env:PYTHONPATH="src"`（Linux/macOS 使用 `PYTHONPATH=src`）。
 
 ### 2. CLI 一键核验与交互式 `report.html`
 
@@ -166,15 +167,21 @@ PYTHONPATH=src python -m jlc_fab_verify \
 
 输出目录下可直接双击打开 `report.html` 查看双面交互叠图与高清证据裁剪图。
 
-### 3. EasyEDA Pro 客户端双模联动
+### 3. EasyEDA Pro 客户端三模式联动与独立发行包
 
 ```bash
-# 方式 A：构建离线扩展 .eext 并在 EasyEDA Pro 扩展管理器导入
+# 1) 构建确定性原生扩展 .eext (v0.2.0) 并在 EasyEDA Pro 扩展管理器导入
 python scripts/build_eext.py
 # 输出：extensions/easyeda-pro/jlc-fab-verify-inspector.eext
 
-# 方式 B：启用 EasyEDA Pro「Run API Gateway (127.0.0.1:49620-49629)」后启动本地只读网桥
+# 2) 启动本地回环网桥（提供 http://127.0.0.1:49635/ 状态页、一键实检、AI 联动与裁剪图服务）
+jlc-verify-bridge serve --port 49635
+# 或加载已有报告目录启动：
 jlc-verify-bridge serve --report ./out/board_b --port 49635
+
+# 3)（可选）打包免 Python 单文件 Windows 可执行程序与发行包（含 7 项隔离冒烟验证）
+python scripts/build_bridge_exe.py --smoke-test
+
 # CLI 快速探测与干跑测试：
 jlc-verify-bridge status
 jlc-verify-bridge locate --report ./out/board_b --finding-id F-0001 --dry-run
@@ -267,27 +274,30 @@ PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase
 
 ```text
 jlc-fab-verify/
-├── .github/workflows/fab-verify.yml          # 无头 Linux CI 全量门禁工作流
-├── benchmarks/                               # 多模型兼容性 5 任务标准评测与厂商注册表
+├── .github/workflows/fab-verify.yml          # 无头 Linux CI 全量门禁 + Windows 打包工作流
+├── .env.example                              # 零密钥多模型评测环境变量模板（复制为 .env 使用）
+├── benchmarks/                               # 多模型兼容性 5 任务标准评测与 17 项厂商注册表
 ├── config/
 │   ├── layer_patterns.yaml                   # Gerber X2 / 嘉立创 / Protel 层识别规则
 │   └── jlc_cpl_rotation_offsets.yaml         # CPL 封装旋转角偏移校准配置
 ├── docs/
 │   ├── assets/                               # README 实测叠加图与证据裁剪图
-│   ├── EVALUATION_REPORT.md                  # Milestone 6 完整量化评测报告与目标追溯矩阵
-│   ├── INTERACTIVE_REPORT_AND_EDA_BRIDGE.md  # 单文件工作台与双模客户端联动指南
+│   ├── EVALUATION_REPORT.md                  # 完整量化评测报告与目标追溯矩阵
+│   ├── INTERACTIVE_REPORT_AND_EDA_BRIDGE.md  # 单文件工作台与三模式客户端联动指南
 │   ├── MCP_AND_SKILL_GUIDE.md                # MCP Server 与多客户端挂载指南
 │   └── PHASE0_SPIKE_GUIDE.md                 # 真实工程导出与技术排雷指南
 ├── examples/                                 # 3 套开源参考板（Board-A / Board-B / Board-C）
-├── extensions/easyeda-pro/                   # EasyEDA Pro 原生 .eext 插件源码与打包产物
+├── extensions/easyeda-pro/                   # EasyEDA Pro 原生 .eext 插件源码与打包产物 (v0.2.0)
 ├── schema/v1.0/                              # Schema v1.0 契约、语义不变量与 golden 样例
 ├── scripts/
+│   ├── bridge_exe_entry.py                   # PyInstaller 单文件网桥入口
+│   ├── build_bridge_exe.py                   # 构建 jlc-verify-bridge.exe + Release Zip + 冒烟测试
 │   ├── build_eext.py                         # 确定性打包 jlc-fab-verify-inspector.eext
 │   ├── generate_readme_assets.py             # 只读生成 README 展示 PNG 证据图
 │   ├── run_demo_showcase.py                  # 一键运行 5 场景演示套并生成离线 index.html 总控台
 │   └── spike/                                # Phase 0 技术探针脚本
 ├── skills/jlc-fab-verify/SKILL.md            # 标准 AI Agent Skill 规范
-├── src/jlc_fab_verify/                       # 核心核验引擎、交互报告、桥接器与 MCP Server
+├── src/jlc_fab_verify/                       # 核心核验引擎、交互报告、桥接器、MCP Server 与 _bundled 打包资产
 ├── tests/                                    # 契约、内核、UI/桥接、压测与 G6 变异测试套件
 ├── validate_contracts.py                     # Schema v1.0 与语义不变量独立校验器
 ├── pyproject.toml

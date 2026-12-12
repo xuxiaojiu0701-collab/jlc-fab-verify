@@ -6,9 +6,7 @@ import argparse
 import base64
 import binascii
 import collections
-import contextlib
 import errno
-import io
 import json
 import re
 import sys
@@ -44,6 +42,9 @@ _VERIFY_EXEC_LOCK = threading.Lock()
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 _ALLOWED_ORIGIN_RE = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d{1,5})?$", re.IGNORECASE)
+_NULL_ORIGIN_ALLOWED_ROUTES = frozenset(
+    {"/", "/index.html", "/health", "/report/findings", "/locate", "/clear"}
+)
 _FIXED_ZIP_TIME = (2026, 12, 10, 0, 0, 0)
 _SAFE_CROP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
 _SAFE_LIVE_EXTS = {".zip", ".xlsx", ".csv", ".tsv", ".txt"}
@@ -90,13 +91,18 @@ def _validate_loopback_host(host: str) -> str:
     return cleaned
 
 
-def _allowed_cors_origin(origin: str | None) -> str | None:
+def _allowed_cors_origin(origin: str | None, *, route: str | None = None) -> str | None:
     if not origin:
         return None
-    if origin == "null":
-        return "null"
     if _ALLOWED_ORIGIN_RE.match(origin):
         return origin
+    if origin == "null":
+        if (
+            route is None
+            or route in _NULL_ORIGIN_ALLOWED_ROUTES
+            or route.startswith("/report/crops/")
+        ):
+            return "null"
     return None
 
 
@@ -220,12 +226,17 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
             check_type = str(grp.get("check_type") or "outline_layers")
             likely_cause = str(grp.get("likely_cause") or "")
             steps = list(grp.get("remediation_steps") or [])
-            editor = str((grp.get("easyeda_pro_target") or {}).get("editor") or "pcb")
+            target_obj = grp.get("easyeda_pro_target") or {}
+            editor = str(target_obj.get("editor") or "pcb")
+            grp_layers = [str(x) for x in (grp.get("layers") or []) if x]
+            emitted_ids: set[str] = set()
             for loc in grp.get("affected_locations_mm") or []:
+                fid = str(loc.get("finding_id") or grp.get("group_id") or "F-0001")
+                emitted_ids.add(fid)
                 x_mm = float(loc.get("x", 0.0))
                 y_mm = float(loc.get("y", 0.0))
                 item = {
-                    "finding_id": str(loc.get("finding_id") or grp.get("group_id") or "F-0001"),
+                    "finding_id": fid,
                     "check_type": check_type,
                     "severity": severity,
                     "layer": loc.get("layer"),
@@ -249,6 +260,45 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
                     "easyeda_editor": editor,
                 }
                 findings.append(_enrich_finding(item, variant=variant))
+
+            zoom_mm = target_obj.get("zoom_mm")
+            if isinstance(zoom_mm, (list, tuple)) and len(zoom_mm) >= 2:
+                zx_mm, zy_mm = float(zoom_mm[0]), float(zoom_mm[1])
+            else:
+                zx_mm, zy_mm = 0.0, 0.0
+            for raw_fid in grp.get("finding_ids") or []:
+                fid = str(raw_fid or "").strip()
+                if not fid or fid in emitted_ids:
+                    continue
+                emitted_ids.add(fid)
+                fallback_item = {
+                    "finding_id": fid,
+                    "check_type": check_type,
+                    "severity": severity,
+                    "layer": grp_layers[0] if grp_layers else None,
+                    "net_names": list(grp.get("net_names") or []),
+                    "designators": list(grp.get("designators") or []),
+                    "pcb_primitive_ids": [],
+                    "location_mm": {
+                        "x": zx_mm,
+                        "y": zy_mm,
+                        "bbox_mm": [zx_mm - 0.5, zy_mm - 0.5, zx_mm + 0.5, zy_mm + 0.5],
+                    },
+                    "expected": "",
+                    "actual": (
+                        f"Truncated location in agent_report.json ({grp.get('count')} findings in group '{rcc}'); "
+                        "using group target centroid."
+                    ),
+                    "delta": None,
+                    "delta_unit": None,
+                    "confidence": "medium",
+                    "evidence_crop_path": None,
+                    "root_cause_code": rcc,
+                    "likely_cause": likely_cause,
+                    "remediation_steps": steps,
+                    "easyeda_editor": editor,
+                }
+                findings.append(_enrich_finding(fallback_item, variant=variant))
         return {
             "source_type": "agent_report",
             "tool_version": str(data.get("tool_version") or __version__),
@@ -327,10 +377,6 @@ def _extract_alignment_summary(
     report_dir: Path | None,
     agent_report: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
-    if isinstance(agent_report, dict):
-        board = agent_report.get("board")
-        if isinstance(board, dict) and isinstance(board.get("alignment"), dict):
-            return dict(board["alignment"])
     if report_dir is not None:
         idx_path = Path(report_dir) / "fab_package_index.json"
         if idx_path.is_file():
@@ -339,7 +385,18 @@ def _extract_alignment_summary(
                 if isinstance(idx_data, dict) and isinstance(idx_data.get("alignment"), dict):
                     return dict(idx_data["alignment"])
             except (OSError, json.JSONDecodeError):
-                return None
+                pass
+    if isinstance(agent_report, dict):
+        board = agent_report.get("board")
+        if isinstance(board, dict):
+            if isinstance(board.get("alignment"), dict):
+                return dict(board["alignment"])
+            if any(k in board for k in ("alignment_passed", "max_residual_mm", "scale_factor")):
+                return {
+                    "passed": bool(board.get("alignment_passed", True)),
+                    "max_residual_mm": board.get("max_residual_mm"),
+                    "scale_factor": board.get("scale_factor"),
+                }
     return None
 
 
@@ -914,24 +971,24 @@ def _execute_bridge_verification(
     out_dir = Path(td.name) / "out"
     assert_output_dir_isolated(out_dir, [project_path, package_path])
 
-    err_capture = io.StringIO()
+    err_messages: list[str] = []
     with _VERIFY_EXEC_LOCK:
-        with contextlib.redirect_stdout(sys.stderr), contextlib.redirect_stderr(err_capture):
-            exit_code, verify_findings, _written = run_verification(
-                project_path=project_path,
-                truth_path=None,
-                package_path=package_path,
-                out_dir=out_dir,
-                variant=variant,
-                strict=strict,
-                report_format="all",
-                overlay_format=overlay_format,
-            )
+        exit_code, verify_findings, _written = run_verification(
+            project_path=project_path,
+            truth_path=None,
+            package_path=package_path,
+            out_dir=out_dir,
+            variant=variant,
+            strict=strict,
+            report_format="all",
+            overlay_format=overlay_format,
+            error_sink=err_messages,
+        )
 
     if verify_findings is None:
         if temp_dir_handle is None:
             td.cleanup()
-        detail = err_capture.getvalue().strip() or f"Verification failed with exit code {exit_code}."
+        detail = "\n".join(err_messages).strip() or f"Verification failed with exit code {exit_code}."
         raise RuntimeError(detail)
 
     payload = load_findings_from_path(out_dir)
@@ -949,7 +1006,12 @@ def _execute_bridge_verification(
     with cond:
         temp_dirs: list[tempfile.TemporaryDirectory[str]] = bridge_state["temp_dirs"]
         temp_dirs.append(td)
+        active_rep = Path(bridge_state["report_dir"]).resolve() if bridge_state.get("report_dir") else None
         while len(temp_dirs) > MAX_RETAINED_TEMP_DIRS:
+            cand = temp_dirs[0]
+            cand_root = Path(cand.name).resolve()
+            if active_rep is not None and (active_rep == cand_root or cand_root in active_rep.parents):
+                break
             evicted.append(temp_dirs.pop(0))
     for old_td in evicted:
         try:
@@ -1114,7 +1176,8 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         return
 
     def _send_cors_headers(self) -> None:
-        allowed = _allowed_cors_origin(self.headers.get("Origin"))
+        route = urllib.parse.urlparse(self.path).path
+        allowed = _allowed_cors_origin(self.headers.get("Origin"), route=route)
         if allowed is not None:
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
@@ -1144,6 +1207,14 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         self._send_bytes(status, raw, content_type="application/json; charset=utf-8")
 
     def _read_json_body(self, *, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> dict[str, Any] | None:
+        raw_ctype = self.headers.get("Content-Type", "")
+        media_type = raw_ctype.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            self._send_json(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {"ok": False, "error": "Content-Type must be application/json."},
+            )
+            return None
         raw_len = self.headers.get("Content-Length", "0").strip()
         try:
             length = int(raw_len)
@@ -1177,7 +1248,9 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         parsed_url = urllib.parse.urlparse(self.path)
         route = parsed_url.path
         client: EasyEDABridgeClient = self.bridge_state["client"]
-        payload: dict[str, Any] | None = self.bridge_state.get("payload")
+        with self.bridge_state["cond"]:
+            payload: dict[str, Any] | None = self.bridge_state.get("payload")
+            rep_dir_str: str | None = self.bridge_state.get("report_dir")
 
         if route in {"/", "/index.html"}:
             self._send_bytes(
@@ -1230,7 +1303,6 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             if not _SAFE_CROP_NAME_RE.match(crop_name):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid crop filename."})
                 return
-            rep_dir_str = self.bridge_state.get("report_dir")
             if not rep_dir_str:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "No report directory loaded."})
                 return
@@ -1239,9 +1311,14 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             if target.parent != crops_dir or not target.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Crop '{crop_name}' not found."})
                 return
+            try:
+                crop_bytes = target.read_bytes()
+            except OSError:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Crop '{crop_name}' not found."})
+                return
             self._send_bytes(
                 HTTPStatus.OK,
-                target.read_bytes(),
+                crop_bytes,
                 content_type="image/png",
                 extra_headers={"Cross-Origin-Resource-Policy": "cross-origin"},
             )
@@ -1284,8 +1361,16 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         route = urllib.parse.urlparse(self.path).path
+        origin = self.headers.get("Origin")
+        if origin is not None and _allowed_cors_origin(origin, route=route) is None:
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": f"Forbidden Origin for bridge endpoint '{route}'."},
+            )
+            return
         client: EasyEDABridgeClient = self.bridge_state["client"]
-        payload: dict[str, Any] | None = self.bridge_state.get("payload")
+        with self.bridge_state["cond"]:
+            payload: dict[str, Any] | None = self.bridge_state.get("payload")
         max_bytes = MAX_LIVE_UPLOAD_BODY_BYTES if route == "/verify-live" else MAX_REQUEST_BODY_BYTES
         body = self._read_json_body(max_bytes=max_bytes)
         if body is None:
@@ -1482,6 +1567,12 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     if not proj_path.exists():
                         raise ValueError(f"Project path does not exist: {proj_path}")
                 elif isinstance(raw_epcb2, str) and raw_epcb2.strip():
+                    if variant != "default":
+                        raise ValueError(
+                            f"Non-default assembly variant '{variant}' requires a local .eprj3 'project_path' "
+                            "(or 'project_zip_b64') containing .evar definitions; raw active PCB source "
+                            "(.epcb2) does not contain .evar files."
+                        )
                     if "DOCHEAD" not in raw_epcb2 or "||" not in raw_epcb2:
                         raise ValueError(
                             "Provided epcb2_source does not look like valid EasyEDA Pro .epcb2 stream text; "

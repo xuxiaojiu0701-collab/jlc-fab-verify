@@ -5,12 +5,12 @@
 ## Available MCP Capabilities
 
 - **Tools**:
-  - `verify_fab_package`: Cross-source verify `.eprj3` vs Gerber/Excellon/BOM/CPL (dir or `.zip`) -> returns `agent_report.json` with grouped root causes and fix steps.
+  - `verify_fab_package`: Cross-source verify `.eprj3` vs Gerber/Excellon/BOM/CPL (dir or `.zip`) -> returns `agent_report.json` with grouped root causes and fix steps; automatically syncs to an active local `jlc-verify-bridge` (`127.0.0.1:49635`) unless `JLC_VERIFY_DISABLE_BRIDGE_SYNC=1`.
   - `inspect_project_variants`: Read board summary and `.evar` assembly variants / DNP component lists.
   - `explain_finding`: Inspect specific `finding_id` / `root_cause_code` locations and zoomed `crops/*.png` evidence.
   - `compare_verification_runs`: Diff before/after runs to confirm `RESOLVED` and zero regressions.
   - `get_verification_capabilities`: Query active checks, exit codes, and scope boundaries.
-  - `locate_finding_in_easyeda`: Read-only highlight/zoom locating inside a running EasyEDA Pro session via `Run API Gateway` (or return dry-run JS payload).
+  - `locate_finding_in_easyeda`: Read-only highlight/zoom locating inside a running EasyEDA Pro session — dispatches via connected native `.eext` extension over `jlc-verify-bridge` (`127.0.0.1:49635`) first, falls back to `Run API Gateway` (`127.0.0.1:49620–49629`), or returns deterministic `dry_run` JS payload.
 - **Resource**: `jlc-fab-verify://skill/SKILL.md`
 - **Prompts**: `verify_and_diagnose`, `closed_loop_reverify`
 
@@ -20,7 +20,7 @@
 
 ## Client Configuration Examples
 
-> Replace `/path/to/jlc-fab-verify` with your local clone path (e.g. `~/workspace/jlc-fab-verify`). If you installed the package with `pip install -e .`, you can also invoke `jlc-verify-mcp` directly without `PYTHONPATH`.
+> Replace `/path/to/jlc-fab-verify` with your local clone path (e.g. `~/workspace/jlc-fab-verify`). If you installed the package with `pip install .` or `pip install -e .`, you can also invoke `jlc-verify-mcp` directly without `PYTHONPATH`.
 
 ### 1. Antigravity / Cursor / Claude Desktop (`mcpServers` JSON)
 

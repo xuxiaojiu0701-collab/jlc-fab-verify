@@ -1,6 +1,6 @@
 # `jlc-fab-verify` 完整量化评测报告
 
-> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 测试基线：`v0.1.0`（纯只读模式）
+> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 测试基线：核心引擎 `v0.1.0` / `.eext` 扩展 `v0.2.0`（纯只读模式）
 
 本报告汇总项目在真实开源 2 层/4 层工程、G6 多板缺陷注入套件、复杂压力测试、离线 AI 闭环评测以及五场景一键演示集散中心的最新实测数据，并与立项申报书逐项对应验证。
 
@@ -17,21 +17,21 @@
 | **G5** | 可视化叠图报告与纯离线 CI 门禁 | 产出 `verify_findings.json`、`agent_report.json`、`report.md`、零 CDN 单文件交互式 [report.html](INTERACTIVE_REPORT_AND_EDA_BRIDGE.md)、红框叠图（SVG/PNG）、`crops/*.png` 与 [GitHub Actions CI](../.github/workflows/fab-verify.yml) | ✅ 已验收 |
 | **G6** | 3 套开源真板 + 8 类缺陷注入套件 | Board-B 4L（27 注入 + 3 门禁）、Board-C 4L `.evar`（4 注入）、Board-A 2L（6 注入 + 天然断路捕获）总计 `37/37` 注入 `100.00%` 召回、`0` 意外误报 | ✅ 已验收 |
 | **S1** | 4 层正/负片内电层 Anti-pad 与 ROI 精扫 | 支持 `%IPNEG*` 与 `%TF.FilePolarity,Negative*` 负片内电层（热焊盘十字桥、Anti-pad、分割平面），OpenCV 与 Pillow 离线回退双后端判定一致 | ✅ 已验收 |
-| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`9,332 bytes`）与本地回环 `jlc-verify-bridge` | ✅ 已验收 |
+| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`v0.2.0`，`16,555 bytes`，支持一键实检/外部变体/铜皮裁剪图/AI 修复提示词）、独立免 Python `jlc-verify-bridge.exe` 与本地回环事件流联动 | ✅ 已验收 |
 
 ---
 
 ## 二、真实开源测试板全量核验与 SHA-256 只读证明
 
-以下数据来自 [run_demo_showcase.py](../scripts/run_demo_showcase.py)（5 场景总控运行总耗时 `8.887 s`，峰值工作集 `187.105 MB`）：
+以下数据来自 [run_demo_showcase.py](../scripts/run_demo_showcase.py)（含 Gerber 铜皮 1-bit 光栅叠加图与裁剪图生成；5 场景总控运行总耗时 `13.347 s`，峰值工作集 `186.734 MB`）：
 
 | 场景编号 | 测试板与构造 | 实测退出码 | 配准最大残差 / 缩放 | 告警统计与关键发现 | 源输入 SHA-256（核验前后） |
 | :---: | :--- | :---: | :---: | :--- | :--- |
-| `01_board_b_clean` | Board-B 4L 干净基线（294 器件 / 4 `G85` 槽孔） | `0`（预期 `0`） | `0.000008 mm` / `1.0` | `fatal=0, error=0, warn=0`（0 误报，耗时 `1.007 s`） | `31dbfe28...` / `7ae2b2e7...`（`UNCHANGED`） |
-| `02_board_b_compound_defects` | Board-B 复合致命缺陷包（铜皮桥接 + 删孔 + 旋偏 +90° + BOM 缺件） | `1`（预期 `1`） | `0.000008 mm` / `1.0` | `5` findings（`4 fatal, 1 error`）：捕获 `U1:32-33` `COPPER_NET_SHORT`、`J2:1` `MISSING_DRILL_HIT` 及连锁 `3V3` `COPPER_NET_OPEN`、`U1` `CPL_ROTATION_MISMATCH`、`C14` `BOM_MISSING_COMPONENT`，并生成只读 `eda_locate_preview.json`（耗时 `1.390 s`） | `UNCHANGED` |
-| `03_board_c_variant_lite_leak` | Board-C 4L 原生 `.evar` `--variant lite` 误传默认生产包 | `1`（预期 `1`） | `0.000008 mm` / `1.0` | `6` findings（`3 fatal, 3 error`）：精确拦截禁装器件 `C1, R1, R2` 漏入默认 CPL/BOM（耗时 `1.212 s`） | `67f90cda...` / `0c5d6ef8...`（`UNCHANGED`） |
-| `04_board_a_2layer_natural_open` | Board-A 2L 开源板实机导出包 | `1`（预期 `1`） | `0.000152 mm` / `1.000001` | `2` findings（`2 fatal`）：精确捕获原板未连完的 `GND` / `VCC` `NET_OPEN`，其余 6 项核验 `0` 误报（耗时 `0.175 s`） | `7dc5a719...` / `a10644b7...`（`UNCHANGED`） |
-| `05_guardrails_anticheat_and_security` | `1.01x` 缩放作弊 + Zip Slip (`../evil_escape.txt`) + `--out` 路径冲突 | `4` / `2` / `2` | `scale=0.990099`（`1.01x` 缩放拦截） | `5a` 阻断作弊（`exit=4`）；`5b` 拦截路径穿越（`exit=2`）；`5c` 拒绝写源工程目录（`exit=2`）（合计 `0.765 s`） | 6/6 源工程与压缩包全部 `UNCHANGED` |
+| `01_board_b_clean` | Board-B 4L 干净基线（294 器件 / 4 `G85` 槽孔） | `0`（预期 `0`） | `0.000008 mm` / `1.0` | `fatal=0, error=0, warn=0`（0 误报，耗时 `1.845 s`） | `31dbfe28...` / `7ae2b2e7...`（`UNCHANGED`） |
+| `02_board_b_compound_defects` | Board-B 复合致命缺陷包（铜皮桥接 + 删孔 + 旋偏 +90° + BOM 缺件） | `1`（预期 `1`） | `0.000008 mm` / `1.0` | `5` findings（`4 fatal, 1 error`）：捕获 `U1:32-33` `COPPER_NET_SHORT`、`J2:1` `MISSING_DRILL_HIT` 及连锁 `3V3` `COPPER_NET_OPEN`、`U1` `CPL_ROTATION_MISMATCH`、`C14` `BOM_MISSING_COMPONENT`，并生成只读 `eda_locate_preview.json`（耗时 `2.433 s`） | `UNCHANGED` |
+| `03_board_c_variant_lite_leak` | Board-C 4L 原生 `.evar` `--variant lite` 误传默认生产包 | `1`（预期 `1`） | `0.000008 mm` / `1.0` | `6` findings（`3 fatal, 3 error`）：精确拦截禁装器件 `C1, R1, R2` 漏入默认 CPL/BOM（耗时 `2.237 s`） | `67f90cda...` / `0c5d6ef8...`（`UNCHANGED`） |
+| `04_board_a_2layer_natural_open` | Board-A 2L 开源板实机导出包 | `1`（预期 `1`） | `0.000152 mm` / `1.000001` | `2` findings（`2 fatal`）：精确捕获原板未连完的 `GND` / `VCC` `NET_OPEN`，其余 6 项核验 `0` 误报（耗时 `0.578 s`） | `7dc5a719...` / `a10644b7...`（`UNCHANGED`） |
+| `05_guardrails_anticheat_and_security` | `1.01x` 缩放作弊 + Zip Slip (`../evil_escape.txt`) + `--out` 路径冲突 | `4` / `2` / `2` | `scale=0.990099`（`1.01x` 缩放拦截） | `5a` 阻断作弊（`exit=4`）；`5b` 拦截路径穿越（`exit=2`）；`5c` 拒绝写源工程目录（`exit=2`）（合计 `1.682 s`） | 6/6 源工程与压缩包全部 `UNCHANGED` |
 
 ---
 
@@ -83,13 +83,13 @@
 ## 五、契约检验、扩展打包与多模型兼容性基准
 
 1. **Schema v1.0 独立契约校验（`python validate_contracts.py`）**：`8/8 [PASS]`（涵盖 `design_truth`、`fab_package_index`、`verify_findings`、`agent_report` 4 套 JSON Schema Draft 2020-12 与黄金样例语义不变量）。
-2. **EasyEDA Pro 原生扩展打包（`python scripts/build_eext.py`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`9,332 bytes`），校验所有菜单注册回调与仅调用只读选择/高亮 API。
+2. **EasyEDA Pro 原生扩展与零 Python 独立交付（`python scripts/build_eext.py` / `python scripts/build_bridge_exe.py --smoke-test`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.2.0`，`16,555 bytes`）及免 Python 单文件 `jlc-verify-bridge.exe` 发布压缩包；校验所有菜单注册回调、仅调用只读选择/高亮/导出 API、以及通过全部 7 项跨目录端到端冒烟验证。
 3. **多模型生态兼容性评测（`benchmarks/multi_model_eval.py`）**：
    - 标准化 5 任务覆盖防幻觉 `PASS`（`T1`）、2L `net_open`（`T2`）、`.evar` 变体漏网（`T3`）、CPL 旋偏修复闭环（`T4`）及 3 重复合致命缺陷修复闭环（`T5`）。
    - **离线确定性基准（`--mode mock`）**：
      - `--eval-protocol agent-report`：`passed=5/5`, `avg_score=100.0`, `avg_latency_ms=0.47`, `status=COMPATIBLE`
      - `--eval-protocol mcp-closed-loop`：`passed=5/5`, `avg_score=100.0`, `avg_latency_ms=1495.14`, `mcp_calls_total=14`, `status=COMPATIBLE`
-   - **多厂商实测扩展说明**：仓库已预置 Google Gemini、OpenAI、Anthropic、DeepSeek、Alibaba Qwen、Moonshot Kimi、Zhipu GLM、MiniMax、xAI Grok、ByteDance Doubao 及本地 Ollama 10+ 厂商适配模板；在运行环境配置对应 API Key 环境变量后执行下列命令即可输出真实多厂商对比表：
+   - **多厂商实测扩展说明**：仓库已预置 **15 家全球云端厂商/模型路由**（Google Gemini、OpenAI、Anthropic、DeepSeek、Alibaba Qwen、Moonshot Kimi、Zhipu GLM、MiniMax、xAI Grok、ByteDance Doubao、Mistral AI、Groq、NVIDIA NIM、SiliconFlow、OpenRouter）与本地 Ollama / 离线确定性基线共 **17 项**协议模板，支持 `.env`（由 `.env.example` 复制）及 `*_BASE_URL` / `*_MODEL` 覆盖；配置对应 API Key 后执行下列命令即可输出真实多厂商对比表：
 
 ```bash
 PYTHONPATH=src python benchmarks/multi_model_eval.py \

@@ -64,6 +64,9 @@ def _effective_input_root(input_path: Path) -> Path | None:
     # An .eprj3 index file lives directly inside the project root directory.
     if resolved.suffix.lower() == ".eprj3":
         return resolved.parent
+    # A standalone .epcb2 PCB document typically lives under <project_root>/pcb/.
+    if resolved.suffix.lower() == ".epcb2":
+        return resolved.parent.parent if resolved.parent.name.lower() == "pcb" else resolved.parent
     return None
 
 

@@ -13,8 +13,9 @@ SRC_DIR = ROOT_DIR / "src"
 if str(SRC_DIR) not in sys.path:
     sys.path.insert(0, str(SRC_DIR))
 
+from jlc_fab_verify.exit_codes import EXIT_INPUT_ERROR
 from jlc_fab_verify.runner import run_verification
-from jlc_fab_verify.truth_extractor import _parse_evar_dnp_sets, extract_design_truth
+from jlc_fab_verify.truth_extractor import UnknownVariantError, _parse_evar_dnp_sets, extract_design_truth
 
 BOARD_A_PROJECT = ROOT_DIR / "examples" / "board_a_2layer" / "project"
 BOARD_A_FAB_ZIP = ROOT_DIR / "examples" / "board_a_2layer" / "fab_clean.zip"
@@ -133,6 +134,32 @@ class TestNativeEvarAndMultiboard(unittest.TestCase):
             )
             dnp_sets = _parse_evar_dnp_sets(tmp_root)
             self.assertEqual(dnp_sets.get("eco"), {"R1", "R4"})
+
+    def test_unknown_variant_rejected_explicitly_while_empty_dnp_variant_allowed(self) -> None:
+        # Board-A Variant1 substitutes Device only (0 DNP parts) -> must still succeed
+        truth_v1 = extract_design_truth(BOARD_A_PROJECT, variant="Variant1")
+        self.assertEqual(truth_v1["meta"]["variant"], "Variant1")
+
+        # Typo 'Lite' vs 'lite' on Board-C must raise UnknownVariantError and return EXIT_INPUT_ERROR
+        with self.assertRaises(UnknownVariantError) as cm:
+            extract_design_truth(BOARD_C_PROJECT, variant="Lite")
+        self.assertIn("Did you mean 'lite'", str(cm.exception))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            err_lines: list[str] = []
+            code, vf, _ = run_verification(
+                project_path=BOARD_C_PROJECT,
+                truth_path=None,
+                package_path=BOARD_C_FAB_ZIP,
+                out_dir=Path(tmp) / "bad_var",
+                variant="nonexistent_var",
+                report_format="json",
+                overlay_format="none",
+                error_sink=err_lines,
+            )
+            self.assertEqual(code, EXIT_INPUT_ERROR)
+            self.assertIsNone(vf)
+            self.assertTrue(any("nonexistent_var" in line for line in err_lines))
 
 
 if __name__ == "__main__":

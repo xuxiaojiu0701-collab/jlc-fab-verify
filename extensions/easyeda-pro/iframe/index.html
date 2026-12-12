@@ -246,11 +246,19 @@
           });
         });
         const b = raw.board || {};
+        let alignObj = b.alignment || null;
+        if (!alignObj && (b.alignment_passed !== undefined || b.max_residual_mm !== undefined || b.scale_factor !== undefined)) {
+          alignObj = {
+            passed: b.alignment_passed !== undefined ? Boolean(b.alignment_passed) : true,
+            max_residual_mm: b.max_residual_mm,
+            scale_factor: b.scale_factor,
+          };
+        }
         return {
           status: String(raw.verdict || "FAIL").toUpperCase() === "PASS" ? "pass" : "fail",
           variant: b.variant || "default",
           layer_count: b.layer_count || 2,
-          alignment: b.alignment || null,
+          alignment: alignObj,
           findings: items,
         };
       }

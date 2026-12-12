@@ -19,6 +19,10 @@ class TruthExtractionError(Exception):
     """Raised when an .eprj3 project cannot be parsed into Schema v1.0 design truth."""
 
 
+class UnknownVariantError(TruthExtractionError):
+    """Raised when a requested non-default assembly variant is absent from .evar files."""
+
+
 def _normalize_deg(angle_deg: float) -> float:
     """Normalize an angle into [0.0, 360.0) without negative zero or 360.0."""
     val = round(float(angle_deg) % 360.0, 6)
@@ -677,6 +681,10 @@ def _parse_evar_dnp_sets(project_root: Path) -> dict[str, set[str]]:
                 cur = group_uuid_to_parent.get(cur, "")
             return None
 
+        if native_group_state or variant_uuid_to_title:
+            for vtitle in variant_uuid_to_title.values():
+                dnp_by_variant.setdefault(vtitle, set())
+
         if native_group_state:
             search_root = (
                 evar_file.parent
@@ -703,33 +711,43 @@ def _collect_dnp_from_json(obj: Any, target: dict[str, set[str]]) -> None:
     if isinstance(obj, dict):
         # Format 1: {"variants": {"varA": {"dnp": ["R1"]}}} or {"variant": "varA", "dnp": [...]}
         vname = obj.get("variant") or obj.get("variantName") or obj.get("name")
-        if isinstance(vname, str):
+        if isinstance(vname, str) and vname.strip():
+            vkey = vname.strip()
+            has_variant_fields = any(
+                k in obj for k in ("dnp", "DNP", "disabled", "notFitted", "excluded", "components")
+            )
+            if has_variant_fields:
+                target.setdefault(vkey, set())
             for key in ("dnp", "DNP", "disabled", "notFitted", "excluded"):
                 vals = obj.get(key)
                 if isinstance(vals, list):
                     for item in vals:
                         if isinstance(item, str) and item.strip():
-                            target[vname].add(item.strip())
+                            target[vkey].add(item.strip())
                         elif isinstance(item, dict):
                             tok = item.get("designator") or item.get("componentId") or item.get("uuid")
                             if isinstance(tok, str) and tok.strip():
-                                target[vname].add(tok.strip())
+                                target[vkey].add(tok.strip())
                 elif isinstance(vals, dict):
                     for k, flag in vals.items():
                         if flag:
-                            target[vname].add(str(k))
+                            target[vkey].add(str(k))
         # Also support component status map {"components": {"R9": {"bom": false}}}
         comps = obj.get("components")
-        if isinstance(vname, str) and isinstance(comps, dict):
+        if isinstance(vname, str) and vname.strip() and isinstance(comps, dict):
+            vkey = vname.strip()
             for k, val in comps.items():
                 if isinstance(val, dict):
                     is_dnp = bool(val.get("dnp")) or (val.get("fitted") is False) or (val.get("inBom") is False)
                     if is_dnp:
-                        target[vname].add(str(k))
+                        target[vkey].add(str(k))
         # Recurse for nested structures
         variants_map = obj.get("variants")
         if isinstance(variants_map, dict):
             for k, val in variants_map.items():
+                kstr = str(k).strip()
+                if kstr:
+                    target.setdefault(kstr, set())
                 if isinstance(val, dict):
                     wrapped = dict(val)
                     wrapped.setdefault("variant", str(k))
@@ -897,8 +915,20 @@ def extract_design_truth(
                 pad_nets_by_fp_id[(comp_id, fp_pad_id)] = net_val
                 pad_nets_by_num[(comp_id, pad_num)] = net_val
 
+    variant_norm = str(variant or "default").strip() or "default"
     dnp_sets = _parse_evar_dnp_sets(project_root)
-    active_dnp_tokens = dnp_sets.get(variant, set())
+    if variant_norm != "default" and variant_norm not in dnp_sets:
+        available = ["default"] + sorted(k for k in dnp_sets.keys() if k != "default")
+        case_match = next(
+            (cand for cand in available if cand.lower() == variant_norm.lower()),
+            None,
+        )
+        hint = f" Did you mean '{case_match}'?" if case_match else ""
+        raise UnknownVariantError(
+            f"Unknown assembly variant '{variant_norm}' (not found in .evar definitions). "
+            f"Available variants: {', '.join(available)}.{hint}"
+        )
+    active_dnp_tokens = dnp_sets.get(variant_norm, set())
 
     components_raw = [
         (rid, body)
@@ -1180,7 +1210,7 @@ def extract_design_truth(
             "project_path": str(project_root),
             "truth_mode": truth_mode,
             "client_version": client_version,
-            "variant": variant,
+            "variant": variant_norm,
             "layer_count": layer_count,
             "origin_mm": origin_mm,
             "source_dir_sha256": sha_before,

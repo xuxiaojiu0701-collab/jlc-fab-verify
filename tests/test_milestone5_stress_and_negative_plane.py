@@ -1110,6 +1110,53 @@ class TestMilestone5StressAndNegativePlane(unittest.TestCase):
             self.assertEqual(vf["findings"], [])
             self.assertLess(float(vf["summary"]["peak_memory_mb"]), 500.0)
 
+    def test_negative_plane_masks_schema_dict_cutouts_on_both_backends(self) -> None:
+        truth_cutout = {
+            "board_outline_mm": [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+            "cutouts": [
+                {
+                    "cutout_id": "C1",
+                    "polygon_mm": [[6.0, 6.0], [14.0, 6.0], [14.0, 14.0], [6.0, 14.0]],
+                }
+            ],
+        }
+        outline, cutouts = check_connectivity._extract_board_polygons_mm(truth_cutout)
+        self.assertEqual(len(outline), 4)
+        self.assertEqual(len(cutouts), 1)
+        align = {"dx_mm": 0.0, "dy_mm": 0.0, "rotation_deg": 0.0, "scale_factor": 1.0}
+
+        if check_connectivity.cv2 is not None:
+            bmp_cv = check_connectivity._render_copper_layer_1bit(
+                200,
+                200,
+                0.0,
+                0.0,
+                100.0,
+                [],
+                align,
+                image_polarity="NEG",
+                board_outline_mm=outline,
+                board_cutouts_mm=cutouts,
+            )
+            self.assertEqual(int(bmp_cv[20, 20]), 255)
+            self.assertEqual(int(bmp_cv[100, 100]), 0)
+
+        with patch.object(check_connectivity, "cv2", None):
+            bmp_pil = check_connectivity._render_copper_layer_1bit(
+                200,
+                200,
+                0.0,
+                0.0,
+                100.0,
+                [],
+                align,
+                image_polarity="NEG",
+                board_outline_mm=outline,
+                board_cutouts_mm=cutouts,
+            )
+            self.assertGreater(int(bmp_pil[20, 20]), 0)
+            self.assertEqual(int(bmp_pil[100, 100]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

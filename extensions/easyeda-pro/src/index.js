@@ -28,6 +28,8 @@ const TOPIC_BRIDGE_EVENT = 'jlc_fab_verify.bridgeEvent';
 let lastNormalizedReport = null;
 let rpcRegistered = false;
 let bridgeLoopRunning = false;
+let bridgeLoopEpoch = 0;
+let activePollAbortController = null;
 let bridgeEventSeq = 0;
 let activeBridgeUrl = DEFAULT_BRIDGE_URL;
 let bridgeConnected = false;
@@ -347,7 +349,8 @@ async function locateFindingOnCanvas(finding) {
 }
 
 function _normalizeBridgeUrl(rawUrl) {
-  const cleaned = String(rawUrl || activeBridgeUrl || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, '');
+  const explicit = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+  const cleaned = (explicit || activeBridgeUrl || DEFAULT_BRIDGE_URL).trim().replace(/\/+$/, '');
   if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/i.test(cleaned)) {
     throw new Error('Bridge URL must target loopback http://127.0.0.1 or http://localhost only.');
   }
@@ -391,6 +394,7 @@ async function _bridgeFetchJson(url, options) {
   } else if (typeof fetch === 'function') {
     const fetchOpts = { method, headers };
     if (bodyStr !== undefined) fetchOpts.body = bodyStr;
+    if (opts.signal) fetchOpts.signal = opts.signal;
     resp = await fetch(url, fetchOpts);
   } else {
     throw new Error('Neither eda.sys_ClientUrl.request nor global fetch is available.');
@@ -621,13 +625,19 @@ async function syncFromBridge(bridgeUrl) {
   return _publishLoadedReport(payload);
 }
 
-async function pollBridgeEventsOnce(bridgeUrl, waitSec) {
+async function pollBridgeEventsOnce(bridgeUrl, waitSec, signal) {
+  if (signal && signal.aborted) {
+    return { ok: false, aborted: true, seq: bridgeEventSeq, handledCount: 0 };
+  }
   const baseUrl = _normalizeBridgeUrl(bridgeUrl);
   const wait = Number.isFinite(Number(waitSec)) ? Number(waitSec) : 0;
   const data = await _bridgeFetchJson(
     baseUrl + '/events?since=' + bridgeEventSeq + '&wait=' + wait + '&client=eext',
-    { method: 'GET' }
+    { method: 'GET', signal }
   );
+  if (signal && signal.aborted) {
+    return { ok: false, aborted: true, seq: bridgeEventSeq, handledCount: 0 };
+  }
   bridgeConnected = true;
   let handledCount = 0;
   const events = Array.isArray(data.events) ? data.events : [];
@@ -670,27 +680,44 @@ async function pollBridgeEventsOnce(bridgeUrl, waitSec) {
 }
 
 function stopBridgeEventLoop() {
+  bridgeLoopEpoch += 1;
   bridgeLoopRunning = false;
   bridgeConnected = false;
+  if (activePollAbortController) {
+    try {
+      activePollAbortController.abort();
+    } catch (_err) {
+      // Ignore abort errors
+    }
+    activePollAbortController = null;
+  }
   return _publishBridgeState();
 }
 
 function startBridgeEventLoop(bridgeUrl) {
   activeBridgeUrl = _normalizeBridgeUrl(bridgeUrl);
   if (bridgeLoopRunning) return getBridgeState();
+  const myEpoch = ++bridgeLoopEpoch;
   bridgeLoopRunning = true;
   _publishBridgeState();
 
   (async () => {
-    while (bridgeLoopRunning) {
+    while (bridgeLoopRunning && myEpoch === bridgeLoopEpoch) {
+      const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+      activePollAbortController = ctrl;
       try {
-        await pollBridgeEventsOnce(activeBridgeUrl, 10);
+        await pollBridgeEventsOnce(activeBridgeUrl, 10, ctrl ? ctrl.signal : undefined);
       } catch (_err) {
+        if (!bridgeLoopRunning || myEpoch !== bridgeLoopEpoch) break;
         bridgeConnected = false;
         _publishBridgeState();
-        if (!bridgeLoopRunning) break;
         await new Promise((resolve) => setTimeout(resolve, 2000));
+      } finally {
+        if (activePollAbortController === ctrl) {
+          activePollAbortController = null;
+        }
       }
+      if (!bridgeLoopRunning || myEpoch !== bridgeLoopEpoch) break;
     }
   })();
   return getBridgeState();

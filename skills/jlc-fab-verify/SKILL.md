@@ -19,8 +19,10 @@ Use `jlc-fab-verify` as the deterministic pre-fab sign-off gate after EasyEDA Pr
 
 ## Installation & Entrypoints
 
+- **Non-editable or editable install**: `pip install .` (or `pip install -e .`) exposes `jlc-verify`, `jlc-verify-mcp`, and `jlc-verify-bridge`.
 - **MCP Server (recommended)**: `jlc-verify-mcp` (or `python -m jlc_fab_verify.mcp_server` with `PYTHONPATH=src`).
 - **CLI**: `jlc-verify` (or `python -m jlc_fab_verify`).
+- **Companion Bridge + `.eext`**: `jlc-verify-bridge serve --port 49635` (or double-click standalone `jlc-verify-bridge.exe`) links `jlc-verify-mcp` to EasyEDA Pro's native `.eext` extension.
 
 ## 5-Step AI Closed-Loop SOP
 
@@ -42,10 +44,10 @@ Do NOT dump raw Gerber/BOM files into context. Read `root_cause_groups[]` in `ag
 - `affected_locations_mm`: exact `(x, y)` mm coordinates and `expected` vs `actual`
 - `remediation_steps` & `easyeda_pro_target`: where to fix (`pcb`, `schematic`, or `export`)
 
-For deeper raw evidence on a specific defect, call `explain_finding(report_dir, finding_id=...)` (optionally re-run with `overlay_format="png"` to generate zoomed `crops/*.png`), or call `locate_finding_in_easyeda(report_dir, finding_id=...)` to highlight/zoom the defect read-only inside an active EasyEDA Pro session (`dry_run=True` returns the JS snippet if no GUI is open).
+For deeper raw evidence on a specific defect, call `explain_finding(report_dir, finding_id=...)` (optionally re-run with `overlay_format="png"` to generate zoomed `crops/*.png`), or call `locate_finding_in_easyeda(report_dir, finding_id=...)` to highlight/zoom the defect read-only inside EasyEDA Pro via the connected `.eext` extension over `jlc-verify-bridge` (`127.0.0.1:49635`, with `Run API Gateway` fallback or `dry_run=True` JS output if offline).
 
 ### Step 4: Fix in EasyEDA Pro & Re-Export
-Guide or apply the fix in EasyEDA Pro (`pcb`, `schematic`, or `export` dialog) — optionally using `locate_finding_in_easyeda` to focus the target component, net, or region — and re-export the updated Gerber/Drill/BOM/CPL package cleanly.
+Guide or apply the fix in EasyEDA Pro (`pcb`, `schematic`, or `export` dialog) — optionally using `locate_finding_in_easyeda` (which pairs with `verify_fab_package` auto-sync to `jlc-verify-bridge`) to focus the target component, net, or region — and re-export the updated Gerber/Drill/BOM/CPL package cleanly.
 
 ### Step 5: Closed-Loop Re-Verification
 Run `verify_fab_package` into a new `after_report_dir`, then call `compare_verification_runs(before_report_dir, after_report_dir)`:

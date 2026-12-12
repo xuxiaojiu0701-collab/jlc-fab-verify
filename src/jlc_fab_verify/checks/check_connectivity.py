@@ -162,12 +162,13 @@ def _extract_board_polygons_mm(
         if isinstance(p, (list, tuple)) and len(p) >= 2
     ]
     cutouts: list[list[tuple[float, float]]] = []
-    for loop in design_truth.get("cutouts") or []:
-        if not isinstance(loop, list):
+    for item in design_truth.get("cutouts") or []:
+        raw_pts = item.get("polygon_mm") if isinstance(item, dict) else item
+        if not isinstance(raw_pts, list):
             continue
         pts = [
             (float(p[0]), float(p[1]))
-            for p in loop
+            for p in raw_pts
             if isinstance(p, (list, tuple)) and len(p) >= 2
         ]
         if len(pts) >= 3:

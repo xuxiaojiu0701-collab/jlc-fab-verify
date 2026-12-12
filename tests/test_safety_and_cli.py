@@ -127,6 +127,38 @@ class TestSafetyAndCLI(unittest.TestCase):
             self.assertEqual(code_slip, EXIT_INPUT_ERROR)
             self.assertFalse((base / "evil_cli.txt").exists())
 
+    def test_epcb2_isolation_cumulative_nested_zip_budget_and_bundled_parity(self) -> None:
+        from jlc_fab_verify.fab_parser import _collect_fab_files
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            proj_pcb = base / "proj" / "pcb"
+            proj_pcb.mkdir(parents=True)
+            epcb2 = proj_pcb / "PCB1.epcb2"
+            epcb2.write_text('{"type":"DOCHEAD"}||{"docType":"PCB"}|\n', encoding="utf-8")
+
+            with self.assertRaises(OutputPathConflictError):
+                assert_output_dir_isolated(base / "proj" / "out_inside", [epcb2])
+
+            scan_root = base / "scan"
+            scan_root.mkdir()
+            for idx in (1, 2):
+                zpath = scan_root / f"nested_{idx}.zip"
+                with zipfile.ZipFile(zpath, "w") as zf:
+                    zf.writestr(f"layer_{idx}.GTL", "G04 OK*\n" + ("X0Y0D02*\n" * 400))
+
+            with self.assertRaises(UnsafeArchiveError):
+                _collect_fab_files(scan_root, base / "nested_out", budget=[5000, 100])
+
+        for rel in (
+            "config/layer_patterns.yaml",
+            "config/jlc_cpl_rotation_offsets.yaml",
+            "skills/jlc-fab-verify/SKILL.md",
+        ):
+            src_asset = (ROOT_DIR / rel).read_bytes()
+            bundled_asset = (ROOT_DIR / "src" / "jlc_fab_verify" / "_bundled" / rel).read_bytes()
+            self.assertEqual(src_asset, bundled_asset, f"_bundled asset out of sync: {rel}")
+
 
 if __name__ == "__main__":
     unittest.main()

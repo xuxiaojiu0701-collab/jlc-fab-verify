@@ -38,6 +38,19 @@ from .truth_extractor import TruthExtractionError, extract_design_truth, list_pr
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 LEGACY_PROJECT_SUFFIXES = {".eprj", ".eprj2"}
 SKILL_URI = "jlc-fab-verify://skill/SKILL.md"
+MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024
+
+
+class _MCPFramingError(Exception):
+    def __init__(self, message: str, *, used_cl: bool) -> None:
+        super().__init__(message)
+        self.used_cl = used_cl
+
+
+class _MCPParseError(Exception):
+    def __init__(self, message: str, *, used_cl: bool) -> None:
+        super().__init__(message)
+        self.used_cl = used_cl
 
 _FALLBACK_SKILL_MD = """---
 name: jlc-fab-verify
@@ -181,9 +194,10 @@ TOOLS_SPEC: list[dict[str, Any]] = [
     {
         "name": "locate_finding_in_easyeda",
         "description": (
-            "Locate and highlight a verification finding inside a running EasyEDA Pro instance via the "
-            "loopback Run API Gateway (127.0.0.1:49620-49629), converting mm coordinates to PCB mil units "
-            "and returning a deterministic read-only locate JS payload if the gateway is offline."
+            "Locate and highlight a verification finding inside a running EasyEDA Pro instance: dispatches "
+            "via the connected native .eext extension over loopback jlc-verify-bridge (127.0.0.1:49635) "
+            "first, falls back to Run API Gateway (127.0.0.1:49620-49629), and converts mm coordinates to "
+            "PCB mil units (returning a deterministic read-only locate JS payload if both are offline)."
         ),
         "inputSchema": {
             "type": "object",
@@ -765,26 +779,51 @@ def _read_next_message(in_stream: BinaryIO) -> tuple[dict[str, Any] | None, bool
         if not stripped:
             continue
 
-        if stripped.lower().startswith(b"content-length:"):
+        if stripped.startswith((b"{", b"[")):
+            try:
+                parsed = json.loads(stripped.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise _MCPParseError(str(exc), used_cl=False) from exc
+            return parsed, False, False
+
+        if b":" in stripped:
             headers: dict[str, str] = {}
             line = raw_line.decode("ascii", errors="replace").strip()
             k, _, v = line.partition(":")
             headers[k.strip().lower()] = v.strip()
             while True:
                 hdr_line = in_stream.readline()
-                if not hdr_line or hdr_line in (b"\r\n", b"\n"):
+                if not hdr_line:
+                    return None, True, True
+                if hdr_line in (b"\r\n", b"\n"):
                     break
                 hl = hdr_line.decode("ascii", errors="replace").strip()
+                if not hl:
+                    break
                 if ":" in hl:
                     hk, _, hv = hl.partition(":")
                     headers[hk.strip().lower()] = hv.strip()
-            length = int(headers["content-length"])
+            if "content-length" not in headers:
+                raise _MCPFramingError("Missing Content-Length header", used_cl=True)
+            try:
+                length = int(headers["content-length"])
+            except ValueError as exc:
+                raise _MCPFramingError(f"Invalid Content-Length: {headers['content-length']!r}", used_cl=True) from exc
+            if length <= 0 or length > MAX_MCP_MESSAGE_BYTES:
+                raise _MCPFramingError(
+                    f"Content-Length out of valid range (1..{MAX_MCP_MESSAGE_BYTES}): {length}",
+                    used_cl=True,
+                )
             body = in_stream.read(length)
             if len(body) < length:
                 return None, True, True
-            return json.loads(body.decode("utf-8")), True, False
+            try:
+                parsed = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise _MCPParseError(str(exc), used_cl=True) from exc
+            return parsed, True, False
 
-        return json.loads(stripped.decode("utf-8")), False, False
+        raise _MCPParseError("Malformed JSON-RPC line", used_cl=False)
 
 
 def _write_message(out_stream: BinaryIO, payload: dict[str, Any], *, content_length: bool) -> None:
@@ -806,14 +845,16 @@ def serve_stdio(
     dst = out_stream if out_stream is not None else sys.stdout.buffer
 
     while True:
-        used_cl = False
         try:
             msg, used_cl, is_eof = _read_next_message(src)
-        except json.JSONDecodeError as exc:
-            _write_message(dst, _jsonrpc_error(None, -32700, f"Parse error: {exc}"), content_length=used_cl)
+        except _MCPParseError as exc:
+            _write_message(dst, _jsonrpc_error(None, -32700, f"Parse error: {exc}"), content_length=exc.used_cl)
+            continue
+        except _MCPFramingError as exc:
+            _write_message(dst, _jsonrpc_error(None, -32600, f"Framing error: {exc}"), content_length=exc.used_cl)
             continue
         except (ValueError, KeyError) as exc:
-            _write_message(dst, _jsonrpc_error(None, -32600, f"Framing error: {exc}"), content_length=used_cl)
+            _write_message(dst, _jsonrpc_error(None, -32600, f"Framing error: {exc}"), content_length=False)
             continue
 
         if is_eof:

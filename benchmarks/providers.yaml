@@ -15,6 +15,8 @@ providers:
     protocol: gemini
     model: gemini-2.5-flash
     api_key_env: GEMINI_API_KEY
+    base_url_env: GEMINI_BASE_URL
+    model_env: GEMINI_MODEL
     base_url: https://generativelanguage.googleapis.com/v1beta
     notes: Native Gemini generateContent REST + functionDeclarations tool calling (x-goog-api-key header).
 
@@ -23,6 +25,8 @@ providers:
     protocol: openai_compatible
     model: gpt-4o-mini
     api_key_env: OPENAI_API_KEY
+    base_url_env: OPENAI_BASE_URL
+    model_env: OPENAI_MODEL
     base_url: https://api.openai.com/v1/chat/completions
     notes: OpenAI Chat Completions + function tools.
 
@@ -31,6 +35,8 @@ providers:
     protocol: anthropic
     model: claude-sonnet-4-20250514
     api_key_env: ANTHROPIC_API_KEY
+    base_url_env: ANTHROPIC_BASE_URL
+    model_env: ANTHROPIC_MODEL
     base_url: https://api.anthropic.com/v1/messages
     notes: Anthropic Messages API + tool_use/tool_result loop.
 
@@ -39,6 +45,8 @@ providers:
     protocol: openai_compatible
     model: deepseek-chat
     api_key_env: DEEPSEEK_API_KEY
+    base_url_env: DEEPSEEK_BASE_URL
+    model_env: DEEPSEEK_MODEL
     base_url: https://api.deepseek.com/v1/chat/completions
     notes: DeepSeek OpenAI-compatible API.
 
@@ -47,6 +55,8 @@ providers:
     protocol: openai_compatible
     model: qwen-plus
     api_key_env: DASHSCOPE_API_KEY
+    base_url_env: DASHSCOPE_BASE_URL
+    model_env: DASHSCOPE_MODEL
     base_url: https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions
     notes: DashScope OpenAI-compatible mode.
 
@@ -55,6 +65,8 @@ providers:
     protocol: openai_compatible
     model: kimi-k2-0711-preview
     api_key_env: MOONSHOT_API_KEY
+    base_url_env: MOONSHOT_BASE_URL
+    model_env: MOONSHOT_MODEL
     base_url: https://api.moonshot.cn/v1/chat/completions
     notes: Moonshot Kimi OpenAI-compatible API.
 
@@ -63,6 +75,8 @@ providers:
     protocol: openai_compatible
     model: glm-4-plus
     api_key_env: ZHIPU_API_KEY
+    base_url_env: ZHIPU_BASE_URL
+    model_env: ZHIPU_MODEL
     base_url: https://open.bigmodel.cn/api/paas/v4/chat/completions
     notes: Zhipu AI BigModel OpenAI-compatible API.
 
@@ -71,6 +85,8 @@ providers:
     protocol: openai_compatible
     model: MiniMax-Text-01
     api_key_env: MINIMAX_API_KEY
+    base_url_env: MINIMAX_BASE_URL
+    model_env: MINIMAX_MODEL
     base_url: https://api.minimax.chat/v1/text/chatcompletion_v2
     notes: MiniMax OpenAI-compatible chat endpoint.
 
@@ -79,6 +95,8 @@ providers:
     protocol: openai_compatible
     model: grok-2-latest
     api_key_env: XAI_API_KEY
+    base_url_env: XAI_BASE_URL
+    model_env: XAI_MODEL
     base_url: https://api.x.ai/v1/chat/completions
     notes: xAI Grok OpenAI-compatible API.
 
@@ -87,13 +105,70 @@ providers:
     protocol: openai_compatible
     model: doubao-1-5-pro-32k-250115
     api_key_env: ARK_API_KEY
+    base_url_env: ARK_BASE_URL
+    model_env: ARK_MODEL
     base_url: https://ark.cn-beijing.volces.com/api/v3/chat/completions
     notes: Volcengine Ark OpenAI-compatible endpoint (model can be an Ark endpoint ID via --model-override or YAML).
+
+  mistral:
+    vendor: Mistral AI
+    protocol: openai_compatible
+    model: mistral-small-latest
+    api_key_env: MISTRAL_API_KEY
+    base_url_env: MISTRAL_BASE_URL
+    model_env: MISTRAL_MODEL
+    base_url: https://api.mistral.ai/v1/chat/completions
+    notes: Mistral AI OpenAI-compatible API (free Experiment tier available).
+
+  groq:
+    vendor: Groq (Meta Llama)
+    protocol: openai_compatible
+    model: llama-3.3-70b-versatile
+    api_key_env: GROQ_API_KEY
+    base_url_env: GROQ_BASE_URL
+    model_env: GROQ_MODEL
+    base_url: https://api.groq.com/openai/v1/chat/completions
+    notes: Groq Cloud high-speed OpenAI-compatible inference (free developer tier available).
+
+  nvidia:
+    vendor: NVIDIA NIM
+    protocol: openai_compatible
+    model: meta/llama-3.3-70b-instruct
+    api_key_env: NVIDIA_API_KEY
+    base_url_env: NVIDIA_BASE_URL
+    model_env: NVIDIA_MODEL
+    base_url: https://integrate.api.nvidia.com/v1/chat/completions
+    notes: NVIDIA Build / NIM OpenAI-compatible inference API (free developer credits available).
+
+  siliconflow:
+    vendor: SiliconFlow
+    protocol: openai_compatible
+    model: Qwen/Qwen2.5-72B-Instruct
+    api_key_env: SILICONFLOW_API_KEY
+    base_url_env: SILICONFLOW_BASE_URL
+    model_env: SILICONFLOW_MODEL
+    base_url: https://api.siliconflow.cn/v1/chat/completions
+    notes: SiliconFlow OpenAI-compatible model hub (hosts Qwen, DeepSeek, GLM, Llama).
+
+  openrouter:
+    vendor: OpenRouter
+    protocol: openai_compatible
+    model: openai/gpt-4o-mini
+    api_key_env: OPENROUTER_API_KEY
+    base_url_env: OPENROUTER_BASE_URL
+    model_env: OPENROUTER_MODEL
+    base_url: https://openrouter.ai/api/v1/chat/completions
+    extra_headers:
+      HTTP-Referer: https://github.com/xuxiaojiu0701-collab/jlc-fab-verify
+      X-Title: jlc-fab-verify-benchmark
+    notes: OpenRouter OpenAI-compatible multi-vendor router.
 
   ollama_local:
     vendor: Local Ollama (Open Weights)
     protocol: openai_compatible
     model: qwen2.5-coder:7b
     api_key_env: null
+    base_url_env: OLLAMA_BASE_URL
+    model_env: OLLAMA_MODEL
     base_url: http://localhost:11434/v1/chat/completions
     notes: Optional local OpenAI-compatible server without cloud API keys.

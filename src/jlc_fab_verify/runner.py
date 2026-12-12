@@ -30,7 +30,7 @@ from .exit_codes import (
 )
 from .fab_parser import FabParseError, load_fabrication_package
 from .safety import UnsafeArchiveError
-from .truth_extractor import TruthExtractionError, extract_design_truth
+from .truth_extractor import TruthExtractionError, UnknownVariantError, extract_design_truth
 from .visualizer import render_verification_outputs
 
 SEVERITY_ORDER = {"fatal": 0, "error": 1, "warn": 2}
@@ -143,6 +143,13 @@ def _outline_bbox(design_truth: dict[str, Any]) -> tuple[float, float, float, fl
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def _emit_error(msg: str, error_sink: list[str] | None) -> None:
+    if error_sink is not None:
+        error_sink.append(msg)
+    else:
+        print(msg, file=sys.stderr)
+
+
 def run_verification(
     *,
     project_path: Path | None,
@@ -155,6 +162,7 @@ def run_verification(
     strict: bool = False,
     report_format: str = "all",
     overlay_format: str = "both",
+    error_sink: list[str] | None = None,
 ) -> tuple[int, dict[str, Any] | None, list[Path]]:
     """Run read-only extraction, parsing, alignment, 7 checks, and visualization."""
     t_start = time.perf_counter()
@@ -165,14 +173,14 @@ def run_verification(
         try:
             design_truth = _load_precomputed_truth(truth_path)
         except TruthExtractionError as exc:
-            print(f"[ERROR] {exc}", file=sys.stderr)
+            _emit_error(f"[ERROR] {exc}", error_sink)
             return EXIT_PARSE_OR_ALIGN_ERROR, None, []
     else:
         if truth_mode == "cli":
             if cli_path is None or not cli_path.exists():
-                print(
+                _emit_error(
                     "[ERROR] --truth-mode cli requested, but lceda-pro CLI executable is unavailable.",
-                    file=sys.stderr,
+                    error_sink,
                 )
                 return EXIT_CLI_UNAVAILABLE, None, []
         assert project_path is not None
@@ -183,24 +191,27 @@ def run_verification(
                 truth_mode=truth_mode,
                 cli_path=cli_path,
             )
+        except UnknownVariantError as exc:
+            _emit_error(f"[ERROR] {exc}", error_sink)
+            return EXIT_INPUT_ERROR, None, []
         except TruthExtractionError as exc:
-            print(f"[ERROR] {exc}", file=sys.stderr)
+            _emit_error(f"[ERROR] {exc}", error_sink)
             return EXIT_PARSE_OR_ALIGN_ERROR, None, []
 
     # 2. Fabrication package parsing
     try:
         parsed_fab = load_fabrication_package(package_path)
     except UnsafeArchiveError as exc:
-        print(f"[ERROR] {exc}", file=sys.stderr)
+        _emit_error(f"[ERROR] {exc}", error_sink)
         return EXIT_INPUT_ERROR, None, []
     except (FabParseError, OSError) as exc:
-        print(f"[ERROR] {exc}", file=sys.stderr)
+        _emit_error(f"[ERROR] {exc}", error_sink)
         return EXIT_PARSE_OR_ALIGN_ERROR, None, []
 
     if not _has_any_fab_file(parsed_fab.files):
-        print(
+        _emit_error(
             f"[ERROR] No recognized Gerber, drill, BOM, or CPL files found in '{package_path}'.",
-            file=sys.stderr,
+            error_sink,
         )
         return EXIT_INPUT_ERROR, None, []
 
@@ -208,7 +219,7 @@ def run_verification(
     try:
         alignment = compute_rigid_alignment(design_truth, parsed_fab)
     except AlignmentError as exc:
-        print(f"[ERROR] {exc}", file=sys.stderr)
+        _emit_error(f"[ERROR] {exc}", error_sink)
         return EXIT_PARSE_OR_ALIGN_ERROR, None, []
 
     fab_index = parsed_fab.to_index_dict(alignment=alignment)

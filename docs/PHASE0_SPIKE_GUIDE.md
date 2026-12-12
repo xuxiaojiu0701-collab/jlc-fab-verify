@@ -6,10 +6,9 @@
 
 ## 一、准备 3 块测试工程与生产包
 
-### 1. Board-A（2 层常规板 — 兼作赛事报名前必做热身）
-1. 在 EasyEDA Pro V4.1.70 中完成官方热身任务：**「锂电池供电的 555 呼吸灯板，带 Type-C 充电」**。
-2. 将工程以 **`.eprj3` 文件夹格式** 导出或保存到 `examples/board_a_2layer/project/`。
-3. 在 PCB 界面导出全套制造文件（Gerber、Excellon 钻孔 PTH/NPTH 分文件或合并文件、BOM `.csv`/`.xlsx`、CPL 坐标文件 `.csv`/`.xlsx`），打包为 `examples/board_a_2layer/fab_clean.zip`。
+### 1. Board-A（2 层开源工程 — 保留原板天然 `net_open` 作为实测真值用例）
+1. 仓库内 `examples/board_a_2layer/project/` 预置了一套开源 2 层 `.eprj3` 工程，其中 `examples/board_a_2layer/fab_clean.zip` 为真实 EasyEDA Pro 导出的生产包（含原板未连完的 `GND` / `VCC` 2 处天然 `net_open`），用于稳定验证 2 层连通域核验零误报、高精度捕获能力。
+2. 若需使用个人自建 2 层工程测试，可将 `.eprj3` 文件夹与全套导出包（Gerber、Excellon PTH/NPTH、BOM、CPL）作为 `--project` / `--package` 输入到独立临时目录验证。
 
 ### 2. Board-B（4 层参考板 — 来自官方开源教程）
 1. 从官方开源教程仓库获取 4 层板工程：

@@ -628,6 +628,405 @@ class TestMilestone3AILoop(unittest.TestCase):
             self.assertIn("--truth", rep_truth["reverify_command"])
             self.assertNotIn("--project", rep_truth["reverify_command"])
 
+    def test_stage_b_eval_harness_dotenv_overrides_retries_and_gemini_schema(self) -> None:
+        from email.message import Message
+        from unittest import mock
+        import urllib.error
+        from jlc_fab_verify.mcp_server import TOOLS_SPEC
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            env_file = base / ".env"
+            env_file.write_text(
+                "\n".join(
+                    [
+                        "# comment line",
+                        "",
+                        "JLC_TEST_PLAIN=hello_world",
+                        "export JLC_TEST_QUOTED=\"quoted value\"",
+                        "JLC_TEST_SINGLE='single value'",
+                        "JLC_TEST_EXISTING=from_dotenv",
+                        "INVALID LINE WITHOUT EQUALS",
+                    ]
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"JLC_TEST_EXISTING": "from_shell"}, clear=False):
+                os.environ.pop("JLC_TEST_PLAIN", None)
+                os.environ.pop("JLC_TEST_QUOTED", None)
+                os.environ.pop("JLC_TEST_SINGLE", None)
+                loaded_cnt = multi_model_eval.load_dotenv_file(env_file)
+                self.assertEqual(loaded_cnt, 3)
+                self.assertEqual(os.environ.get("JLC_TEST_PLAIN"), "hello_world")
+                self.assertEqual(os.environ.get("JLC_TEST_QUOTED"), "quoted value")
+                self.assertEqual(os.environ.get("JLC_TEST_SINGLE"), "single value")
+                self.assertEqual(os.environ.get("JLC_TEST_EXISTING"), "from_shell")
+
+            self.assertEqual(
+                multi_model_eval._normalize_openai_chat_url("https://api.openai.com/v1"),
+                "https://api.openai.com/v1/chat/completions",
+            )
+            self.assertEqual(
+                multi_model_eval._normalize_openai_chat_url("https://api.openai.com/v1/"),
+                "https://api.openai.com/v1/chat/completions",
+            )
+            self.assertEqual(
+                multi_model_eval._normalize_openai_chat_url("https://api.openai.com/v1/chat/completions"),
+                "https://api.openai.com/v1/chat/completions",
+            )
+            self.assertEqual(
+                multi_model_eval._normalize_openai_chat_url("https://api.minimax.chat/v1/text/chatcompletion_v2"),
+                "https://api.minimax.chat/v1/text/chatcompletion_v2",
+            )
+
+            gem_tools = multi_model_eval._mcp_tools_to_gemini(TOOLS_SPEC)
+            decls = {d["name"]: d for d in gem_tools[0]["functionDeclarations"]}
+            self.assertNotIn("parameters", decls["get_verification_capabilities"])
+            self.assertIn("parameters", decls["verify_fab_package"])
+
+            raw_think = (
+                "<think>Draft scratchpad {\"verdict\": \"PASS\", \"ready_for_fab\": true}</think>\n"
+                "Final evaluation:\n"
+                "{\"verdict\": \"FAIL\", \"blocking_defect_count\": 2, \"ready_for_fab\": false}"
+            )
+            extracted = multi_model_eval.extract_json_object(raw_think)
+            self.assertIsNotNone(extracted)
+            assert extracted is not None
+            self.assertEqual(extracted["verdict"], "FAIL")
+            self.assertEqual(extracted["blocking_defect_count"], 2)
+
+            # Retry HTTP 429 -> 200 cleanly
+            hdrs = Message()
+            hdrs["Retry-After"] = "0"
+            err_429 = urllib.error.HTTPError(
+                "https://example.invalid/v1/chat/completions",
+                429,
+                "Too Many Requests",
+                hdrs,
+                io.BytesIO(b'{"error":"rate_limited"}'),
+            )
+
+            class _FakeResp:
+                def __enter__(self) -> "_FakeResp":
+                    return self
+
+                def __exit__(self, *_a: object) -> bool:
+                    return False
+
+                def read(self) -> bytes:
+                    return b'{"ok": true}'
+
+            with mock.patch("urllib.request.urlopen", side_effect=[err_429, _FakeResp()]) as mock_open:
+                res_retry = multi_model_eval._http_post_json(
+                    "https://example.invalid/v1/chat/completions",
+                    {"Content-Type": "application/json"},
+                    {"model": "x"},
+                    max_retries=2,
+                    retry_base_delay=0.0,
+                )
+            self.assertEqual(res_retry, {"ok": True})
+            self.assertEqual(mock_open.call_count, 2)
+
+            # Temperature-400 fallback + malformed tool JSON recovery + assistant message sanitization
+            seen_payloads: list[dict] = []
+
+            class _FakeMCP:
+                def list_tools(self) -> list[dict]:
+                    return [
+                        {
+                            "name": "get_verification_capabilities",
+                            "description": "caps",
+                            "inputSchema": {"type": "object", "properties": {}},
+                        }
+                    ]
+
+                def call_tool(self, name: str, arguments: dict) -> dict:
+                    return {
+                        "isError": False,
+                        "content": [{"type": "text", "text": json.dumps({"tool": name, "args": arguments})}],
+                        "structuredContent": {"tool": name},
+                    }
+
+            def _fake_http(url: str, headers: dict, payload: dict, **_kw: object) -> dict:
+                seen_payloads.append(json.loads(json.dumps(payload)))
+                if len(seen_payloads) == 1:
+                    raise multi_model_eval.ProviderCallError("HTTP 400: unsupported parameter 'temperature'")
+                if len(seen_payloads) == 2:
+                    return {
+                        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "reasoning_content": "thinking",
+                                    "tool_calls": [
+                                        {
+                                            "id": "",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "get_verification_capabilities",
+                                                "arguments": "{not-valid-json",
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        ],
+                    }
+                if len(seen_payloads) == 3:
+                    return {
+                        "usage": {"prompt_tokens": 20, "completion_tokens": 8, "total_tokens": 28},
+                        "choices": [
+                            {
+                                "message": {
+                                    "role": "assistant",
+                                    "content": None,
+                                    "tool_calls": [
+                                        {
+                                            "id": "call_good",
+                                            "type": "function",
+                                            "function": {
+                                                "name": "get_verification_capabilities",
+                                                "arguments": "{}",
+                                            },
+                                        }
+                                    ],
+                                }
+                            }
+                        ],
+                    }
+                return {
+                    "usage": {"prompt_tokens": 12, "completion_tokens": 6, "total_tokens": 18},
+                    "choices": [{"message": {"role": "assistant", "content": '{"verdict":"PASS","ready_for_fab":true}'}}],
+                }
+
+            usage_acc: dict[str, int] = {}
+            with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "dummy-test-key"}, clear=False):
+                with mock.patch.object(multi_model_eval, "_http_post_json", side_effect=_fake_http):
+                    reply_txt, call_trace = multi_model_eval._call_openai_compatible(
+                        {
+                            "api_key_env": "OPENAI_API_KEY",
+                            "base_url": "https://example.invalid/v1",
+                            "model": "reasoning-model",
+                        },
+                        system_prompt="sys",
+                        user_prompt="usr",
+                        mcp_client=_FakeMCP(),  # type: ignore[arg-type]
+                        usage_out=usage_acc,
+                    )
+            self.assertIn('"verdict":"PASS"', reply_txt)
+            self.assertIn("temperature", seen_payloads[0])
+            self.assertNotIn("temperature", seen_payloads[1])
+            self.assertEqual(call_trace[0]["isError"], True)
+            self.assertEqual(call_trace[1]["isError"], False)
+            self.assertEqual(seen_payloads[2]["messages"][2]["content"], "")
+            self.assertTrue(seen_payloads[2]["messages"][2]["tool_calls"][0]["id"])
+            self.assertEqual(usage_acc["total_tokens"], 61)
+
+            # CLI flags: --base-url-override validation, --list-providers --no-dotenv, incremental save
+            err_buf = io.StringIO()
+            with contextlib.redirect_stderr(err_buf):
+                self.assertEqual(
+                    multi_model_eval.main(
+                        ["--mode", "mock", "--base-url-override", "badformat", "--out", str(base / "bad_url")]
+                    ),
+                    2,
+                )
+
+            list_buf = io.StringIO()
+            with contextlib.redirect_stdout(list_buf):
+                self.assertEqual(multi_model_eval.main(["--list-providers", "--no-dotenv"]), 0)
+            list_out = list_buf.getvalue()
+            self.assertIn("Loaded .env: none", list_out)
+            for pname in ("gemini", "mistral", "groq", "nvidia", "siliconflow", "openrouter"):
+                self.assertIn(pname, list_out)
+
+            inc_out = base / "inc_mock"
+            rc_inc = multi_model_eval.main(
+                [
+                    "--no-dotenv",
+                    "--mode",
+                    "mock",
+                    "--eval-protocol",
+                    "agent-report",
+                    "--providers",
+                    "mock_deterministic",
+                    "--out",
+                    str(inc_out),
+                ]
+            )
+            self.assertEqual(rc_inc, 0)
+            per_prov = inc_out / "providers" / "mock_deterministic.json"
+            self.assertTrue(per_prov.is_file())
+            per_data = json.loads(per_prov.read_text(encoding="utf-8"))
+            self.assertEqual(per_data["providers"][0]["status"], "COMPATIBLE")
+            self.assertIn("token_usage", per_data["providers"][0])
+
+    def test_mcp_framing_edge_cases_and_eval_live_api_hardening(self) -> None:
+        from unittest import mock
+
+        # 1. MCP Content-Type before Content-Length, negative Content-Length, and CL parse error
+        req_bytes = json.dumps({"jsonrpc": "2.0", "id": 11, "method": "ping", "params": {}}).encode("utf-8")
+        cl_msg = (
+            b"Content-Type: application/vscode-jsonrpc; charset=utf-8\r\n"
+            + f"Content-Length: {len(req_bytes)}\r\n\r\n".encode("ascii")
+            + req_bytes
+            + b"Content-Length: -5\r\n\r\n"
+            + b"Content-Length: 4\r\n\r\n{bad"
+        )
+        cl_out = io.BytesIO()
+        self.assertEqual(serve_stdio(io.BytesIO(cl_msg), cl_out), 0)
+        out_raw = cl_out.getvalue()
+        self.assertGreaterEqual(out_raw.count(b"Content-Length: "), 3)
+        self.assertIn(b'"id": 11', out_raw)
+        self.assertIn(b"-32600", out_raw)
+        self.assertIn(b"-32700", out_raw)
+
+        # 2. _http_post_json adds default User-Agent
+        class _DummyResp:
+            def __enter__(self) -> "_DummyResp":
+                return self
+
+            def __exit__(self, *_a: object) -> bool:
+                return False
+
+            def read(self) -> bytes:
+                return b'{"ok": true}'
+
+        captured_reqs: list[object] = []
+
+        def _fake_urlopen(req: object, timeout: float = 0.0) -> _DummyResp:
+            captured_reqs.append(req)
+            return _DummyResp()
+
+        with mock.patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+            multi_model_eval._http_post_json(
+                "https://example.invalid/v1/chat/completions",
+                {"Content-Type": "application/json"},
+                {"model": "x"},
+                max_retries=0,
+            )
+        self.assertIn("jlc-fab-verify-eval/", captured_reqs[0].get_header("User-agent"))
+
+        # 3. MCPStdioClient converts JSON-RPC error into recoverable isError tool result
+        fake_client = object.__new__(multi_model_eval.MCPStdioClient)
+        with mock.patch.object(
+            multi_model_eval.MCPStdioClient,
+            "request",
+            side_effect=multi_model_eval.MCPToolProtocolError("Unknown tool: 'typo_tool'"),
+        ):
+            recovered = fake_client.call_tool("typo_tool", {})
+        self.assertTrue(recovered["isError"])
+        self.assertIn("typo_tool", recovered["content"][0]["text"])
+
+        # 4. _call_openai_compatible rejects MiniMax base_resp / HTTP-200 error payloads
+        with mock.patch.dict(os.environ, {"OPENAI_API_KEY": "dummy"}, clear=False):
+            with mock.patch.object(
+                multi_model_eval,
+                "_http_post_json",
+                return_value={"base_resp": {"status_code": 1004, "status_msg": "invalid key"}},
+            ):
+                with self.assertRaises(multi_model_eval.ProviderCallError):
+                    multi_model_eval._call_openai_compatible(
+                        {"api_key_env": "OPENAI_API_KEY", "base_url": "https://example.invalid/v1", "model": "m"},
+                        system_prompt="sys",
+                        user_prompt="usr",
+                    )
+
+        # 5. _call_gemini URL normalization, extra_headers, thought filtering, and non-dict args guard
+        gem_calls: list[tuple[str, dict, dict]] = []
+
+        class _MockMCP:
+            def list_tools(self) -> list[dict]:
+                return [
+                    {
+                        "name": "get_verification_capabilities",
+                        "description": "caps",
+                        "inputSchema": {"type": "object", "properties": {}},
+                    }
+                ]
+
+            def call_tool(self, name: str, arguments: dict) -> dict:
+                return {"isError": False, "content": [{"type": "text", "text": "{}"}], "structuredContent": {"ok": True}}
+
+        def _fake_gem_http(url: str, headers: dict, payload: dict, **_kw: object) -> dict:
+            gem_calls.append((url, dict(headers), json.loads(json.dumps(payload))))
+            if len(gem_calls) == 1:
+                return {
+                    "candidates": [
+                        {
+                            "content": {
+                                "parts": [
+                                    {"functionCall": {"name": "get_verification_capabilities", "args": ["bad"]}}
+                                ]
+                            }
+                        }
+                    ]
+                }
+            return {
+                "candidates": [
+                    {
+                        "content": {
+                            "parts": [
+                                {"thought": True, "text": '{"verdict": "FAIL"}'},
+                                {"text": '{"verdict": "PASS", "ready_for_fab": true}'},
+                            ]
+                        }
+                    }
+                ]
+            }
+
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "dummy"}, clear=False):
+            with mock.patch.object(multi_model_eval, "_http_post_json", side_effect=_fake_gem_http):
+                gem_txt, gem_trace = multi_model_eval._call_gemini(
+                    {
+                        "api_key_env": "GEMINI_API_KEY",
+                        "base_url": "https://generativelanguage.googleapis.com",
+                        "model": "gemini-2.5-flash",
+                        "extra_headers": {"X-Custom-Header": "ok"},
+                    },
+                    system_prompt="sys",
+                    user_prompt="usr",
+                    mcp_client=_MockMCP(),  # type: ignore[arg-type]
+                )
+        self.assertEqual(gem_calls[0][0], "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent")
+        self.assertEqual(gem_calls[0][1]["X-Custom-Header"], "ok")
+        self.assertTrue(gem_trace[0]["isError"])
+        self.assertNotIn("FAIL", gem_txt)
+        self.assertIn("PASS", gem_txt)
+
+        # 6. _call_anthropic URL normalization, extra_headers, and non-dict input guard
+        anth_calls: list[tuple[str, dict]] = []
+
+        def _fake_anth_http(url: str, headers: dict, payload: dict, **_kw: object) -> dict:
+            anth_calls.append((url, dict(headers)))
+            if len(anth_calls) == 1:
+                return {
+                    "content": [
+                        {"type": "tool_use", "id": "tu_1", "name": "get_verification_capabilities", "input": ["bad"]}
+                    ]
+                }
+            return {"content": [{"type": "text", "text": '{"verdict":"PASS","ready_for_fab":true}'}]}
+
+        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "dummy"}, clear=False):
+            with mock.patch.object(multi_model_eval, "_http_post_json", side_effect=_fake_anth_http):
+                anth_txt, anth_trace = multi_model_eval._call_anthropic(
+                    {
+                        "api_key_env": "ANTHROPIC_API_KEY",
+                        "base_url": "https://api.anthropic.com/v1",
+                        "model": "claude-sonnet-4-20250514",
+                        "extra_headers": {"X-Anthropic-Custom": "yes"},
+                    },
+                    system_prompt="sys",
+                    user_prompt="usr",
+                    mcp_client=_MockMCP(),  # type: ignore[arg-type]
+                )
+        self.assertEqual(anth_calls[0][0], "https://api.anthropic.com/v1/messages")
+        self.assertEqual(anth_calls[0][1]["X-Anthropic-Custom"], "yes")
+        self.assertTrue(anth_trace[0]["isError"])
+        self.assertIn("PASS", anth_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

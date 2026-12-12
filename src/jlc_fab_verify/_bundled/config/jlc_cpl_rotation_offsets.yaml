@@ -1,0 +1,28 @@
+# JLC SMT / CPL footprint rotation offset calibration rules
+# Note: EasyEDA Pro official LCSC footprints often export CPL with JLC SMT rotation
+# already baked in. Phase 0/2 verifies whether the footprint carries an explicit
+# SMT offset attribute before applying fallback offsets to avoid double-compensation.
+version: "1.0"
+
+calibration_policy:
+  respect_embedded_smt_offset: true
+  fallback_only_for_uncalibrated_footprints: true
+  symmetric_tolerance_deg: 2.0
+
+# Fallback rotation delta (degrees CCW: expected_cpl_rot = (pcb_rot + offset_deg) % 360)
+footprint_offsets_deg:
+  - pattern: "(?i)^SOT-23(-[356])?$"
+    offset_deg: 0
+    note: "Verify against Phase 0 Board-A/C export; update after empirical check"
+  - pattern: "(?i)^SOIC-\\d+"
+    offset_deg: 0
+    note: "Verify Pin-1 orientation in JLC SMT CPL vs .epcb2"
+  - pattern: "(?i)^TSSOP-\\d+"
+    offset_deg: 0
+    note: "Verify Pin-1 orientation in JLC SMT CPL vs .epcb2"
+  - pattern: "(?i)^QFN-\\d+"
+    offset_deg: 0
+    note: "Verify Pin-1 orientation in JLC SMT CPL vs .epcb2"
+  - pattern: "(?i)^(SOD-123|SOD-323|SMA|SMB|SMC)"
+    offset_deg: 0
+    note: "Polarized 2-pin diode; verify cathode direction"

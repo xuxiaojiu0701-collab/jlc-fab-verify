@@ -967,12 +967,17 @@ def write_interactive_html_report(
       const pill = document.getElementById("bridge-status");
       try {{
         const health = await bridgeFetch("/health", {{ method: "GET" }});
-        const gwOk = health.gateway && health.gateway.connected;
+        const extOk = Boolean(health.extension_connected);
+        const gwOk = Boolean(health.gateway && health.gateway.connected);
         state.bridgeConnected = Boolean(health.ok);
-        pill.textContent = gwOk
-          ? "Bridge + EasyEDA Gateway Connected"
-          : "Companion Online (Gateway Waiting)";
-        pill.className = "pill " + (gwOk ? "pill-ok" : "");
+        if (extOk) {{
+          pill.textContent = "Bridge + EasyEDA .eext Connected";
+        }} else if (gwOk) {{
+          pill.textContent = "Bridge + EasyEDA Gateway Connected";
+        }} else {{
+          pill.textContent = "Companion Online (Waiting for .eext / Gateway)";
+        }}
+        pill.className = "pill " + ((extOk || gwOk) ? "pill-ok" : "");
       }} catch (err) {{
         state.bridgeConnected = false;
         pill.textContent = "Bridge Offline (Dual-mode fallback)";
@@ -1050,9 +1055,9 @@ def write_interactive_html_report(
           headers: {{ "Content-Type": "application/json" }},
           body: JSON.stringify({{}}),
         }});
-        toastEl.textContent = res.gateway_executed
+        toastEl.textContent = (res.bridge_dispatched || res.gateway_executed)
           ? "Cleared indicator markers & selection in EasyEDA Pro."
-          : "Bridge responded, but EasyEDA Run API Gateway is not connected.";
+          : "Bridge responded, but neither .eext nor EasyEDA Run API Gateway is connected.";
       }} catch (_err) {{
         toastEl.textContent = "Companion bridge offline (start jlc-verify-bridge serve).";
       }}
@@ -1067,11 +1072,12 @@ def write_interactive_html_report(
           headers: {{ "Content-Type": "application/json" }},
           body: JSON.stringify({{ finding: f }}),
         }});
-        if (res.gateway_executed) {{
-          toastEl.textContent = "Located " + f.finding_id + " in EasyEDA Pro!";
+        if (res.bridge_dispatched || res.gateway_executed) {{
+          const via = res.bridge_dispatched ? " (via .eext)" : "";
+          toastEl.textContent = "Located " + f.finding_id + " in EasyEDA Pro" + via + "!";
           return;
         }}
-        await copyText(f.locate_script || "", "Gateway offline — copied locate JS to clipboard.");
+        await copyText(f.locate_script || "", "Bridge waiting (.eext/Gateway offline) — copied locate JS to clipboard.");
       }} catch (_err) {{
         await copyText(f.locate_script || "", "Bridge offline — copied EasyEDA locate JS to clipboard.");
       }}
