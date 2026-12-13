@@ -6,7 +6,11 @@ import argparse
 import base64
 import binascii
 import collections
+import email.parser
+import email.policy
 import errno
+import gzip
+import io
 import json
 import re
 import sys
@@ -17,31 +21,36 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from collections import Counter
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from . import __version__
 from .agent_report import build_remediation_playbook, classify_finding_root_cause
+from .explain_zh import build_zh_summary, explain_finding_zh
 from .safety import OutputPathConflictError, UnsafeArchiveError, assert_output_dir_isolated, safe_extract_zip
-from .truth_extractor import TruthExtractionError, list_project_variants
+from .truth_extractor import TruthExtractionError, _find_epcb2_file, _resolve_project_and_meta, list_project_variants
 
 MM_TO_MIL = 1.0 / 0.0254
 DEFAULT_GATEWAY_PORTS = tuple(range(49620, 49630))
 DEFAULT_BRIDGE_PORT = 49635
 DEFAULT_EEXT_UUID = "6a6c63666162766572696679696e7370"
 MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
-MAX_LIVE_UPLOAD_BODY_BYTES = 32 * 1024 * 1024
+MAX_LIVE_UPLOAD_BODY_BYTES = 64 * 1024 * 1024
 EXTENSION_ACTIVE_TTL_SEC = 20.0
 MAX_RETAINED_TEMP_DIRS = 3
 _VERIFY_EXEC_LOCK = threading.Lock()
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
-_ALLOWED_ORIGIN_RE = re.compile(r"^http://(127\.0\.0\.1|localhost)(:\d{1,5})?$", re.IGNORECASE)
+_ALLOWED_ORIGIN_RE = re.compile(
+    r"^(?:http://(127\.0\.0\.1|localhost)|https://([a-z0-9-]+\.)?(lceda\.cn|easyeda\.com))(:\d{1,5})?$",
+    re.IGNORECASE,
+)
 _NULL_ORIGIN_ALLOWED_ROUTES = frozenset(
     {"/", "/index.html", "/health", "/report/findings", "/locate", "/clear"}
 )
@@ -208,6 +217,7 @@ def _enrich_finding(
     enriched["easyeda_editor"] = str(finding.get("easyeda_editor") or editor)
     enriched["raw_primitive_ids"] = extract_raw_primitive_ids(finding.get("pcb_primitive_ids"))
     enriched["mil_geometry"] = finding_to_mil_geometry(enriched)
+    enriched.update(explain_finding_zh(enriched, str(rcc), variant))
     return enriched
 
 
@@ -299,13 +309,16 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
                     "easyeda_editor": editor,
                 }
                 findings.append(_enrich_finding(fallback_item, variant=variant))
+        agent_counts = dict(data.get("counts") or {"fatal": 0, "error": 0, "warn": 0, "total": len(findings)})
         return {
             "source_type": "agent_report",
             "tool_version": str(data.get("tool_version") or __version__),
             "variant": variant,
             "layer_count": int(board.get("layer_count") or 2),
             "status": "pass" if str(data.get("verdict") or "").upper() == "PASS" else "fail",
-            "counts": dict(data.get("counts") or {"fatal": 0, "error": 0, "warn": 0, "total": len(findings)}),
+            "counts": agent_counts,
+            "degraded_checks": [],
+            "zh_summary": build_zh_summary(agent_counts, degraded_checks=[]),
             "findings": findings,
         }
 
@@ -313,19 +326,23 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
         variant = str(data.get("variant") or "default")
         summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
         raw_counts = summary.get("counts_by_severity") or {"fatal": 0, "error": 0, "warn": 0}
+        degraded_checks = [dict(dc) for dc in (summary.get("degraded_checks") or []) if isinstance(dc, dict)]
         findings = [_enrich_finding(item, variant=variant) for item in data["findings"]]
+        counts_out = {
+            "fatal": int(raw_counts.get("fatal", 0)),
+            "error": int(raw_counts.get("error", 0)),
+            "warn": int(raw_counts.get("warn", 0)),
+            "total": len(findings),
+        }
         return {
             "source_type": "verify_findings",
             "tool_version": str(data.get("tool_version") or __version__),
             "variant": variant,
             "layer_count": int(data.get("layer_count") or 2),
             "status": str(summary.get("status") or ("fail" if findings else "pass")),
-            "counts": {
-                "fatal": int(raw_counts.get("fatal", 0)),
-                "error": int(raw_counts.get("error", 0)),
-                "warn": int(raw_counts.get("warn", 0)),
-                "total": len(findings),
-            },
+            "counts": counts_out,
+            "degraded_checks": degraded_checks,
+            "zh_summary": build_zh_summary(counts_out, degraded_checks=degraded_checks),
             "findings": findings,
         }
 
@@ -478,6 +495,7 @@ def _attach_report_metadata(
     *,
     source_mode: str = "static",
     report_rev: int | None = None,
+    live_truth_diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Attach safe crop URLs, alignment metrics, and copyable AI fix prompts to a normalized report."""
     enriched = dict(payload)
@@ -490,6 +508,8 @@ def _attach_report_metadata(
     enriched["report_dir"] = str(resolved_dir) if resolved_dir is not None else None
     if report_rev is not None:
         enriched["report_rev"] = int(report_rev)
+    if live_truth_diagnostics is not None:
+        enriched["live_truth_diagnostics"] = live_truth_diagnostics
 
     updated_findings: list[dict[str, Any]] = []
     for item in payload.get("findings") or []:
@@ -664,7 +684,7 @@ def build_locate_script(finding: dict[str, Any], *, zoom: bool = True) -> str:
 
   try {{
     if (eda.sys_Message && typeof eda.sys_Message.showToastMessage === 'function') {{
-      eda.sys_Message.showToastMessage(spec.toast, 'info', 4000);
+      eda.sys_Message.showToastMessage(spec.toast, 'info', 4);
     }}
   }} catch (e) {{ result.errors.push('showToastMessage: ' + String(e)); }}
 
@@ -896,6 +916,7 @@ def _update_bridge_report(
     agent_report: dict[str, Any] | None,
     report_dir: Path | None,
     source_mode: str,
+    live_truth_diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     cond: threading.Condition = bridge_state["cond"]
     with cond:
@@ -906,38 +927,83 @@ def _update_bridge_report(
             agent_report,
             source_mode=source_mode,
             report_rev=next_rev,
+            live_truth_diagnostics=live_truth_diagnostics,
         )
         bridge_state["report_rev"] = next_rev
         bridge_state["payload"] = enriched
         bridge_state["agent_report"] = agent_report
-        bridge_state["report_dir"] = str(Path(report_dir).resolve()) if report_dir is not None else None
+        resolved_rep = str(Path(report_dir).resolve()) if report_dir is not None else None
+        bridge_state["report_dir"] = resolved_rep
+        if resolved_rep is not None:
+            bridge_state.setdefault("report_dirs_by_rev", {})[next_rev] = resolved_rep
         bridge_state["last_run_mode"] = source_mode
     return enriched
 
 
-def _safe_live_filename(raw_name: Any, *, default_name: str) -> str:
+def _sniff_live_table_ext(raw_bytes: bytes | None, *, fallback_ext: str) -> str:
+    """Infer .xlsx vs .csv from uploaded BOM/CPL bytes to survive missing or mismatched extensions."""
+    if not raw_bytes:
+        return fallback_ext
+    if raw_bytes.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+        try:
+            with zipfile.ZipFile(io.BytesIO(raw_bytes), "r") as zf:
+                names = zf.namelist()
+                if "[Content_Types].xml" in names or any(n.startswith("xl/") for n in names):
+                    return ".xlsx"
+        except zipfile.BadZipFile:
+            pass
+        return fallback_ext
+    return ".csv"
+
+
+def _safe_live_filename(raw_name: Any, *, default_name: str, allow_no_ext: bool = False) -> str:
     candidate = str(raw_name or "").strip()
     if not candidate:
         return default_name
+    if "\x00" in candidate or ".." in Path(candidate).parts:
+        raise ValueError(f"Unsafe live upload filename: {raw_name!r}")
     base = Path(candidate).name
     if not base or base in {".", ".."} or any(ch in base for ch in ("/", "\\", "\x00")):
         raise ValueError(f"Unsafe live upload filename: {raw_name!r}")
-    if Path(base).suffix.lower() not in _SAFE_LIVE_EXTS:
+    suffix = Path(base).suffix.lower()
+    if not suffix:
+        if allow_no_ext:
+            return base
+        raise ValueError(f"Unsupported live upload file extension for '{base}'.")
+    if suffix not in _SAFE_LIVE_EXTS:
         raise ValueError(f"Unsupported live upload file extension for '{base}'.")
     return base
 
 
-def _canonical_live_table_filename(raw_name: Any, *, kind: str, default_name: str) -> str:
-    """Normalize Chinese or non-standard BOM/CPL filenames to match layer_patterns.yaml."""
-    base = _safe_live_filename(raw_name, default_name=default_name)
-    ext = Path(base).suffix.lower()
+def _canonical_live_table_filename(
+    raw_name: Any,
+    *,
+    kind: str,
+    default_name: str,
+    raw_bytes: bytes | None = None,
+) -> str:
+    """Normalize Chinese, extensionless, or non-standard BOM/CPL filenames to match layer_patterns.yaml."""
+    base = _safe_live_filename(raw_name, default_name=default_name, allow_no_ext=True)
+    raw_ext = Path(base).suffix.lower()
+    if raw_ext and raw_ext not in {".xlsx", ".csv", ".tsv", ".txt"}:
+        raise ValueError(f"Unsupported {kind.upper()} file extension for '{base}': expected .xlsx or .csv.")
+    if raw_ext in {".xlsx", ".csv"}:
+        fallback_ext = raw_ext
+    elif raw_ext in {".tsv", ".txt"}:
+        fallback_ext = ".csv"
+    else:
+        fallback_ext = Path(default_name).suffix.lower()
+
+    ext = _sniff_live_table_ext(raw_bytes, fallback_ext=fallback_ext)
     if ext not in {".xlsx", ".csv"}:
         raise ValueError(f"Unsupported {kind.upper()} file extension for '{base}': expected .xlsx or .csv.")
+
+    stem = Path(base).stem if raw_ext else base
     if kind == "bom":
-        return base if "bom" in base.lower() else f"BOM_live{ext}"
+        return f"{stem}{ext}" if "bom" in stem.lower() else f"BOM_live{ext}"
     if kind == "cpl":
-        if re.search(r"(cpl|pick(and|_)?place|pos|centroid)", base, re.IGNORECASE):
-            return base
+        if re.search(r"(cpl|pick(and|_)?place|pos|centroid)", stem, re.IGNORECASE):
+            return f"{stem}{ext}"
         return f"PickAndPlace_live{ext}"
     raise ValueError(f"Unknown live table kind: {kind!r}")
 
@@ -954,6 +1020,382 @@ def _decode_base64_field(raw_b64: Any, *, field_name: str) -> bytes:
         raise ValueError(f"Invalid base64 payload in '{field_name}': {exc}") from exc
 
 
+_LIVE_TRUTH_LIB_ORDER: tuple[str, ...] = ("SYMBOL", "DEVICE", "FOOTPRINT", "FONT")
+_MAX_ZIP_MEMBER_READ_BYTES = 64 * 1024 * 1024
+_MAX_ZIP_GUNZIP_BYTES = 128 * 1024 * 1024
+
+
+def _split_stream_docs(text: str) -> list[dict[str, Any]]:
+    """Split EasyEDA Pro head||body| stream text into DOCHEAD-delimited sections."""
+    sections: list[dict[str, Any]] = []
+    preamble: dict[str, Any] | None = None
+    current: dict[str, Any] | None = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line or "||" not in line:
+            continue
+        head_str, rest = line.split("||", 1)
+        body_str = rest[:-1] if rest.endswith("|") else rest
+        try:
+            head = json.loads(head_str)
+        except json.JSONDecodeError:
+            head = None
+
+        if isinstance(head, dict) and str(head.get("type") or "") == "DOCHEAD":
+            try:
+                body = json.loads(body_str) if body_str.strip() else None
+            except json.JSONDecodeError:
+                body = None
+            if isinstance(body, dict):
+                doc_type = str(body.get("docType") or "").strip() or None
+                uuid = str(body.get("uuid") or "").strip()
+                current = {
+                    "doc_type": doc_type,
+                    "uuid": uuid,
+                    "head_line": line if line.endswith("|") else f"{line}|",
+                    "lines": [],
+                }
+                sections.append(current)
+                continue
+
+        if current is not None:
+            current["lines"].append(line)
+        else:
+            if preamble is None:
+                preamble = {"doc_type": None, "uuid": "", "head_line": "", "lines": []}
+                sections.insert(0, preamble)
+            preamble["lines"].append(line)
+
+    return sections
+
+
+def _override_section_footprint_uuid(sec: dict[str, Any], fp_uuid: str) -> dict[str, Any]:
+    """Return a copy of a FOOTPRINT section with its DOCHEAD uuid rewritten to fp_uuid."""
+    head_line = str(sec.get("head_line") or "")
+    new_head = head_line
+    if "||" in head_line:
+        head_str, rest = head_line.split("||", 1)
+        body_str = rest[:-1] if rest.endswith("|") else rest
+        try:
+            body = json.loads(body_str)
+        except json.JSONDecodeError:
+            body = None
+        if isinstance(body, dict):
+            body["uuid"] = fp_uuid
+            new_head = f"{head_str}||{json.dumps(body, ensure_ascii=False, separators=(',', ':'))}|"
+    return {
+        "doc_type": sec.get("doc_type"),
+        "uuid": fp_uuid,
+        "head_line": new_head,
+        "lines": list(sec.get("lines") or []),
+    }
+
+
+def _extract_pcb_footprint_refs(pcb_sections: list[dict[str, Any]]) -> set[str]:
+    """Extract unique Footprint UUIDs referenced by ATTR records inside PCB sections."""
+    refs: set[str] = set()
+    for sec in pcb_sections:
+        for line in sec.get("lines") or []:
+            if "||" not in line or '"ATTR"' not in line:
+                continue
+            head_str, rest = line.split("||", 1)
+            body_str = rest[:-1] if rest.endswith("|") else rest
+            try:
+                head = json.loads(head_str)
+                body = json.loads(body_str) if body_str.strip() else None
+            except json.JSONDecodeError:
+                continue
+            if (
+                isinstance(head, dict)
+                and head.get("type") == "ATTR"
+                and isinstance(body, dict)
+                and body.get("key") == "Footprint"
+            ):
+                val = str(body.get("value") or "").strip()
+                if val:
+                    refs.add(val)
+    return refs
+
+
+def _gunzip_bounded(raw_bytes: bytes, *, max_bytes: int = _MAX_ZIP_GUNZIP_BYTES) -> bytes | None:
+    """Safely gunzip raw_bytes up to max_bytes, returning None if corrupt or oversized."""
+    try:
+        with gzip.GzipFile(fileobj=io.BytesIO(raw_bytes), mode="rb") as gz:
+            chunks: list[bytes] = []
+            total = 0
+            while True:
+                chunk = gz.read(min(1024 * 1024, max_bytes - total + 1))
+                if not chunk:
+                    break
+                total += len(chunk)
+                if total > max_bytes:
+                    return None
+                chunks.append(chunk)
+            return b"".join(chunks)
+    except (OSError, EOFError, ValueError):
+        return None
+
+
+def _parse_footprint_source_entries(
+    footprint_sources: list[dict[str, str]] | None,
+) -> tuple[list[dict[str, Any]], Counter[str], str]:
+    """Parse getDocumentFootprintSources() items into FOOTPRINT/library sections."""
+    sections_out: list[dict[str, Any]] = []
+    counts: Counter[str] = Counter()
+    first_head = ""
+
+    for idx, item in enumerate(footprint_sources or []):
+        fp_uuid = str(item.get("footprintUuid") or "").strip()
+        doc_src = str(item.get("documentSource") or "")
+        if not doc_src.strip() or "||" not in doc_src:
+            continue
+        if not first_head:
+            first_line = next((ln.strip() for ln in doc_src.splitlines() if ln.strip()), doc_src.strip())
+            first_head = first_line[:120]
+
+        parsed = _split_stream_docs(doc_src)
+        named = [sec for sec in parsed if sec.get("doc_type") is not None]
+        if named:
+            fp_named = [i for i, sec in enumerate(named) if sec.get("doc_type") == "FOOTPRINT"]
+            if len(fp_named) == 1 and fp_uuid:
+                target_idx = fp_named[0]
+                named[target_idx] = _override_section_footprint_uuid(named[target_idx], fp_uuid)
+            for sec in named:
+                counts[str(sec["doc_type"])] += 1
+            sections_out.extend(named)
+            continue
+
+        all_lines = [ln for sec in parsed for ln in (sec.get("lines") or [])]
+        if all_lines:
+            eff_uuid = fp_uuid or f"live_fp_{idx}"
+            synth_body = json.dumps({"docType": "FOOTPRINT", "uuid": eff_uuid}, ensure_ascii=False, separators=(",", ":"))
+            synth_head = f'{{"type":"DOCHEAD","ticket":0}}||{synth_body}|'
+            sections_out.append(
+                {
+                    "doc_type": "FOOTPRINT",
+                    "uuid": eff_uuid,
+                    "head_line": synth_head,
+                    "lines": all_lines,
+                }
+            )
+            counts["FOOTPRINT"] += 1
+
+    return sections_out, counts, first_head
+
+
+def _assemble_live_truth_project(
+    live_root: Path,
+    *,
+    epcb2_source: str | None,
+    footprint_sources: list[dict[str, str]] | None,
+    project_zip_bytes: bytes | None,
+    log: Callable[[str], None] | None = None,
+) -> tuple[Path, dict[str, Any]]:
+    """Combine live epcb2_source, footprint_sources, and project zip into a truth project."""
+    valid_epcb2 = isinstance(epcb2_source, str) and "DOCHEAD" in epcb2_source and "||" in epcb2_source
+    epcb2_secs: list[dict[str, Any]] = []
+    epcb2_counts: Counter[str] = Counter()
+    if valid_epcb2 and isinstance(epcb2_source, str):
+        epcb2_secs = [sec for sec in _split_stream_docs(epcb2_source) if sec.get("doc_type") is not None]
+        for sec in epcb2_secs:
+            epcb2_counts[str(sec["doc_type"])] += 1
+
+    fp_secs, fp_counts, fp_first_head = _parse_footprint_source_entries(footprint_sources)
+
+    proj_extract_dir = live_root / "live_project"
+    proj_extract_usable = False
+    zip_members: list[dict[str, Any]] = []
+    total_zip_members = 0
+    skipped_nested_zips: list[str] = []
+    zip_secs: list[dict[str, Any]] = []
+    zip_counts: Counter[str] = Counter()
+    extracted_epcb2_files: list[Path] = []
+
+    if project_zip_bytes:
+        proj_zip_path = live_root / "live_project.zip"
+        proj_zip_path.write_bytes(project_zip_bytes)
+        try:
+            safe_extract_zip(proj_zip_path, proj_extract_dir)
+            proj_extract_usable = True
+        except UnsafeArchiveError as exc:
+            if valid_epcb2:
+                if log is not None:
+                    log(f"POST /verify-live ignoring non-zip/unsafe project_zip_b64 ({exc}); continuing with other sources")
+            else:
+                raise
+
+    if proj_extract_usable:
+        all_files = sorted(
+            (p for p in proj_extract_dir.rglob("*") if p.is_file()),
+            key=lambda p: p.relative_to(proj_extract_dir).as_posix(),
+        )
+        total_zip_members = len(all_files)
+        for fpath in all_files[:50]:
+            try:
+                fsize = int(fpath.stat().st_size)
+            except OSError:
+                fsize = 0
+            zip_members.append({"name": fpath.relative_to(proj_extract_dir).as_posix(), "size": fsize})
+
+        extracted_epcb2_files = [p for p in all_files if p.suffix.lower() == ".epcb2"]
+        for epcb2_file in extracted_epcb2_files:
+            try:
+                if epcb2_file.stat().st_size > _MAX_ZIP_MEMBER_READ_BYTES:
+                    continue
+                epcb2_txt = epcb2_file.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "DOCHEAD" in epcb2_txt and "||" in epcb2_txt:
+                cand_secs = [sec for sec in _split_stream_docs(epcb2_txt) if sec.get("doc_type") is not None]
+                has_fp = any(sec["doc_type"] == "FOOTPRINT" for sec in cand_secs)
+                has_pcb = any(sec["doc_type"] == "PCB" for sec in cand_secs)
+                if has_fp and has_pcb:
+                    cand_counts: Counter[str] = Counter(str(sec["doc_type"]) for sec in cand_secs)
+                    pcb_secs_fast = [sec for sec in cand_secs if sec["doc_type"] == "PCB"]
+                    fp_uuids_fast = {sec["uuid"] for sec in cand_secs if sec["doc_type"] == "FOOTPRINT" and sec["uuid"]}
+                    pcb_refs_fast = _extract_pcb_footprint_refs(pcb_secs_fast)
+                    diag_fast: dict[str, Any] = {
+                        "mode": "zip_complete",
+                        "zip_members": zip_members,
+                        "total_zip_members": total_zip_members,
+                        "skipped_nested_zips": skipped_nested_zips,
+                        "source_doc_counts": {
+                            "epcb2": dict(epcb2_counts),
+                            "zip": dict(cand_counts),
+                            "footprint_sources": dict(fp_counts),
+                        },
+                        "footprint_sources_count": len(footprint_sources or []),
+                        "fp_first_head": fp_first_head,
+                        "merged_footprints": int(cand_counts.get("FOOTPRINT", 0)),
+                        "merged_devices": int(cand_counts.get("DEVICE", 0)),
+                        "pcb_footprint_refs": sorted(pcb_refs_fast),
+                        "missing_footprints": len(pcb_refs_fast - fp_uuids_fast),
+                    }
+                    if log is not None:
+                        log(
+                            f"POST /verify-live truth-assembly mode={diag_fast['mode']} "
+                            f"footprints={diag_fast['merged_footprints']} devices={diag_fast['merged_devices']} "
+                            f"missing_fp={diag_fast['missing_footprints']} fp_sources={diag_fast['footprint_sources_count']} "
+                            f"zip_members={total_zip_members}"
+                        )
+                    return proj_extract_dir, diag_fast
+
+        for fpath in all_files:
+            rel_name = fpath.relative_to(proj_extract_dir).as_posix()
+            try:
+                if fpath.stat().st_size > _MAX_ZIP_MEMBER_READ_BYTES:
+                    continue
+                raw = fpath.read_bytes()
+            except OSError:
+                continue
+            if raw.startswith((b"PK\x03\x04", b"PK\x05\x06")):
+                skipped_nested_zips.append(rel_name)
+                continue
+            if raw.startswith(b"\x1f\x8b"):
+                gunzipped = _gunzip_bounded(raw, max_bytes=_MAX_ZIP_GUNZIP_BYTES)
+                if gunzipped is None:
+                    continue
+                raw = gunzipped
+            text = raw.decode("utf-8", errors="replace")
+            if "DOCHEAD" in text and "||" in text:
+                f_secs = [sec for sec in _split_stream_docs(text) if sec.get("doc_type") is not None]
+                for sec in f_secs:
+                    zip_counts[str(sec["doc_type"])] += 1
+                zip_secs.extend(f_secs)
+
+    epcb2_pcb = [sec for sec in epcb2_secs if sec["doc_type"] == "PCB"]
+    zip_pcb = [sec for sec in zip_secs if sec["doc_type"] == "PCB"]
+    pcb_secs = epcb2_pcb if epcb2_pcb else zip_pcb
+
+    if not pcb_secs:
+        if isinstance(epcb2_source, str) and epcb2_source.strip() and not valid_epcb2:
+            raise ValueError(
+                "Provided epcb2_source does not look like valid EasyEDA Pro .epcb2 stream text; "
+                "please select your local .eprj3 folder instead."
+            )
+        raise ValueError("Provide 'project_path', 'epcb2_source', or 'project_zip_b64'.")
+
+    # Deduplicate library docs in ascending priority order: epcb2_source < zip < footprint_sources
+    lib_by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    anon_counter = 0
+    for sec in [*epcb2_secs, *zip_secs, *fp_secs]:
+        dtype = str(sec["doc_type"])
+        if dtype == "PCB":
+            continue
+        uuid = str(sec.get("uuid") or "").strip()
+        if not uuid:
+            anon_counter += 1
+            dedup_id = f"__anon_{anon_counter}"
+        else:
+            dedup_id = uuid
+        lib_by_key[(dtype, dedup_id)] = sec
+
+    ordered_lib: list[dict[str, Any]] = []
+    emitted_keys: set[tuple[str, str]] = set()
+    for dtype in _LIVE_TRUTH_LIB_ORDER:
+        for key, sec in lib_by_key.items():
+            if key[0] == dtype:
+                ordered_lib.append(sec)
+                emitted_keys.add(key)
+    for key, sec in lib_by_key.items():
+        if key not in emitted_keys:
+            ordered_lib.append(sec)
+
+    merged_lines: list[str] = []
+    for sec in [*ordered_lib, *pcb_secs]:
+        merged_lines.append(str(sec["head_line"]))
+        merged_lines.extend(str(ln) for ln in (sec.get("lines") or []))
+    merged_text = "\n".join(merged_lines) + "\n"
+
+    if proj_extract_usable and extracted_epcb2_files:
+        p_root, meta_json, _, _ = _resolve_project_and_meta(proj_extract_dir)
+        target_epcb2 = _find_epcb2_file(p_root, meta_json)
+        target_epcb2.write_text(merged_text, encoding="utf-8")
+        result_path = p_root
+    else:
+        live_pcb = live_root / "live_project" / "pcb" / "live.epcb2"
+        live_pcb.parent.mkdir(parents=True, exist_ok=True)
+        live_pcb.write_text(merged_text, encoding="utf-8")
+        result_path = live_pcb
+
+    merged_fp_uuids = {
+        str(sec.get("uuid") or "").strip()
+        for sec in ordered_lib
+        if sec.get("doc_type") == "FOOTPRINT" and str(sec.get("uuid") or "").strip()
+    }
+    merged_footprints = sum(1 for sec in ordered_lib if sec.get("doc_type") == "FOOTPRINT")
+    merged_devices = sum(1 for sec in ordered_lib if sec.get("doc_type") == "DEVICE")
+    pcb_fp_refs = _extract_pcb_footprint_refs(pcb_secs)
+    missing_footprints = len(pcb_fp_refs - merged_fp_uuids)
+
+    diag: dict[str, Any] = {
+        "mode": "merged",
+        "zip_members": zip_members,
+        "total_zip_members": total_zip_members,
+        "skipped_nested_zips": skipped_nested_zips,
+        "source_doc_counts": {
+            "epcb2": dict(epcb2_counts),
+            "zip": dict(zip_counts),
+            "footprint_sources": dict(fp_counts),
+        },
+        "footprint_sources_count": len(footprint_sources or []),
+        "fp_first_head": fp_first_head,
+        "merged_footprints": merged_footprints,
+        "merged_devices": merged_devices,
+        "pcb_footprint_refs": sorted(pcb_fp_refs),
+        "missing_footprints": missing_footprints,
+    }
+    if log is not None:
+        log(
+            f"POST /verify-live truth-assembly mode={diag['mode']} "
+            f"footprints={merged_footprints} devices={merged_devices} "
+            f"missing_fp={missing_footprints} fp_sources={diag['footprint_sources_count']} "
+            f"zip_members={total_zip_members}"
+        )
+    return result_path, diag
+
+
 def _execute_bridge_verification(
     bridge_state: dict[str, Any],
     *,
@@ -964,6 +1406,7 @@ def _execute_bridge_verification(
     overlay_format: str,
     source_mode: str,
     temp_dir_handle: tempfile.TemporaryDirectory[str] | None = None,
+    live_truth_diagnostics: dict[str, Any] | None = None,
 ) -> tuple[int, Path, dict[str, Any]]:
     from .runner import run_verification
 
@@ -999,6 +1442,7 @@ def _execute_bridge_verification(
         agent_report=agent_report,
         report_dir=out_dir,
         source_mode=source_mode,
+        live_truth_diagnostics=live_truth_diagnostics,
     )
 
     evicted: list[tempfile.TemporaryDirectory[str]] = []
@@ -1007,12 +1451,19 @@ def _execute_bridge_verification(
         temp_dirs: list[tempfile.TemporaryDirectory[str]] = bridge_state["temp_dirs"]
         temp_dirs.append(td)
         active_rep = Path(bridge_state["report_dir"]).resolve() if bridge_state.get("report_dir") else None
+        dirs_by_rev: dict[int, str] = bridge_state.setdefault("report_dirs_by_rev", {})
         while len(temp_dirs) > MAX_RETAINED_TEMP_DIRS:
             cand = temp_dirs[0]
             cand_root = Path(cand.name).resolve()
             if active_rep is not None and (active_rep == cand_root or cand_root in active_rep.parents):
                 break
             evicted.append(temp_dirs.pop(0))
+            for old_rev in [
+                rk
+                for rk, rp in list(dirs_by_rev.items())
+                if Path(rp).resolve() == cand_root or cand_root in Path(rp).resolve().parents
+            ]:
+                dirs_by_rev.pop(old_rev, None)
     for old_td in evicted:
         try:
             old_td.cleanup()
@@ -1057,6 +1508,8 @@ class _BridgeHTTPServer(ThreadingHTTPServer):
             cond.notify_all()
             temp_dirs = list(self.bridge_state.get("temp_dirs") or [])
             self.bridge_state["temp_dirs"] = []
+            if isinstance(self.bridge_state.get("report_dirs_by_rev"), dict):
+                self.bridge_state["report_dirs_by_rev"].clear()
         for td in temp_dirs:
             try:
                 td.cleanup()
@@ -1113,7 +1566,7 @@ def _render_bridge_status_html() -> bytes:
       <ol>
         <li>Open EasyEDA Pro -&gt; <code>高级 (Advanced) -&gt; 扩展管理器 (Extension Manager) -&gt; 导入 (Import)</code> and select <code>jlc-fab-verify-inspector.eext</code>.</li>
         <li>Open extension <code>配置 (Configure)</code> and enable <code>显示在顶部菜单</code> and <code>允许外部交互</code>.</li>
-        <li>Open any PCB -&gt; top menu <code>jlc-fab-verify</code> -&gt; click <code>One-Click Export &amp; Verify Current PCB</code> or <code>Toggle Live AI Bridge</code>.</li>
+        <li>Open any PCB -&gt; top menu <code>jlc-fab-verify</code> -&gt; click <code>一键导出并校验当前 PCB</code> or <code>开启 / 关闭 AI 实时联动 (:49635)</code>.</li>
       </ol>
       <div style="margin-top:8px;font-size:12px;color:#94a3b8;">100% local loopback (<code>127.0.0.1</code>); keep this window open while verifying in EasyEDA Pro.</div>
     </div>
@@ -1182,7 +1635,68 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-JLC-Fab-Verify")
+
+    def _log_verbose(self, message: str) -> None:
+        if self.bridge_state.get("verbose"):
+            print(f"[jlc-verify-bridge] {message}", file=sys.stderr, flush=True)
+
+    def _read_exact_body(self, length: int) -> bytes:
+        chunks: list[bytes] = []
+        remaining = length
+        while remaining > 0:
+            part = self.rfile.read(remaining)
+            if not part:
+                raise ValueError(
+                    f"Unexpected EOF while reading request body ({length - remaining}/{length} bytes received)."
+                )
+            chunks.append(part)
+            remaining -= len(part)
+        return b"".join(chunks)
+
+    def _read_chunked_body(self, *, max_bytes: int) -> bytes:
+        buf = bytearray()
+        while True:
+            size_line = self.rfile.readline(65536)
+            if not size_line:
+                raise ValueError("Unexpected EOF while reading chunked request size.")
+            size_token = size_line.split(b";", 1)[0].strip()
+            try:
+                chunk_size = int(size_token, 16)
+            except ValueError as exc:
+                raise ValueError(f"Invalid HTTP chunk size: {size_token!r}") from exc
+            if chunk_size < 0:
+                raise ValueError("Negative HTTP chunk size.")
+            if chunk_size == 0:
+                while True:
+                    trailer = self.rfile.readline(65536)
+                    if not trailer or trailer in (b"\r\n", b"\n"):
+                        break
+                break
+            if len(buf) + chunk_size > max_bytes:
+                raise OverflowError(f"Chunked request body exceeds {max_bytes} bytes.")
+            buf.extend(self._read_exact_body(chunk_size))
+            eol = self.rfile.readline(4)
+            if eol not in (b"\r\n", b"\n"):
+                raise ValueError("Malformed HTTP chunk terminator.")
+        return bytes(buf)
+
+    def _parse_multipart_json_payload(self, raw_ctype: str, raw: bytes) -> dict[str, Any]:
+        header_bytes = f"Content-Type: {raw_ctype}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+        msg = email.parser.BytesParser(policy=email.policy.default).parsebytes(header_bytes + raw)
+        if not msg.is_multipart():
+            raise ValueError("Expected multipart/form-data payload.")
+        for part in msg.iter_parts():
+            if part.get_param("name", header="content-disposition") == "payload":
+                payload_bytes = part.get_payload(decode=True)
+                if payload_bytes is None:
+                    content = part.get_content()
+                    payload_bytes = content.encode("utf-8") if isinstance(content, str) else bytes(content)
+                parsed = json.loads(payload_bytes.decode("utf-8"))
+                if not isinstance(parsed, dict):
+                    raise ValueError("Multipart JSON 'payload' must be an object.")
+                return parsed
+        raise ValueError("Multipart body missing required 'payload' field.")
 
     def _send_bytes(
         self,
@@ -1206,31 +1720,83 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self._send_bytes(status, raw, content_type="application/json; charset=utf-8")
 
-    def _read_json_body(self, *, max_bytes: int = MAX_REQUEST_BODY_BYTES) -> dict[str, Any] | None:
+    def _read_json_body(
+        self,
+        *,
+        max_bytes: int = MAX_REQUEST_BODY_BYTES,
+        allow_empty: bool = False,
+        allow_multipart: bool = False,
+    ) -> dict[str, Any] | None:
         raw_ctype = self.headers.get("Content-Type", "")
         media_type = raw_ctype.split(";", 1)[0].strip().lower()
-        if media_type != "application/json":
+        has_custom_hdr = self.headers.get("X-JLC-Fab-Verify") == "1"
+        is_json = media_type == "application/json"
+        is_multipart = allow_multipart and media_type == "multipart/form-data" and has_custom_hdr
+        if not (is_json or is_multipart):
             self._send_json(
                 HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
                 {"ok": False, "error": "Content-Type must be application/json."},
             )
             return None
-        raw_len = self.headers.get("Content-Length", "0").strip()
+
+        raw_len_hdr = self.headers.get("Content-Length")
+        raw_te_hdr = self.headers.get("Transfer-Encoding")
+        is_chunked = "chunked" in str(raw_te_hdr or "").lower()
         try:
-            length = int(raw_len)
-        except ValueError:
-            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length header."})
+            if is_chunked:
+                raw = self._read_chunked_body(max_bytes=max_bytes)
+            else:
+                raw_len = (raw_len_hdr or "0").strip()
+                try:
+                    length = int(raw_len)
+                except ValueError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid Content-Length header."})
+                    return None
+                if length < 0 or length > max_bytes:
+                    self._send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {"ok": False, "error": f"Request body exceeds {max_bytes} bytes."},
+                    )
+                    return None
+                raw = self._read_exact_body(length) if length > 0 else b""
+        except OverflowError as exc:
+            self._send_json(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, {"ok": False, "error": str(exc)})
             return None
-        if length < 0 or length > max_bytes:
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+            return None
+
+        if len(raw) == 0:
+            if allow_empty:
+                return {}
+            self._log_verbose(
+                f"POST {urllib.parse.urlparse(self.path).path} -> 400 EMPTY_REQUEST_BODY "
+                f"(ctype={media_type!r}, clen={raw_len_hdr!r}, te={raw_te_hdr!r})"
+            )
             self._send_json(
-                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
-                {"ok": False, "error": f"Request body exceeds {max_bytes} bytes."},
+                HTTPStatus.BAD_REQUEST,
+                {
+                    "ok": False,
+                    "code": "EMPTY_REQUEST_BODY",
+                    "error": (
+                        f"Empty request body received (0 bytes). content_type={media_type!r}, "
+                        f"content_length={raw_len_hdr!r}, transfer_encoding={raw_te_hdr!r}."
+                    ),
+                    "debug": {
+                        "raw_bytes": 0,
+                        "content_type": media_type,
+                        "content_length": raw_len_hdr,
+                        "transfer_encoding": raw_te_hdr,
+                    },
+                },
             )
             return None
-        raw = self.rfile.read(length) if length > 0 else b"{}"
+
         try:
+            if is_multipart:
+                return self._parse_multipart_json_payload(raw_ctype, raw)
             parsed = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid JSON body: {exc}"})
             return None
         if not isinstance(parsed, dict):
@@ -1251,6 +1817,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         with self.bridge_state["cond"]:
             payload: dict[str, Any] | None = self.bridge_state.get("payload")
             rep_dir_str: str | None = self.bridge_state.get("report_dir")
+            rep_dirs_by_rev: dict[int, str] = dict(self.bridge_state.get("report_dirs_by_rev") or {})
 
         if route in {"/", "/index.html"}:
             self._send_bytes(
@@ -1303,10 +1870,23 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             if not _SAFE_CROP_NAME_RE.match(crop_name):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid crop filename."})
                 return
-            if not rep_dir_str:
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            target_dir_str = rep_dir_str
+            raw_rev_vals = qs.get("v")
+            if raw_rev_vals:
+                try:
+                    req_rev = int(str(raw_rev_vals[0]).strip())
+                except ValueError:
+                    req_rev = None
+                if req_rev is not None:
+                    if req_rev in rep_dirs_by_rev:
+                        target_dir_str = rep_dirs_by_rev[req_rev]
+                    else:
+                        target_dir_str = None
+            if not target_dir_str:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "No report directory loaded."})
                 return
-            crops_dir = (Path(rep_dir_str) / "crops").resolve()
+            crops_dir = (Path(target_dir_str) / "crops").resolve()
             target = (crops_dir / crop_name).resolve()
             if target.parent != crops_dir or not target.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Crop '{crop_name}' not found."})
@@ -1365,14 +1945,18 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         if origin is not None and _allowed_cors_origin(origin, route=route) is None:
             self._send_json(
                 HTTPStatus.FORBIDDEN,
-                {"ok": False, "error": f"Forbidden Origin for bridge endpoint '{route}'."},
+                {"ok": False, "error": f"Forbidden Origin {origin!r} for bridge endpoint '{route}'."},
             )
             return
         client: EasyEDABridgeClient = self.bridge_state["client"]
         with self.bridge_state["cond"]:
             payload: dict[str, Any] | None = self.bridge_state.get("payload")
         max_bytes = MAX_LIVE_UPLOAD_BODY_BYTES if route == "/verify-live" else MAX_REQUEST_BODY_BYTES
-        body = self._read_json_body(max_bytes=max_bytes)
+        body = self._read_json_body(
+            max_bytes=max_bytes,
+            allow_empty=(route == "/clear"),
+            allow_multipart=True,
+        )
         if body is None:
             return
 
@@ -1561,38 +2145,77 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 raw_proj = str(body.get("project_path") or "").strip()
                 raw_epcb2 = body.get("epcb2_source")
                 raw_proj_zip_b64 = body.get("project_zip_b64")
+                raw_fp_sources = body.get("footprint_sources")
+                fp_sources_clean: list[dict[str, str]] = []
+                if isinstance(raw_fp_sources, list):
+                    for item in raw_fp_sources[:5000]:
+                        if not isinstance(item, dict):
+                            continue
+                        doc_src = item.get("documentSource")
+                        if not isinstance(doc_src, str) or not doc_src.strip():
+                            continue
+                        fp_uuid_val = item.get("footprintUuid")
+                        fp_sources_clean.append(
+                            {
+                                "footprintUuid": fp_uuid_val if isinstance(fp_uuid_val, str) else "",
+                                "documentSource": doc_src,
+                            }
+                        )
+
+                valid_epcb2 = isinstance(raw_epcb2, str) and "DOCHEAD" in raw_epcb2 and "||" in raw_epcb2
+                if raw_proj:
+                    truth_src_kind = "project_path"
+                else:
+                    src_parts: list[str] = []
+                    if raw_proj_zip_b64:
+                        src_parts.append("project_zip")
+                    if fp_sources_clean:
+                        src_parts.append("fp_sources")
+                    if valid_epcb2:
+                        src_parts.append("epcb2")
+                    truth_src_kind = "+".join(src_parts) if src_parts else "none"
+
+                bom_b64_val = body.get("bom_b64")
+                cpl_b64_val = body.get("cpl_b64")
+                self._log_verbose(
+                    f"POST /verify-live variant={variant!r} truth={truth_src_kind} "
+                    f"bom={body.get('bom_filename')!r}({len(bom_b64_val) if isinstance(bom_b64_val, str) else 0}c) "
+                    f"cpl={body.get('cpl_filename')!r}({len(cpl_b64_val) if isinstance(cpl_b64_val, str) else 0}c)"
+                )
+                raw_client_diag = body.get("live_client_diag")
+                if isinstance(raw_client_diag, dict):
+                    try:
+                        diag_snippet = json.dumps(raw_client_diag, ensure_ascii=False)[:500]
+                        self._log_verbose(f"POST /verify-live client-diag={diag_snippet}")
+                    except (TypeError, ValueError):
+                        pass
+
+                proj_path: Path | None = None
+                live_diag: dict[str, Any] | None = None
 
                 if raw_proj:
                     proj_path = Path(raw_proj)
                     if not proj_path.exists():
                         raise ValueError(f"Project path does not exist: {proj_path}")
-                elif isinstance(raw_epcb2, str) and raw_epcb2.strip():
-                    if variant != "default":
-                        raise ValueError(
-                            f"Non-default assembly variant '{variant}' requires a local .eprj3 'project_path' "
-                            "(or 'project_zip_b64') containing .evar definitions; raw active PCB source "
-                            "(.epcb2) does not contain .evar files."
-                        )
-                    if "DOCHEAD" not in raw_epcb2 or "||" not in raw_epcb2:
-                        raise ValueError(
-                            "Provided epcb2_source does not look like valid EasyEDA Pro .epcb2 stream text; "
-                            "please select your local .eprj3 folder instead."
-                        )
-                    live_pcb = live_root / "live_project" / "pcb" / "live.epcb2"
-                    live_pcb.parent.mkdir(parents=True, exist_ok=True)
-                    live_pcb.write_text(raw_epcb2, encoding="utf-8")
-                    proj_path = live_pcb
-                elif raw_proj_zip_b64:
-                    proj_zip_bytes = _decode_base64_field(raw_proj_zip_b64, field_name="project_zip_b64")
-                    proj_zip_path = live_root / "live_project.zip"
-                    proj_zip_path.write_bytes(proj_zip_bytes)
-                    proj_extract_dir = live_root / "live_project"
-                    safe_extract_zip(proj_zip_path, proj_extract_dir)
-                    if not (list(proj_extract_dir.rglob("*.eprj3")) or list(proj_extract_dir.rglob("*.epcb2"))):
-                        raise ValueError("Uploaded project zip contains neither .eprj3 nor .epcb2.")
-                    proj_path = proj_extract_dir
                 else:
-                    raise ValueError("Provide 'project_path', 'epcb2_source', or 'project_zip_b64'.")
+                    proj_zip_bytes: bytes | None = None
+                    if raw_proj_zip_b64:
+                        proj_zip_bytes = _decode_base64_field(raw_proj_zip_b64, field_name="project_zip_b64")
+                    proj_path, live_diag = _assemble_live_truth_project(
+                        live_root,
+                        epcb2_source=raw_epcb2 if isinstance(raw_epcb2, str) else None,
+                        footprint_sources=fp_sources_clean,
+                        project_zip_bytes=proj_zip_bytes,
+                        log=self._log_verbose,
+                    )
+                    if variant != "default":
+                        has_evar = proj_path.is_dir() and bool(list(proj_path.rglob("*.evar")))
+                        if live_diag.get("mode") != "zip_complete" and not has_evar:
+                            raise ValueError(
+                                f"Non-default assembly variant '{variant}' requires a local .eprj3 'project_path' "
+                                "(or 'project_zip_b64') containing .evar definitions; raw active PCB source "
+                                "(.epcb2) does not contain .evar files."
+                            )
 
                 raw_pkg = str(body.get("package_path") or "").strip()
                 if raw_pkg:
@@ -1604,24 +2227,24 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     live_pkg_dir = live_root / "live_pkg"
                     live_pkg_dir.mkdir(parents=True, exist_ok=True)
                     (live_pkg_dir / "Gerber.zip").write_bytes(gerber_bytes)
-                    if body.get("bom_b64"):
+                    if bom_b64_val:
+                        bom_bytes = _decode_base64_field(bom_b64_val, field_name="bom_b64")
                         bom_name = _canonical_live_table_filename(
                             body.get("bom_filename"),
                             kind="bom",
                             default_name="BOM.xlsx",
+                            raw_bytes=bom_bytes,
                         )
-                        (live_pkg_dir / bom_name).write_bytes(
-                            _decode_base64_field(body.get("bom_b64"), field_name="bom_b64")
-                        )
-                    if body.get("cpl_b64"):
+                        (live_pkg_dir / bom_name).write_bytes(bom_bytes)
+                    if cpl_b64_val:
+                        cpl_bytes = _decode_base64_field(cpl_b64_val, field_name="cpl_b64")
                         cpl_name = _canonical_live_table_filename(
                             body.get("cpl_filename"),
                             kind="cpl",
                             default_name="PickAndPlace.csv",
+                            raw_bytes=cpl_bytes,
                         )
-                        (live_pkg_dir / cpl_name).write_bytes(
-                            _decode_base64_field(body.get("cpl_b64"), field_name="cpl_b64")
-                        )
+                        (live_pkg_dir / cpl_name).write_bytes(cpl_bytes)
                     pkg_path = live_pkg_dir
 
                 exit_code, out_dir, enriched = _execute_bridge_verification(
@@ -1633,9 +2256,11 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     overlay_format=overlay_format,
                     source_mode="verify_live",
                     temp_dir_handle=td,
+                    live_truth_diagnostics=live_diag,
                 )
             except (ValueError, RuntimeError, UnsafeArchiveError, OutputPathConflictError, OSError) as exc:
                 td.cleanup()
+                self._log_verbose(f"POST /verify-live -> 400 {exc}")
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
 
@@ -1647,6 +2272,9 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     "status": enriched.get("status"),
                     "finding_count": len(enriched.get("findings") or []),
                 },
+            )
+            self._log_verbose(
+                f"POST /verify-live -> 200 status={enriched.get('status')} findings={len(enriched.get('findings') or [])}"
             )
             self._send_json(
                 HTTPStatus.OK,
@@ -1719,6 +2347,7 @@ def create_bridge_server(
     host: str = "127.0.0.1",
     port: int = DEFAULT_BRIDGE_PORT,
     gateway_url: str | None = None,
+    verbose: bool = False,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only companion HTTP server for report.html / MCP / .eext <-> EasyEDA Pro."""
     safe_host = _validate_loopback_host(host)
@@ -1740,9 +2369,11 @@ def create_bridge_server(
     lock = threading.Lock()
     bridge_state: dict[str, Any] = {
         "client": client,
+        "verbose": bool(verbose),
         "payload": payload,
         "agent_report": agent_report,
         "report_dir": str(report_dir) if report_dir is not None else None,
+        "report_dirs_by_rev": ({1: str(report_dir)} if report_dir is not None else {}),
         "report_rev": 1 if payload is not None else 0,
         "last_run_mode": "static" if payload is not None else None,
         "lock": lock,
@@ -1824,6 +2455,14 @@ def build_eext_package(extension_dir: Path, out_path: Path) -> Path:
             raise ValueError(f"extension.json missing required field: {req_key!r}")
 
     js_source = entry_src_path.read_text(encoding="utf-8")
+    if "var edaEsbuildExportName" not in js_source:
+        raise ValueError(
+            "extension entry src/index.js must expose EasyEDA Pro IIFE global 'var edaEsbuildExportName'."
+        )
+    if "Object.defineProperty(exports" in js_source or re.search(r"(?m)^\s*exports\.", js_source):
+        raise ValueError(
+            "extension entry src/index.js must not use CommonJS 'exports' assignments."
+        )
     exported_names = _extract_exported_js_names(js_source)
     header_menus = manifest.get("headerMenus") or {}
     register_fns: list[str] = []
@@ -1846,6 +2485,15 @@ def build_eext_package(extension_dir: Path, out_path: Path) -> Path:
         _write_zip_entry(zf, "dist/index.js", entry_src_path.read_bytes())
         _write_zip_entry(zf, "iframe/index.html", iframe_path.read_bytes())
         _write_zip_entry(zf, "images/logo.png", logo_path.read_bytes())
+        for doc_name in ("README.md", "CHANGELOG.md", "LICENSE"):
+            doc_path = ext_dir / doc_name
+            if doc_path.is_file():
+                _write_zip_entry(zf, doc_name, doc_path.read_bytes())
+        locales_dir = ext_dir / "locales"
+        if locales_dir.is_dir():
+            for locale_file in sorted(locales_dir.glob("*.json")):
+                if locale_file.is_file():
+                    _write_zip_entry(zf, f"locales/{locale_file.name}", locale_file.read_bytes())
     return out_file
 
 
@@ -1945,6 +2593,7 @@ def main(argv: list[str] | None = None) -> int:
                     host=args.host,
                     port=args.port,
                     gateway_url=args.gateway_url,
+                    verbose=True,
                 )
             except OSError as exc:
                 winerr = getattr(exc, "winerror", None)

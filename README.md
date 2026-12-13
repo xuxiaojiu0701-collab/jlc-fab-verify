@@ -73,7 +73,7 @@ flowchart LR
 - **交互式离线 `report.html` 工作台**（[html_report.py](src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 双面 SVG 交互视口内嵌对齐的 1-bit Gerber 铜皮叠图、滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐（含 `Copper`）、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端 `.eext` / Gateway 联动跳转。
 - **EasyEDA Pro 客户端三模式联动**（[eda_bridge.py](src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](extensions/easyeda-pro/README.md)）：
   - **Mode A — 离线只读 JSON 核查**：零本地服务，在 EasyEDA Pro 导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.2.0`），直接载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
-  - **Mode B — 客户端一键实检与 `.evar` 变体校对**：搭配本地免 Python 单文件 `jlc-verify-bridge.exe`（默认 `http://127.0.0.1:49635/` 状态面板），在 EasyEDA Pro 顶部菜单点击 **One-Click Export & Verify Current PCB** 即刻只读导出 Gerber/BOM/CPL 实检，或选择外部工程/变体压缩包运行全量校验、预览高清铜皮裁剪图并一键 **Copy AI Fix Prompt**。
+  - **Mode B — 客户端一键实检与 `.evar` 变体校对**：搭配本地免 Python 单文件 `jlc-verify-bridge.exe`（默认 `http://127.0.0.1:49635/` 状态面板），在 EasyEDA Pro 顶部菜单点击 **一键导出并校验当前 PCB** 即刻只读导出 Gerber/BOM/CPL 实检，或在 **打开制造验证面板...** 中选择外部工程/变体压缩包运行全量校验、预览高清铜皮裁剪图并一键 **复制 AI 修复提示词**。
   - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` 双向闭环**：AI 编程助手调用 `jlc-verify-mcp` 时自动同步结果到活跃网桥，`locate_finding_in_easyeda` 优先经由已连接的 `.eext` 实时高亮居中画布（离线时回退至 `Run API Gateway` 或确定性只读 JS）。
 
 ---

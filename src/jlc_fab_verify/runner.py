@@ -297,7 +297,26 @@ def run_verification(
                 }
             )
 
-        if not getattr(parsed_fab, "copper_ops_by_layer", {}):
+        skip_pad_dependent = bool(design_truth.get("components")) and not bool(design_truth.get("pads"))
+        if skip_pad_dependent:
+            n_components = len(design_truth.get("components") or [])
+            for cname in ("drill", "pad_mask", "stencil", "connectivity"):
+                degraded_checks.append(
+                    {
+                        "check_name": cname,
+                        "reason": (
+                            f"Design truth has {n_components} components but 0 footprint pads "
+                            "(footprint definitions missing from supplied PCB source); "
+                            "pad-dependent check skipped to avoid false positives."
+                        ),
+                        "affected_files": [],
+                        "fallback_applied": (
+                            "truth_incomplete_footprints: provide the full .eprj3 project folder "
+                            "for complete verification."
+                        ),
+                    }
+                )
+        elif not getattr(parsed_fab, "copper_ops_by_layer", {}):
             degraded_checks.append(
                 {
                     "check_name": "connectivity",
@@ -306,21 +325,26 @@ def run_verification(
                     "fallback_applied": "Skipped raster connectivity check.",
                 }
             )
-        else:
+        if not skip_pad_dependent and getattr(parsed_fab, "copper_ops_by_layer", {}):
             raster_coarse_um = check_connectivity.DEFAULT_COARSE_UM_PER_PX
             raster_fine_um = check_connectivity.DEFAULT_FINE_UM_PER_PX
             fab_bundle["raster_coarse_um_per_px"] = raster_coarse_um
             fab_bundle["raster_fine_um_per_px"] = raster_fine_um
 
-        for mod in (
-            check_outline,
-            check_drill,
-            check_pad_mask,
-            check_stencil,
-            check_cpl,
-            check_bom_cpl,
-            check_connectivity,
-        ):
+        check_modules = (
+            (check_outline, check_cpl, check_bom_cpl)
+            if skip_pad_dependent
+            else (
+                check_outline,
+                check_drill,
+                check_pad_mask,
+                check_stencil,
+                check_cpl,
+                check_bom_cpl,
+                check_connectivity,
+            )
+        )
+        for mod in check_modules:
             raw_findings.extend(mod.run_check(design_truth, fab_bundle))
 
     # Apply --strict promotion BEFORE deterministic sort & renumber

@@ -47,6 +47,7 @@ BRIDGE_HIDDEN_IMPORTS = (
     "jlc_fab_verify.copper_render",
     "jlc_fab_verify.eda_bridge",
     "jlc_fab_verify.exit_codes",
+    "jlc_fab_verify.explain_zh",
     "jlc_fab_verify.fab_parser",
     "jlc_fab_verify.html_report",
     "jlc_fab_verify.runner",
@@ -201,16 +202,16 @@ def assemble_release_bundle(
        [x] 允许外部交互 (Allow External Interaction)
 
 3. Open any PCB -> top menu `jlc-fab-verify`:
-   - One-Click Export & Verify Current PCB (一键导出并校验当前 PCB)
-   - Open Verification Inspector... (查看铜皮证据图与 AI 修复提示词)
-   - Toggle Live AI Bridge (:49635) (与 AI MCP 实时双向联动高亮)
+   - 一键导出并校验当前 PCB (One-Click Export & Verify Current PCB)
+   - 打开制造验证面板... (查看铜皮证据图与 AI 修复提示词)
+   - 开启 / 关闭 AI 实时联动 (:49635) (与 AI MCP 实时双向联动高亮)
 
 快速上手（中文）
 ----------------
 1. 双击运行 `{exe_path.name}`（无需安装 Python，自动监听本机回环地址 127.0.0.1:49635）。
 2. 在嘉立创 EDA 专业版「高级 -> 扩展管理器 -> 导入」安装 `{eext_path.name}`。
 3. 在扩展「配置」中勾选「显示在顶部菜单」与「允许外部交互」。
-4. 打开 PCB -> 顶部菜单 `jlc-fab-verify` -> 点击「One-Click Export & Verify Current PCB」即可一键实检。
+4. 打开 PCB -> 顶部菜单 `jlc-fab-verify` -> 点击「一键导出并校验当前 PCB」即可一键实检。
 
 Security & Privacy
 ------------------

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import http.client
 import io
 import json
 import os
@@ -495,11 +496,66 @@ globalThis.eda = {{
             self.assertTrue(built.is_file())
             with zipfile.ZipFile(built, "r") as zf:
                 names = set(zf.namelist())
-                self.assertEqual(names, {"extension.json", "dist/index.js", "iframe/index.html", "images/logo.png"})
+                self.assertEqual(
+                    names,
+                    {
+                        "extension.json",
+                        "dist/index.js",
+                        "iframe/index.html",
+                        "images/logo.png",
+                        "README.md",
+                        "locales/en.json",
+                        "locales/zh-Hans.json",
+                    },
+                )
                 manifest = json.loads(zf.read("extension.json").decode("utf-8"))
                 self.assertEqual(manifest["name"], "jlc-fab-verify-inspector")
+                readme_txt = zf.read("README.md").decode("utf-8")
+                self.assertIn("一键导出并校验当前 PCB", readme_txt)
+                self.assertIn("允许外部交互", readme_txt)
+                zh_locale = json.loads(zf.read("locales/zh-Hans.json").decode("utf-8"))
+                self.assertIn("一键导出并校验当前 PCB", zh_locale)
                 png_bytes = zf.read("images/logo.png")
                 self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+
+                node = shutil.which("node")
+                if node:
+                    dist_js = zf.read("dist/index.js").decode("utf-8")
+                    reg_fns = sorted(
+                        {
+                            item["registerFn"]
+                            for ctx in (manifest.get("headerMenus") or {}).values()
+                            for grp in ctx
+                            for item in (grp.get("menuItems") or [])
+                            if item.get("registerFn")
+                        }
+                    )
+                    vm_check = f"""
+const fs = require('fs');
+const vm = require('vm');
+const assert = require('assert');
+const code = fs.readFileSync(0, 'utf8');
+const sandbox = {{
+  Object, Number, String, Boolean, Array, Set, JSON, Error, Math, RegExp, Uint8Array, ArrayBuffer, Buffer,
+  setTimeout, clearTimeout, URL, TextDecoder, TextEncoder, btoa, atob, console,
+}};
+sandbox.globalThis = sandbox;
+vm.runInNewContext(code, sandbox);
+assert.ok(sandbox.edaEsbuildExportName && typeof sandbox.edaEsbuildExportName === 'object');
+for (const fnName of {json.dumps(reg_fns)}) {{
+  assert.strictEqual(typeof sandbox.edaEsbuildExportName[fnName], 'function', 'Missing menu handler ' + fnName);
+}}
+console.log(JSON.stringify({{ ok: true, exported: {json.dumps(reg_fns)}.length }}));
+"""
+                    vm_proc = subprocess.run(
+                        [node, "-e", vm_check],
+                        input=dist_js.encode("utf-8"),
+                        capture_output=True,
+                        check=True,
+                    )
+                    vm_res = json.loads(vm_proc.stdout.decode("utf-8"))
+                    self.assertTrue(vm_res["ok"])
+                    self.assertGreaterEqual(vm_res["exported"], 5)
 
             # Verify Board-A verify_findings + agent_report under Node.js extension module
             out_a = base / "board_a_all"
@@ -570,6 +626,9 @@ const ext = require({ext_js_path});
   const rep1 = await ext.loadFindingsFile(false);
   assert.strictEqual(rep1.source_type, 'verify_findings');
   assert.ok(rep1.findings.length >= 2);
+  assert.strictEqual(rep1._panel_seq, 1);
+  assert.ok(typeof rep1._panel_uid === 'string' && rep1._panel_uid.length > 0);
+  assert.strictEqual(typeof ext.getBridgeHealth, 'function');
   const locRes = await busServices['jlc_fab_verify.locate'](rep1.findings[0]);
   assert.strictEqual(locRes.readOnly, true);
   assert.strictEqual(locRes.markerCreated, true);
@@ -579,6 +638,54 @@ const ext = require({ext_js_path});
   const rep2 = await ext.loadFindingsFile(false);
   assert.strictEqual(rep2.source_type, 'agent_report');
   assert.ok(rep2.findings.length >= 2);
+  assert.ok(rep2._panel_seq > rep1._panel_seq);
+  assert.ok(typeof rep2._panel_uid === 'string' && rep2._panel_uid.length > 0);
+  assert.notStrictEqual(rep1._panel_uid, rep2._panel_uid);
+
+  const topicsBeforeReopen = busPublished.length;
+  await ext.openVerifyPanel();
+  assert.ok(busPublished.length > topicsBeforeReopen);
+  assert.strictEqual(busPublished[busPublished.length - 1][0], 'jlc_fab_verify.reportLoaded');
+
+  // Verify normalizeReportPayload preserves zh_summary, degraded_checks, report_rev, and live_truth_diagnostics
+  const normBridge = ext.normalizeReportPayload({{
+    status: 'pass',
+    variant: 'default',
+    layer_count: 4,
+    report_rev: 7,
+    zh_summary: '基础检查通过（因缺少封装焊盘，4 项深度检查已跳过）。',
+    degraded_checks: [{{ check_name: 'drill', fallback_applied: 'truth_incomplete_footprints' }}],
+    live_truth_diagnostics: {{ mode: 'epcb2_only', missing_footprints: 3 }},
+    findings: [],
+  }});
+  assert.strictEqual(normBridge.report_rev, 7);
+  assert.strictEqual(normBridge.zh_summary, '基础检查通过（因缺少封装焊盘，4 项深度检查已跳过）。');
+  assert.strictEqual(normBridge.degraded_checks.length, 1);
+  assert.strictEqual(normBridge.degraded_checks[0].check_name, 'drill');
+  assert.strictEqual(normBridge.live_truth_diagnostics.mode, 'epcb2_only');
+  assert.strictEqual(normBridge.live_truth_diagnostics.missing_footprints, 3);
+
+  const normSummaryFallback = ext.normalizeReportPayload({{
+    summary: {{
+      status: 'pass',
+      degraded_checks: [{{ check_name: 'connectivity', fallback_applied: 'truth_incomplete_footprints' }}],
+    }},
+    findings: [],
+  }});
+  assert.strictEqual(normSummaryFallback.degraded_checks.length, 1);
+  assert.strictEqual(normSummaryFallback.degraded_checks[0].check_name, 'connectivity');
+
+  const normAgentMeta = ext.normalizeReportPayload({{
+    report_type: 'jlc_fab_verify_agent_report',
+    verdict: 'PASS',
+    board: {{ variant: 'default', layer_count: 2 }},
+    zh_summary: 'Agent 摘要透传验证。',
+    degraded_checks: [{{ check_name: 'pad_mask', fallback_applied: 'truth_incomplete_footprints' }}],
+    root_cause_groups: [],
+  }});
+  assert.strictEqual(normAgentMeta.zh_summary, 'Agent 摘要透传验证。');
+  assert.strictEqual(normAgentMeta.degraded_checks.length, 1);
+  assert.strictEqual(normAgentMeta.degraded_checks[0].check_name, 'pad_mask');
 
   const clrRes = await busServices['jlc_fab_verify.clear']();
   assert.strictEqual(clrRes.readOnly, true);
@@ -851,6 +958,14 @@ const ext = require({ext_js_path});
             self.assertEqual(live_res["report"]["source_mode"], "verify_live")
             self.assertEqual(len(live_res["report"]["findings"]), 0)
 
+            # Historical crop_url (?v=1 from Step 2 FAIL run) stays servable after newer PASS run!
+            with urllib.request.urlopen(f"{br_url}{crop_url}", timeout=5.0) as old_cresp:
+                self.assertEqual(int(old_cresp.status), 200)
+                self.assertTrue(old_cresp.read().startswith(b"\x89PNG\r\n\x1a\n"))
+            crop_base = crop_url.split("?", 1)[0]
+            st_missing_rev, _ = _http_json(f"{br_url}{crop_base}?v=999")
+            self.assertEqual(st_missing_rev, 404)
+
             st_bad_src, bad_src_res = _http_json(
                 f"{br_url}/verify-live",
                 method="POST",
@@ -1027,13 +1142,24 @@ const ext = require({ext_js_path});
   const loadedSingle = await ext.loadFindingsFile(false);
   assert.strictEqual(loadedSingle.status, 'pass');
 
-  const polled = await ext.pollBridgeEventsOnce({json.dumps(br_url)}, 0);
-  assert.strictEqual(polled.ok, true);
-  assert.strictEqual(mutated, false);
+            const polled = await ext.pollBridgeEventsOnce({json.dumps(br_url)}, 0);
+            assert.strictEqual(polled.ok, true);
+            const cropDataUri = await ext.fetchCropDataUri(repExt.findings[0].crop_url, {json.dumps(br_url)});
+            assert.ok(cropDataUri.startsWith('data:image/png;base64,'));
+            assert.strictEqual(mutated, false);
   console.log(JSON.stringify({{ ok: true, polledSeq: polled.seq, findings: repExt.findings.length }}));
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
-                proc = subprocess.run([node, "-e", node_script], capture_output=True, check=True)
+                with tempfile.TemporaryDirectory() as node_tmp:
+                    js_file = Path(node_tmp) / "run_node_test.js"
+                    js_file.write_text(node_script, encoding="utf-8")
+                    proc = subprocess.run([node, str(js_file)], capture_output=True, check=False)
+                if proc.returncode != 0:
+                    raise AssertionError(
+                        f"Node test failed (exit={proc.returncode}):\n"
+                        f"STDOUT: {proc.stdout.decode('utf-8', errors='replace')}\n"
+                        f"STDERR: {proc.stderr.decode('utf-8', errors='replace')}"
+                    )
                 node_res = json.loads(proc.stdout.decode("utf-8"))
                 self.assertTrue(node_res["ok"])
                 self.assertGreaterEqual(node_res["findings"], 1)
@@ -1253,6 +1379,17 @@ const ext = require({ext_js_path});
             self.assertEqual(cm_403.exception.code, 403)
             self.assertIsNone(cm_403.exception.headers.get("Access-Control-Allow-Origin"))
 
+            # Origin: https://pro.lceda.cn is allowed on /variants
+            req_lceda_var = urllib.request.Request(
+                f"{br_url}/variants",
+                data=json.dumps({"project_path": str(BOARD_C_DIR / "project")}).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Origin": "https://pro.lceda.cn"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_lceda_var, timeout=2.0) as resp_lceda:
+                self.assertEqual(int(resp_lceda.status), 200)
+                self.assertEqual(resp_lceda.headers.get("Access-Control-Allow-Origin"), "https://pro.lceda.cn")
+
             # Origin: https://evil.example blocked on POST /locate with 403
             req_evil_loc = urllib.request.Request(
                 f"{br_url}/locate",
@@ -1289,13 +1426,14 @@ const ext = require({ext_js_path});
             bridge_srv.server_close()
             th.join(timeout=2.0)
 
-        # 4. Node.js .eext non-string callback guard + rapid stop/start epoch cancellation + committed .eext parity
+        # 4. Node.js .eext non-string callback guard + rapid stop/start epoch cancellation + top-menu error toast + committed .eext parity
         node = shutil.which("node")
         if node:
             ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
             node_test = f"""
 const assert = require('assert');
 let abortedCount = 0;
+const toasts = [];
 globalThis.AbortController = class {{
   constructor() {{ this.signal = {{ aborted: false }}; }}
   abort() {{ this.signal.aborted = true; abortedCount += 1; }}
@@ -1305,7 +1443,16 @@ globalThis.fetch = async (_url, opts) => new Promise((_resolve, reject) => {{
 }});
 globalThis.eda = {{
   sys_MessageBus: {{ rpcService: () => {{}}, publish: () => {{}} }},
-  sys_Message: {{ showToastMessage: () => {{}} }},
+  sys_Message: {{ showToastMessage: (msg, type, sec) => {{ toasts.push({{ msg, type, sec }}); }} }},
+  pcb_ManufactureData: {{
+    getGerberFile: async () => new Uint8Array([80, 75, 3, 4]),
+  }},
+  sys_FileManager: {{
+    getDocumentSource: async () => 'DOCHEAD||{{}}',
+  }},
+  sys_ClientUrl: {{
+    request: async () => {{ throw new Error('ECONNREFUSED 127.0.0.1:49635'); }},
+  }},
 }};
 const ext = require({ext_js_path});
 (async () => {{
@@ -1315,7 +1462,14 @@ const ext = require({ext_js_path});
   const st2 = await ext.toggleBridgeLink({{ clickEvent: true }});
   assert.strictEqual(st2.running, false);
   assert.ok(abortedCount >= 1);
-  console.log(JSON.stringify({{ ok: true, abortedCount }}));
+
+  const menuRes = await ext.verifyCurrentPcbLive();
+  assert.strictEqual(menuRes.ok, false);
+  assert.ok(menuRes.error);
+  const errToast = toasts.find((t) => t.type === 'error');
+  assert.ok(errToast, 'Expected error toast on top-menu failure');
+  assert.ok(errToast.sec >= 1 && errToast.sec <= 15, 'Toast duration must be in seconds, got ' + errToast.sec);
+  console.log(JSON.stringify({{ ok: true, abortedCount, toastSec: errToast.sec }}));
 }})().catch((e) => {{ console.error(e); process.exit(1); }});
 """
             proc = subprocess.run([node, "-e", node_test], capture_output=True, check=True)
@@ -1326,6 +1480,341 @@ const ext = require({ext_js_path});
             build_eext_package(EXT_DIR, fresh_eext)
             committed_eext = EXT_DIR / "jlc-fab-verify-inspector.eext"
             self.assertEqual(committed_eext.read_bytes(), fresh_eext.read_bytes())
+
+    def test_real_device_http_transports_and_eext_live_export_fallbacks(self) -> None:
+        from jlc_fab_verify.eda_bridge import _canonical_live_table_filename
+
+        sha_b = compute_path_sha256(BOARD_B_DIR)
+        with zipfile.ZipFile(BOARD_B_DIR / "fab_clean.zip", "r") as zf:
+            names = zf.namelist()
+            gname = next(n for n in names if n.lower().endswith(".zip"))
+            bname = next(n for n in names if "bom" in n.lower() and n.lower().endswith((".xlsx", ".csv")))
+            cname = next(n for n in names if ("cpl" in n.lower() or "pickandplace" in n.lower()) and n.lower().endswith((".csv", ".xlsx")))
+            bom_raw_bytes = zf.read(bname)
+            cpl_raw_bytes = zf.read(cname)
+            gerber_b64 = base64.b64encode(zf.read(gname)).decode("ascii")
+            bom_b64 = base64.b64encode(bom_raw_bytes).decode("ascii")
+            cpl_b64 = base64.b64encode(cpl_raw_bytes).decode("ascii")
+
+        # Unit checks: extensionless, mismatched, Chinese, and unsafe filenames
+        self.assertEqual(
+            _canonical_live_table_filename("PickAndPlace_live", kind="cpl", default_name="PickAndPlace.csv", raw_bytes=cpl_raw_bytes),
+            "PickAndPlace_live.csv",
+        )
+        self.assertEqual(
+            _canonical_live_table_filename("BOM_live", kind="bom", default_name="BOM.xlsx", raw_bytes=bom_raw_bytes),
+            "BOM_live.xlsx",
+        )
+        self.assertEqual(
+            _canonical_live_table_filename("BOM_live.xlsx", kind="bom", default_name="BOM.xlsx", raw_bytes=b"Designator,Comment\nC1,100nF\n"),
+            "BOM_live.csv",
+        )
+        self.assertEqual(
+            _canonical_live_table_filename("PickAndPlace_live", kind="cpl", default_name="PickAndPlace.csv", raw_bytes=bom_raw_bytes),
+            "PickAndPlace_live.xlsx",
+        )
+        self.assertEqual(
+            _canonical_live_table_filename("PickAndPlace_live.txt", kind="cpl", default_name="PickAndPlace.csv", raw_bytes=cpl_raw_bytes),
+            "PickAndPlace_live.csv",
+        )
+        self.assertEqual(
+            _canonical_live_table_filename("物料清单", kind="bom", default_name="BOM.xlsx", raw_bytes=bom_raw_bytes),
+            "BOM_live.xlsx",
+        )
+        self.assertEqual(
+            _canonical_live_table_filename("坐标文件", kind="cpl", default_name="PickAndPlace.csv", raw_bytes=cpl_raw_bytes),
+            "PickAndPlace_live.csv",
+        )
+        with self.assertRaises(ValueError):
+            _canonical_live_table_filename("evil.exe", kind="cpl", default_name="PickAndPlace.csv", raw_bytes=cpl_raw_bytes)
+        with self.assertRaises(ValueError):
+            _canonical_live_table_filename("../evil.csv", kind="cpl", default_name="PickAndPlace.csv", raw_bytes=cpl_raw_bytes)
+
+        epcb2_txt = (BOARD_B_DIR / "project" / "pcb" / "PCB1.epcb2").read_text(encoding="utf-8")
+        live_payload_bytes = json.dumps(
+            {
+                "variant": "default",
+                "overlay_format": "none",
+                "epcb2_source": epcb2_txt,
+                "gerber_zip_b64": gerber_b64,
+                "bom_filename": Path(bname).name,
+                "bom_b64": bom_b64,
+                "cpl_filename": Path(cname).name,
+                "cpl_b64": cpl_b64,
+            }
+        ).encode("utf-8")
+
+        bridge_srv = create_bridge_server(host="127.0.0.1", port=0)
+        port = bridge_srv.server_port
+        br_url = f"http://127.0.0.1:{port}"
+        th = threading.Thread(target=bridge_srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            # 1. CORS preflight advertises X-JLC-Fab-Verify
+            opt_req = urllib.request.Request(
+                f"{br_url}/verify-live",
+                headers={"Origin": "https://pro.lceda.cn", "Access-Control-Request-Method": "POST"},
+                method="OPTIONS",
+            )
+            with urllib.request.urlopen(opt_req, timeout=5.0) as opt_resp:
+                self.assertEqual(int(opt_resp.status), 204)
+                allow_hdrs = opt_resp.headers.get("Access-Control-Allow-Headers") or ""
+                self.assertIn("X-JLC-Fab-Verify", allow_hdrs)
+
+            # 2. Transfer-Encoding: chunked POST (no Content-Length header) succeeds
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30.0)
+            try:
+                conn.putrequest("POST", "/verify-live")
+                conn.putheader("Host", f"127.0.0.1:{port}")
+                conn.putheader("Content-Type", "application/json")
+                conn.putheader("Transfer-Encoding", "chunked")
+                conn.endheaders()
+                chunk_sz = 256 * 1024
+                for idx in range(0, len(live_payload_bytes), chunk_sz):
+                    part = live_payload_bytes[idx : idx + chunk_sz]
+                    conn.send(f"{len(part):x}\r\n".encode("ascii") + part + b"\r\n")
+                conn.send(b"0\r\n\r\n")
+                chunk_resp = conn.getresponse()
+                chunk_body = json.loads(chunk_resp.read().decode("utf-8"))
+                self.assertEqual(chunk_resp.status, 200)
+                self.assertTrue(chunk_body["ok"])
+                self.assertEqual(chunk_body["report"]["status"], "pass")
+                self.assertEqual(chunk_body["report"]["findings"], [])
+            finally:
+                conn.close()
+
+            # 3. multipart/form-data CSRF guard (415 without custom header, 200 with X-JLC-Fab-Verify: 1)
+            boundary = "----JlcVerifyTestBoundary98765"
+            mp_small_body = (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="payload"; filename="payload.json"\r\n'
+                f"Content-Type: application/json\r\n\r\n{{}}\r\n--{boundary}--\r\n"
+            ).encode("utf-8")
+            mp_body = (
+                f"--{boundary}\r\n"
+                f'Content-Disposition: form-data; name="payload"; filename="payload.json"\r\n'
+                f"Content-Type: application/json\r\n\r\n"
+            ).encode("utf-8") + live_payload_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+
+            req_mp_no_hdr = urllib.request.Request(
+                f"{br_url}/verify-live",
+                data=mp_small_body,
+                headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_mp_415:
+                urllib.request.urlopen(req_mp_no_hdr, timeout=5.0)
+            self.assertEqual(cm_mp_415.exception.code, 415)
+
+            req_mp_ok = urllib.request.Request(
+                f"{br_url}/verify-live",
+                data=mp_body,
+                headers={
+                    "Content-Type": f"multipart/form-data; boundary={boundary}",
+                    "X-JLC-Fab-Verify": "1",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req_mp_ok, timeout=30.0) as mp_resp:
+                self.assertEqual(int(mp_resp.status), 200)
+                mp_res = json.loads(mp_resp.read().decode("utf-8"))
+                self.assertEqual(mp_res["report"]["status"], "pass")
+
+            # 4. Empty 0-byte POST rejected on /verify-live with EMPTY_REQUEST_BODY, allowed on /clear
+            req_empty_live = urllib.request.Request(
+                f"{br_url}/verify-live",
+                data=b"",
+                headers={"Content-Type": "application/json", "Content-Length": "0"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_empty:
+                urllib.request.urlopen(req_empty_live, timeout=5.0)
+            self.assertEqual(cm_empty.exception.code, 400)
+            empty_err = json.loads(cm_empty.exception.read().decode("utf-8"))
+            self.assertEqual(empty_err["code"], "EMPTY_REQUEST_BODY")
+            self.assertEqual(empty_err["debug"]["raw_bytes"], 0)
+
+            # 4b. Extensionless live BOM/CPL filenames (as returned by EasyEDA Pro File.name) succeed over HTTP
+            extless_bytes = json.dumps(
+                {
+                    "variant": "default",
+                    "overlay_format": "none",
+                    "epcb2_source": epcb2_txt,
+                    "gerber_zip_b64": gerber_b64,
+                    "bom_filename": "BOM_live",
+                    "bom_b64": bom_b64,
+                    "cpl_filename": "PickAndPlace_live",
+                    "cpl_b64": cpl_b64,
+                }
+            ).encode("utf-8")
+            req_extless = urllib.request.Request(
+                f"{br_url}/verify-live",
+                data=extless_bytes,
+                headers={"Content-Type": "application/json", "X-JLC-Fab-Verify": "1"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_extless, timeout=30.0) as extless_resp:
+                self.assertEqual(int(extless_resp.status), 200)
+                extless_res = json.loads(extless_resp.read().decode("utf-8"))
+                self.assertEqual(extless_res["report"]["status"], "pass")
+                self.assertEqual(extless_res["report"]["findings"], [])
+
+            req_empty_clear = urllib.request.Request(
+                f"{br_url}/clear",
+                data=b"",
+                headers={"Content-Type": "application/json", "Content-Length": "0"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_empty_clear, timeout=20.0) as clr_resp:
+                self.assertEqual(int(clr_resp.status), 200)
+                self.assertTrue(json.loads(clr_resp.read().decode("utf-8"))["ok"])
+
+            # 5. Node.js self-healing transport fallback + exportLiveBundle footprint/project fallback
+            node = shutil.which("node")
+            if node:
+                ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
+                fab_b_zip = json.dumps(str((BOARD_B_DIR / "fab_clean.zip").resolve()))
+                pcb1_path = json.dumps(str((BOARD_B_DIR / "project" / "pcb" / "PCB1.epcb2").resolve()))
+                bom_b_b64 = json.dumps(bom_b64)
+                cpl_b_b64 = json.dumps(cpl_b64)
+                node_script = f"""
+const fs = require('fs');
+const assert = require('assert');
+const realFetch = globalThis.fetch;
+const attemptLog = [];
+let clientMode = 'drop-string-allow-blob';
+
+globalThis.eda = {{
+  sys_MessageBus: {{ rpcService: () => {{}}, publish: () => {{}} }},
+  sys_Message: {{ showToastMessage: () => {{}} }},
+  pcb_ManufactureData: {{
+    getGerberFile: async () => fs.readFileSync({fab_b_zip}),
+  }},
+  sys_FileManager: {{
+    getDocumentSource: async () => fs.readFileSync({pcb1_path}, 'utf8'),
+  }},
+  sys_ClientUrl: {{
+    request: async (url, method, data, opts) => {{
+      const hdrs = (opts && opts.headers) || {{}};
+      if (clientMode === 'drop-string-allow-blob') {{
+        if (typeof data === 'string') {{
+          attemptLog.push('drop-string');
+          return await realFetch(url, {{ method, headers: hdrs, body: '' }});
+        }}
+        if (data && typeof Blob !== 'undefined' && data instanceof Blob && !(typeof FormData !== 'undefined' && data instanceof FormData)) {{
+          attemptLog.push('send-blob');
+          const ab = await data.arrayBuffer();
+          return await realFetch(url, {{ method, headers: hdrs, body: Buffer.from(ab) }});
+        }}
+      }} else if (clientMode === 'drop-string-and-blob-allow-formdata') {{
+        if (typeof data === 'string') {{
+          attemptLog.push('drop-string');
+          return await realFetch(url, {{ method, headers: hdrs, body: '' }});
+        }}
+        if (data && typeof Blob !== 'undefined' && data instanceof Blob && !(typeof FormData !== 'undefined' && data instanceof FormData)) {{
+          attemptLog.push('drop-blob');
+          return await realFetch(url, {{ method, headers: hdrs, body: '' }});
+        }}
+        if (data && typeof FormData !== 'undefined' && data instanceof FormData) {{
+          attemptLog.push('send-formdata');
+          return await realFetch(url, {{ method, headers: hdrs, body: data }});
+        }}
+      }} else if (clientMode === 'drop-all-clienturl') {{
+        attemptLog.push('drop-' + typeof data);
+        const dropHdrs = Object.assign({{ 'Content-Type': 'application/json' }}, hdrs);
+        return await realFetch(url, {{ method, headers: dropHdrs, body: '' }});
+      }}
+      const fetchOpts = {{ method, headers: hdrs }};
+      if (data !== undefined) fetchOpts.body = data;
+      return await realFetch(url, fetchOpts);
+    }},
+  }},
+}};
+
+const ext = require({ext_js_path});
+(async () => {{
+  clientMode = 'drop-string-allow-blob';
+  const r1 = await ext.verifyCurrentPcbLive({{ bridgeUrl: {json.dumps(br_url)}, autoOpenPanel: false, overlayFormat: 'none' }});
+  assert.strictEqual(r1.status, 'pass');
+  assert.deepStrictEqual(attemptLog.slice(-2), ['drop-string', 'send-blob']);
+
+  clientMode = 'drop-string-and-blob-allow-formdata';
+  const r2 = await ext.verifyCurrentPcbLive({{ bridgeUrl: {json.dumps(br_url)}, autoOpenPanel: false, overlayFormat: 'none' }});
+  assert.strictEqual(r2.status, 'pass');
+  assert.deepStrictEqual(attemptLog.slice(-3), ['drop-string', 'drop-blob', 'send-formdata']);
+
+  clientMode = 'drop-all-clienturl';
+  const r3 = await ext.verifyCurrentPcbLive({{ bridgeUrl: {json.dumps(br_url)}, autoOpenPanel: false, overlayFormat: 'none' }});
+  assert.strictEqual(r3.status, 'pass');
+  clientMode = 'pass-through';
+  const bridgeHealth = await ext.getBridgeHealth({json.dumps(br_url)});
+  assert.strictEqual(bridgeHealth.ok, true);
+  assert.strictEqual(bridgeHealth.report_loaded, true);
+  assert.ok(typeof bridgeHealth.report_dir === 'string' && bridgeHealth.report_dir.length > 0);
+
+  // Test exportLiveBundle footprint_sources forwarding (no JS merge) + getProjectFile fallback + live_client_diag
+  let getProjCalled = 0;
+  globalThis.eda.sys_FileManager = {{
+    getDocumentSource: async () => '{{"type":"DOCHEAD"}}||{{"docType":"PCB","uuid":"pcb1"}}|',
+    getDocumentFootprintSources: async () => [{{ footprintUuid: 'fp1', documentSource: '{{"type":"DOCHEAD"}}||{{"docType":"FOOTPRINT","uuid":"fp1"}}|' }}],
+    getProjectFile: async () => {{
+      getProjCalled += 1;
+      return new Uint8Array([80, 75, 3, 4]);
+    }},
+  }};
+  const b1 = await ext.exportLiveBundle({{}});
+  assert.ok(!/"docType"\\s*:\\s*"FOOTPRINT"/.test(b1.epcb2_source));
+  assert.ok(b1.epcb2_source.includes('PCB'));
+  assert.ok(Array.isArray(b1.footprint_sources) && b1.footprint_sources.length === 1);
+  assert.strictEqual(b1.footprint_sources[0].footprintUuid, 'fp1');
+  assert.ok(b1.live_client_diag && b1.live_client_diag.fp_sources_count === 1);
+  assert.ok(b1.project_zip_b64);
+  assert.strictEqual(getProjCalled, 1);
+
+  globalThis.eda.sys_FileManager = {{
+    getDocumentSource: async () => undefined,
+    getProjectFile: async () => new Uint8Array([80, 75, 3, 4]),
+  }};
+  const b2 = await ext.exportLiveBundle({{}});
+  assert.ok(b2.project_zip_b64);
+  assert.strictEqual(b2.epcb2_source, undefined);
+
+  // Test extensionless BOM_live / PickAndPlace_live File.name normalization in exportLiveBundle
+  const bomBuf = Buffer.from({bom_b_b64}, 'base64');
+  const cplBuf = Buffer.from({cpl_b_b64}, 'base64');
+  globalThis.eda.pcb_ManufactureData = {{
+    getGerberFile: async () => fs.readFileSync({fab_b_zip}),
+    getBomFile: async () => ({{ name: 'BOM_live', arrayBuffer: async () => bomBuf }}),
+    getPickAndPlaceFile: async () => ({{ name: 'PickAndPlace_live', arrayBuffer: async () => cplBuf }}),
+  }};
+  globalThis.eda.sys_FileManager = {{
+    getDocumentSource: async () => fs.readFileSync({pcb1_path}, 'utf8'),
+  }};
+  const b3 = await ext.exportLiveBundle({{}});
+  assert.strictEqual(b3.bom_filename, 'BOM_live.xlsx');
+  assert.strictEqual(b3.cpl_filename, 'PickAndPlace_live.csv');
+
+  console.log(JSON.stringify({{ ok: true, attempts: attemptLog.length }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+                with tempfile.TemporaryDirectory() as node_tmp:
+                    js_file = Path(node_tmp) / "run_node_test.js"
+                    js_file.write_text(node_script, encoding="utf-8")
+                    proc = subprocess.run([node, str(js_file)], capture_output=True, check=False)
+                if proc.returncode != 0:
+                    raise AssertionError(
+                        f"Node test failed (exit={proc.returncode}):\n"
+                        f"STDOUT: {proc.stdout.decode('utf-8', errors='replace')}\n"
+                        f"STDERR: {proc.stderr.decode('utf-8', errors='replace')}"
+                    )
+                node_res = json.loads(proc.stdout.decode("utf-8"))
+                self.assertTrue(node_res["ok"])
+        finally:
+            bridge_srv.shutdown()
+            bridge_srv.server_close()
+            th.join(timeout=2.0)
+
+        self.assertEqual(sha_b, compute_path_sha256(BOARD_B_DIR))
 
 
 if __name__ == "__main__":

@@ -1,8 +1,8 @@
 {
   "name": "jlc-fab-verify-inspector",
   "uuid": "6a6c63666162766572696679696e7370",
-  "displayName": "jlc-fab-verify Inspector",
-  "description": "Read-only EasyEDA Pro PCB inspector: one-click live Gerber/BOM/CPL export verification, external fab package & .evar variant checks, Gerber copper crop viewer, and live AI MCP <-> EDA canvas sync.",
+  "displayName": "jlc-fab-verify 制造验证助手",
+  "description": "嘉立创 EDA 只读生产包验证插件：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标）、外部生产包与 .evar 变体核对、真实铜皮证据放大图与 AI MCP 实时画布联动。",
   "version": "0.2.0",
   "publisher": "jlc-fab-verify",
   "homepage": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify",
@@ -27,17 +27,17 @@
         "menuItems": [
           {
             "id": "jlcFabVerifyOpenPanelHome",
-            "title": "Open Verification Inspector...",
+            "title": "打开制造验证面板...",
             "registerFn": "openVerifyPanel"
           },
           {
             "id": "jlcFabVerifyLoadHome",
-            "title": "Load Findings JSON...",
+            "title": "导入校验报告 JSON...",
             "registerFn": "loadFindingsFile"
           },
           {
             "id": "jlcFabVerifyToggleBridgeHome",
-            "title": "Toggle Live AI Bridge (:49635)",
+            "title": "开启 / 关闭 AI 实时联动 (:49635)",
             "registerFn": "toggleBridgeLink"
           }
         ]
@@ -50,27 +50,27 @@
         "menuItems": [
           {
             "id": "jlcFabVerifyLivePcb",
-            "title": "One-Click Export & Verify Current PCB",
+            "title": "一键导出并校验当前 PCB",
             "registerFn": "verifyCurrentPcbLive"
           },
           {
             "id": "jlcFabVerifyOpenPanelPcb",
-            "title": "Open Verification Inspector...",
+            "title": "打开制造验证面板...",
             "registerFn": "openVerifyPanel"
           },
           {
             "id": "jlcFabVerifyLoadPcb",
-            "title": "Load Findings JSON...",
+            "title": "导入校验报告 JSON...",
             "registerFn": "loadFindingsFile"
           },
           {
             "id": "jlcFabVerifyToggleBridgePcb",
-            "title": "Toggle Live AI Bridge (:49635)",
+            "title": "开启 / 关闭 AI 实时联动 (:49635)",
             "registerFn": "toggleBridgeLink"
           },
           {
             "id": "jlcFabVerifyClearPcb",
-            "title": "Clear Verification Highlights",
+            "title": "清除画布校验高亮",
             "registerFn": "clearHighlights"
           }
         ]

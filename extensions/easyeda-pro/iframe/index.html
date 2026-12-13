@@ -1,19 +1,29 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>jlc-fab-verify Inspector</title>
+<title>jlc-fab-verify 制造验证面板</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:12px; font-size:12px; }
+  body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:12px; font-size:12px; }
   .head { display:flex; justify-content:space-between; align-items:center; gap:8px; padding:10px 12px; background:#1e293b; border-radius:8px; border:1px solid #334155; }
   .head-right { display:flex; align-items:center; gap:6px; flex-wrap:wrap; justify-content:flex-end; }
   .title { font-size:15px; font-weight:700; display:flex; align-items:center; gap:6px; }
   .ver { font-size:10px; font-weight:600; color:#7dd3fc; background:#0c4a6e; padding:1px 6px; border-radius:4px; }
   .badge { padding:3px 10px; border-radius:999px; font-size:11px; font-weight:700; background:#334155; color:#cbd5e1; white-space:nowrap; }
   .badge.pass { background:#15803d; color:#fff; }
+  .badge.warn { background:#d97706; color:#fff; }
   .badge.fail { background:#dc2626; color:#fff; }
+  .degraded-banner { display:none; margin-top:8px; padding:8px 10px; border-radius:6px; background:#451a03; border:1px solid #d97706; color:#fde68a; font-size:11px; line-height:1.45; }
+  .rcc-sub { font-size:10px; color:#64748b; font-weight:400; }
+  .zh-block { margin-top:4px; font-size:12px; line-height:1.45; color:#e2e8f0; }
+  .zh-lbl { color:#93c5fd; font-weight:600; }
+  .zh-steps { margin:4px 0 0 18px; padding:0; font-size:11px; line-height:1.45; color:#cbd5e1; }
+  .zh-steps li { margin-bottom:2px; }
+  .tech-details { margin-top:6px; font-size:11px; color:#94a3b8; }
+  .tech-details summary { cursor:pointer; color:#7dd3fc; }
+  .tech-details-body { margin-top:4px; word-break:break-word; }
   .badge.link-on { background:#0284c7; color:#fff; }
   .badge.link-off { background:#334155; color:#94a3b8; }
   .tabs { display:flex; gap:6px; margin-top:10px; }
@@ -23,7 +33,7 @@
   .pane.active { display:block; }
   .row { display:flex; align-items:center; gap:6px; margin-bottom:7px; flex-wrap:wrap; }
   .row:last-child { margin-bottom:0; }
-  .lbl { width:72px; color:#94a3b8; font-size:11px; flex-shrink:0; }
+  .lbl { width:78px; color:#94a3b8; font-size:11px; flex-shrink:0; }
   .controls { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px; }
   .btn { background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:6px; padding:5px 10px; font-size:12px; cursor:pointer; white-space:nowrap; }
   .btn:hover { border-color:#38bdf8; }
@@ -55,82 +65,85 @@
   <div class="head">
     <div>
       <div class="title">jlc-fab-verify <span class="ver">v0.2.0</span></div>
-      <div id="summary-line" class="meta">Read-Only Fabrication Equivalence &amp; AI Bridge</div>
+      <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
-      <span id="bridge-badge" class="badge link-off">Bridge: Offline</span>
-      <button id="btn-toggle-bridge" class="btn sm" type="button">Link AI Bridge</button>
-      <span id="status-badge" class="badge">NO REPORT</span>
+      <span id="bridge-badge" class="badge link-off">联动: 未开启</span>
+      <button id="btn-toggle-bridge" class="btn sm" type="button">连接 AI 联动</button>
+      <span id="status-badge" class="badge">暂无报告</span>
     </div>
   </div>
 
   <div class="tabs">
-    <button class="tab-btn active" data-tab="live" type="button">Live PCB</button>
-    <button class="tab-btn" data-tab="external" type="button">External Package</button>
-    <button class="tab-btn" data-tab="sync" type="button">JSON / AI Sync</button>
+    <button class="tab-btn active" data-tab="live" type="button">一键实检</button>
+    <button class="tab-btn" data-tab="external" type="button">外部生产包</button>
+    <button class="tab-btn" data-tab="sync" type="button">离线 / AI 联动</button>
   </div>
 
   <div id="pane-live" class="pane active">
     <div class="row">
-      <span class="lbl">Truth Path</span>
-      <input id="live-project-path" class="input" type="text" placeholder="Optional .eprj3 folder (blank = active PCB source)"/>
-      <button id="btn-pick-live-proj" class="btn sm" type="button">Browse</button>
+      <span class="lbl">设计真值路径</span>
+      <input id="live-project-path" class="input" type="text" placeholder="可选 .eprj3 目录（留空则直接读取当前 PCB 文档源码）"/>
+      <button id="btn-pick-live-proj" class="btn sm" type="button">浏览</button>
     </div>
     <div class="row">
-      <span class="lbl">Variant</span>
+      <span class="lbl">装配变体</span>
       <input id="live-variant" class="input" type="text" value="default" placeholder="default"/>
-      <button id="btn-verify-live" class="btn primary" type="button">Export &amp; Verify Current PCB</button>
+      <button id="btn-verify-live" class="btn primary" type="button">一键导出并校验当前 PCB</button>
     </div>
-    <div class="hint">Exports Gerber/BOM/CPL read-only via EasyEDA Pro API and sends to local jlc-verify-bridge (:49635).</div>
+    <div class="hint">以只读方式调用嘉立创 EDA API 导出 Gerber/BOM/CPL 并发送至本机 jlc-verify-bridge (:49635) 执行校验。</div>
   </div>
 
   <div id="pane-external" class="pane">
     <div class="row">
-      <span class="lbl">.eprj3 Dir</span>
-      <input id="ext-project-path" class="input" type="text" placeholder="Local .eprj3 project folder or file"/>
-      <button id="btn-pick-ext-proj" class="btn sm" type="button">Browse</button>
-      <button id="btn-load-variants" class="btn sm" type="button">Load Variants</button>
+      <span class="lbl">.eprj3 目录</span>
+      <input id="ext-project-path" class="input" type="text" placeholder="本地 .eprj3 工程文件夹或路径"/>
+      <button id="btn-pick-ext-proj" class="btn sm" type="button">浏览</button>
+      <button id="btn-load-variants" class="btn sm" type="button">读取变体</button>
     </div>
     <div class="row">
-      <span class="lbl">Fab Pkg</span>
-      <input id="ext-package-path" class="input" type="text" placeholder="Exported .zip or fabrication directory"/>
-      <button id="btn-pick-ext-pkg" class="btn sm" type="button">Browse</button>
+      <span class="lbl">生产包路径</span>
+      <input id="ext-package-path" class="input" type="text" placeholder="已导出的制造 .zip 压缩包或目录"/>
+      <button id="btn-pick-ext-pkg" class="btn sm" type="button">浏览</button>
     </div>
     <div class="row">
-      <span class="lbl">Variant</span>
+      <span class="lbl">装配变体</span>
       <select id="ext-variant" class="select">
         <option value="default">default</option>
       </select>
       <label class="hint" style="display:flex;align-items:center;gap:4px;">
-        <input id="ext-strict" type="checkbox"/> Strict
+        <input id="ext-strict" type="checkbox"/> 严格模式
       </label>
-      <button id="btn-verify-ext" class="btn primary" type="button">Run Verify</button>
+      <button id="btn-verify-ext" class="btn primary" type="button">开始校验</button>
     </div>
+    <div class="hint">用于“发厂前验货”：把已导出的 Gerber/BOM/CPL 工厂 .zip 包与本地 .eprj3 工程交叉比对，点「读取变体」可切换核对精简版（lite / DNP）等不同装配版本，防止发错包或贴错料。</div>
   </div>
 
   <div id="pane-sync" class="pane">
     <div class="controls" style="margin-top:0;">
-      <button id="btn-load-eda" class="btn" type="button">Open JSON via EDA</button>
-      <label class="btn">Choose File<input id="file-input" type="file" accept=".json" style="display:none;"/></label>
-      <button id="btn-sync-bridge" class="btn" type="button">Sync Bridge (:49635)</button>
-      <button id="btn-copy-full-ai" class="btn" type="button">Copy Full AI Fix Prompt</button>
-      <button id="btn-clear" class="btn" type="button">Clear Highlights</button>
+      <button id="btn-load-eda" class="btn" type="button">从 EDA 导入 JSON</button>
+      <label class="btn">选择本地文件<input id="file-input" type="file" accept=".json" style="display:none;"/></label>
+      <button id="btn-sync-bridge" class="btn" type="button">同步本地伴侣 (:49635)</button>
+      <button id="btn-copy-full-ai" class="btn" type="button">复制完整 AI 修复提示词</button>
+      <button id="btn-clear" class="btn" type="button">清除画布高亮</button>
     </div>
+    <div class="hint">① 导入他人或 CI 生成的 verify_findings.json（不开伴侣也能离线高亮定位）；② 点「复制完整 AI 修复提示词」可直接粘贴给任意大模型指导修改；③ 点右上角「连接 AI 联动」后，外部 MCP AI 助手可实时推送报告并自动缩放定位画布。</div>
   </div>
 
   <div class="controls">
-    <button class="btn active sev-btn" data-sev="all" type="button">All</button>
-    <button class="btn sev-btn" data-sev="fatal" type="button">Fatal</button>
-    <button class="btn sev-btn" data-sev="error" type="button">Error</button>
-    <button class="btn sev-btn" data-sev="warn" type="button">Warn</button>
-    <input id="search-input" class="input" type="search" placeholder="Filter by ID, net, designator..."/>
+    <button class="btn active sev-btn" data-sev="all" type="button">全部</button>
+    <button class="btn sev-btn" data-sev="fatal" type="button">致命 Fatal</button>
+    <button class="btn sev-btn" data-sev="error" type="button">错误 Error</button>
+    <button class="btn sev-btn" data-sev="warn" type="button">警告 Warn</button>
+    <input id="search-input" class="input" type="search" placeholder="按编号、网络、位号过滤..."/>
   </div>
 
+  <div id="degraded-banner" class="degraded-banner"></div>
   <div id="findings-list" class="list"></div>
   <div id="panel-status" class="status"></div>
 
-  <div id="crop-modal" class="modal" role="dialog" aria-label="Evidence Crop Zoom">
-    <img id="crop-modal-img" alt="Copper Evidence Crop"/>
+  <div id="crop-modal" class="modal" role="dialog" aria-label="铜皮证据放大图">
+    <img id="crop-modal-img" alt="铜皮光栅证据放大图"/>
   </div>
 
   <script>
@@ -141,9 +154,28 @@
     let report = null;
     let sevFilter = "all";
     let searchFilter = "";
+    let lastAppliedUid = "";
+    let lastAppliedSeq = 0;
+    let lastAppliedRev = null;
+    let lastAppliedReportDir = "";
+    let lastHostReportDir = "";
+    let lastBridgeReportDir = "";
+    let bridgeDirInitialized = false;
+    let syncInFlight = false;
 
     const listEl = document.getElementById("findings-list");
+    const degradedBannerEl = document.getElementById("degraded-banner");
     const statusEl = document.getElementById("panel-status");
+    const CHECK_NAME_ZH = {
+      alignment: "坐标对位",
+      outline_layers: "外形与层",
+      drill: "钻孔",
+      pad_mask: "阻焊开窗",
+      stencil: "钢网",
+      cpl: "贴片坐标",
+      bom_cpl: "BOM/贴片清单",
+      connectivity: "网络连通",
+    };
     const summaryEl = document.getElementById("summary-line");
     const badgeEl = document.getElementById("status-badge");
     const bridgeBadgeEl = document.getElementById("bridge-badge");
@@ -163,23 +195,23 @@
       if (!state) return;
       if (state.bridgeUrl) bridgeUrl = state.bridgeUrl;
       if (state.running && state.connected) {
-        bridgeBadgeEl.textContent = "Bridge: Linked";
+        bridgeBadgeEl.textContent = "联动: 已连接";
         bridgeBadgeEl.className = "badge link-on";
-        toggleBridgeBtn.textContent = "Unlink Bridge";
+        toggleBridgeBtn.textContent = "断开 AI 联动";
       } else if (state.running) {
-        bridgeBadgeEl.textContent = "Bridge: Waiting";
+        bridgeBadgeEl.textContent = "联动: 等待连接";
         bridgeBadgeEl.className = "badge link-off";
-        toggleBridgeBtn.textContent = "Unlink Bridge";
+        toggleBridgeBtn.textContent = "断开 AI 联动";
       } else {
-        bridgeBadgeEl.textContent = "Bridge: Offline";
+        bridgeBadgeEl.textContent = "联动: 未开启";
         bridgeBadgeEl.className = "badge link-off";
-        toggleBridgeBtn.textContent = "Link AI Bridge";
+        toggleBridgeBtn.textContent = "连接 AI 联动";
       }
     }
 
     async function copyText(text, okLabel) {
       if (!text) {
-        setStatus("Nothing to copy yet. Run verification or load a report first.");
+        setStatus("暂无可复制内容，请先运行校验或导入 JSON 报告。");
         return;
       }
       try {
@@ -197,7 +229,7 @@
         }
         setStatus(okLabel);
       } catch (err) {
-        setStatus("Clipboard copy failed: " + String(err));
+        setStatus("复制到剪贴板失败: " + String(err));
       }
     }
 
@@ -206,25 +238,37 @@
       if (!targetFindings && report.ai_fix_prompt) return report.ai_fix_prompt;
       const items = targetFindings || report.findings || [];
       const lines = [
-        "### jlc-fab-verify EasyEDA Pro Diagnosis Context",
-        "- Verdict: " + String(report.status || "fail").toUpperCase() +
-          " | Layers: " + String(report.layer_count || 2) + "L | Variant: " + String(report.variant || "default"),
+        "### jlc-fab-verify EasyEDA Pro 诊断上下文",
+        "- 结论: " + String(report.status || "fail").toUpperCase() +
+          " | 层数: " + String(report.layer_count || 2) + "L | 变体: " + String(report.variant || "default"),
       ];
       items.slice(0, 12).forEach((f) => {
         const loc = f.location_mm || { x: 0, y: 0 };
+        const titleTxt = f.zh_title ? (f.zh_title + " (" + (f.root_cause_code || f.check_type) + ")") : (f.root_cause_code || f.check_type);
         lines.push(
           "",
-          "#### " + f.finding_id + " · " + (f.root_cause_code || f.check_type),
-          "- Layer: " + (f.layer || "multi") + " | Loc: (" + Number(loc.x || 0).toFixed(3) + ", " + Number(loc.y || 0).toFixed(3) + ") mm",
-          "- Refs: " + ([].concat(f.designators || [], f.net_names || []).join(", ") || "-"),
-          "- Expected -> Actual: " + (f.expected || "-") + " -> " + (f.actual || "-")
+          "#### " + f.finding_id + " · " + titleTxt,
+          "- 图层: " + (f.layer || "multi") + " | 坐标: (" + Number(loc.x || 0).toFixed(3) + ", " + Number(loc.y || 0).toFixed(3) + ") mm",
+          "- 位号/网络: " + ([].concat(f.designators || [], f.net_names || []).join(", ") || "-"),
+          "- 期望 -> 实际: " + (f.expected || "-") + " -> " + (f.actual || "-")
         );
+        if (Array.isArray(f.zh_fix_steps) && f.zh_fix_steps.length > 0) {
+          lines.push("- 建议步骤:");
+          f.zh_fix_steps.forEach((step, idx) => {
+            lines.push("  " + (idx + 1) + ". " + step);
+          });
+        }
       });
       return lines.join("\n");
     }
 
     function normalizeLocal(raw) {
-      if (raw && Array.isArray(raw.findings)) return raw;
+      if (raw && Array.isArray(raw.findings)) {
+        if (!Array.isArray(raw.degraded_checks) && raw.summary && Array.isArray(raw.summary.degraded_checks)) {
+          return Object.assign({}, raw, { degraded_checks: raw.summary.degraded_checks });
+        }
+        return raw;
+      }
       if (raw && raw.report_type === "jlc_fab_verify_agent_report") {
         const items = [];
         (raw.root_cause_groups || []).forEach((grp) => {
@@ -262,24 +306,26 @@
           findings: items,
         };
       }
-      throw new Error("Unsupported report format");
+      throw new Error("不支持的报告格式");
     }
 
     async function locateFinding(f) {
       if (!hasEdaBus()) {
-        setStatus("EasyEDA message bus unavailable outside extension host.");
+        setStatus("当前处于独立浏览器预览环境，无法操作 EDA 画布。");
         return;
       }
       try {
         const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.locate", f);
-        setStatus("Located " + f.finding_id + " (zoomed=" + Boolean(res && res.zoomed) + ").");
+        setStatus("已在画布高亮定位 " + f.finding_id + " (缩放=" + Boolean(res && res.zoomed) + ")。");
       } catch (err) {
-        setStatus("Locate error: " + String(err));
+        setStatus("画布定位失败: " + String(err));
       }
     }
 
     function render() {
       listEl.textContent = "";
+      degradedBannerEl.style.display = "none";
+      degradedBannerEl.textContent = "";
       if (!report) return;
       const items = (report.findings || []).filter((f) => {
         if (sevFilter !== "all" && f.severity !== sevFilter) return false;
@@ -289,30 +335,78 @@
           f.finding_id,
           f.check_type,
           f.root_cause_code,
+          f.zh_title,
+          f.zh_what,
+          f.zh_impact,
           (f.designators || []).join(" "),
           (f.net_names || []).join(" "),
           f.actual,
         ].join(" ").toLowerCase().includes(q);
       });
 
+      const degraded = Array.isArray(report.degraded_checks) ? report.degraded_checks : [];
+      const fpIncomplete = degraded.filter((dc) =>
+        String((dc && dc.fallback_applied) || "").includes("truth_incomplete_footprints")
+      );
+      const otherDegraded = degraded.filter((dc) =>
+        !String((dc && dc.fallback_applied) || "").includes("truth_incomplete_footprints")
+      );
+      const toZhCheckNames = (arr) =>
+        arr
+          .map((dc) => CHECK_NAME_ZH[dc.check_name] || dc.check_name || "")
+          .filter(Boolean)
+          .join("/");
+
       const isPass = report.status === "pass";
-      badgeEl.textContent = isPass ? "PASS" : "FAIL (" + (report.findings || []).length + ")";
-      badgeEl.className = "badge " + (isPass ? "pass" : "fail");
+      if (isPass && fpIncomplete.length > 0) {
+        badgeEl.textContent = "PASS（部分检查已跳过）";
+        badgeEl.className = "badge warn";
+      } else {
+        badgeEl.textContent = isPass ? "PASS" : "FAIL (" + (report.findings || []).length + ")";
+        badgeEl.className = "badge " + (isPass ? "pass" : "fail");
+      }
+
+      if (degraded.length > 0) {
+        const bannerParts = [];
+        if (fpIncomplete.length > 0) {
+          bannerParts.push(
+            "未能读取元件封装焊盘，已跳过：" +
+            toZhCheckNames(fpIncomplete) +
+            "。请在“设计真值路径”选择本地工程目录以获得完整校验。"
+          );
+        }
+        if (otherDegraded.length > 0) {
+          bannerParts.push("其余已跳过检查：" + toZhCheckNames(otherDegraded) + "。");
+        }
+        degradedBannerEl.textContent = bannerParts.join(" ");
+        degradedBannerEl.style.display = "block";
+      }
+
+      const SOURCE_LABEL_ZH = {
+        verify_live: "一键实检",
+        verify: "外部生产包",
+        mcp_push: "AI 联动推送",
+        static: "离线/静态",
+      };
+      const sourceTag = SOURCE_LABEL_ZH[report.source_mode] || "离线/静态";
       const rmsTxt = report.alignment && report.alignment.max_residual_mm !== undefined
-        ? " | rms=" + Number(report.alignment.max_residual_mm).toFixed(4) + "mm"
+        ? " | 残差=" + Number(report.alignment.max_residual_mm).toFixed(4) + "mm"
         : "";
+      const summaryTail = report.zh_summary ? String(report.zh_summary) : ("当前显示 " + items.length + " 项");
       summaryEl.textContent =
-        "variant=" + (report.variant || "default") +
-        " | layers=" + (report.layer_count || "-") +
+        "[" + sourceTag + "] 变体=" + (report.variant || "default") +
+        " | 层数=" + (report.layer_count || "-") +
         rmsTxt +
-        " | showing " + items.length + " finding(s)";
+        " | " + summaryTail;
 
       if (items.length === 0) {
         const note = document.createElement("div");
         note.className = "meta";
         note.textContent = isPass
-          ? "All cross-source verification checks passed with zero defects."
-          : "No findings match the current filter.";
+          ? (fpIncomplete.length > 0
+              ? "已运行的外形/贴片/BOM 等基础检查全部通过；选择本地工程目录后可补全钻孔与铜皮连通检查。"
+              : "全链路交叉校验全部通过，未发现制造偏差。")
+          : "当前筛选条件下暂无匹配的问题。";
         listEl.appendChild(note);
         return;
       }
@@ -325,12 +419,18 @@
         top.className = "card-top";
         const left = document.createElement("div");
         const strong = document.createElement("strong");
-        strong.textContent = f.finding_id + " · " + (f.root_cause_code || f.check_type);
+        strong.textContent = f.finding_id + " · " + (f.zh_title || f.root_cause_code || f.check_type);
         left.appendChild(strong);
+        if (f.zh_title) {
+          const rccSub = document.createElement("span");
+          rccSub.className = "rcc-sub";
+          rccSub.textContent = " (" + (f.root_cause_code || f.check_type) + ")";
+          left.appendChild(rccSub);
+        }
 
         const sev = document.createElement("span");
         sev.className = "sev sev-" + f.severity;
-        sev.textContent = f.severity;
+        sev.textContent = f.zh_severity || f.severity;
         top.append(left, sev);
 
         const meta = document.createElement("div");
@@ -339,7 +439,7 @@
         const loc = f.location_mm || { x: 0, y: 0 };
         const mil = f.mil_geometry ? " (" + f.mil_geometry.x_mil + ", " + f.mil_geometry.y_mil + ") mil" : "";
         meta.textContent =
-          "Layer: " + (f.layer || "multi") + " | Refs: " + refs +
+          "图层: " + (f.layer || "multi") + " | 位号/网络: " + refs +
           " | (" + Number(loc.x || 0).toFixed(3) + ", " + Number(loc.y || 0).toFixed(3) + ") mm" + mil;
 
         const bodyRow = document.createElement("div");
@@ -349,6 +449,31 @@
           img.className = "crop-img";
           img.alt = String(f.finding_id || "crop");
           img.src = bridgeUrl + f.crop_url;
+          img.addEventListener("error", async () => {
+            if (img.dataset.fallbackTried) {
+              img.style.display = "none";
+              return;
+            }
+            img.dataset.fallbackTried = "1";
+            if (!hasEdaBus()) {
+              img.style.display = "none";
+              return;
+            }
+            try {
+              const dataUri = await eda.sys_MessageBus.rpcCall(
+                "jlc_fab_verify.fetchCropDataUri",
+                { cropUrl: f.crop_url, bridgeUrl },
+                30000
+              );
+              if (dataUri) {
+                img.src = dataUri;
+              } else {
+                img.style.display = "none";
+              }
+            } catch (_err) {
+              img.style.display = "none";
+            }
+          });
           img.addEventListener("click", (ev) => {
             ev.stopPropagation();
             cropModalImg.src = img.src;
@@ -359,17 +484,61 @@
 
         const detWrap = document.createElement("div");
         detWrap.style.flex = "1";
-        const det = document.createElement("div");
-        det.className = "detail";
-        det.textContent = f.actual || f.expected || "";
-        detWrap.appendChild(det);
+        const hasZhDetails = Boolean(f.zh_what || f.zh_impact || (Array.isArray(f.zh_fix_steps) && f.zh_fix_steps.length));
+        if (hasZhDetails) {
+          const addZhBlock = (label, txt) => {
+            if (!txt) return;
+            const row = document.createElement("div");
+            row.className = "zh-block";
+            const lbl = document.createElement("span");
+            lbl.className = "zh-lbl";
+            lbl.textContent = label;
+            const val = document.createElement("span");
+            val.textContent = txt;
+            row.append(lbl, val);
+            detWrap.appendChild(row);
+          };
+          addZhBlock("是什么：", f.zh_what);
+          addZhBlock("对制板的影响：", f.zh_impact);
+          if (Array.isArray(f.zh_fix_steps) && f.zh_fix_steps.length > 0) {
+            const fixWrap = document.createElement("div");
+            fixWrap.className = "zh-block";
+            const fixLbl = document.createElement("div");
+            fixLbl.className = "zh-lbl";
+            fixLbl.textContent = "怎么改：";
+            const ol = document.createElement("ol");
+            ol.className = "zh-steps";
+            f.zh_fix_steps.forEach((step) => {
+              const li = document.createElement("li");
+              li.textContent = step;
+              ol.appendChild(li);
+            });
+            fixWrap.append(fixLbl, ol);
+            detWrap.appendChild(fixWrap);
+          }
+          const tech = document.createElement("details");
+          tech.className = "tech-details";
+          const techSum = document.createElement("summary");
+          techSum.textContent = "技术细节";
+          const techBody = document.createElement("div");
+          techBody.className = "tech-details-body";
+          techBody.textContent = "期望: " + (f.expected || "-") + " -> 实际: " + (f.actual || "-");
+          tech.append(techSum, techBody);
+          tech.addEventListener("click", (ev) => ev.stopPropagation());
+          detWrap.appendChild(tech);
+        } else {
+          const det = document.createElement("div");
+          det.className = "detail";
+          det.textContent = f.actual || f.expected || "";
+          detWrap.appendChild(det);
+        }
 
         const actions = document.createElement("div");
         actions.className = "card-actions";
         const btnLoc = document.createElement("button");
         btnLoc.type = "button";
         btnLoc.className = "btn sm";
-        btnLoc.textContent = "Locate on PCB";
+        btnLoc.textContent = "在 PCB 中定位";
         btnLoc.addEventListener("click", (ev) => {
           ev.stopPropagation();
           locateFinding(f);
@@ -377,10 +546,10 @@
         const btnCopy = document.createElement("button");
         btnCopy.type = "button";
         btnCopy.className = "btn sm";
-        btnCopy.textContent = "Copy AI Fix Prompt";
+        btnCopy.textContent = "复制 AI 修复提示词";
         btnCopy.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          copyText(f.ai_fix_prompt || buildLocalPrompt([f]), "Copied AI Fix Prompt for " + f.finding_id + ".");
+          copyText(f.ai_fix_prompt || buildLocalPrompt([f]), "已复制 " + f.finding_id + " 的 AI 修复提示词。");
         });
         actions.append(btnLoc, btnCopy);
         detWrap.appendChild(actions);
@@ -393,9 +562,139 @@
     }
 
     function applyReport(raw) {
+      if (!raw || raw.ok === false) {
+        setStatus(raw && raw.error ? ("校验失败: " + String(raw.error)) : "未获取到有效校验报告。");
+        return false;
+      }
+      if (raw._panel_uid) {
+        lastAppliedUid = String(raw._panel_uid);
+      }
+      const seqNum = Number(raw._panel_seq || 0);
+      if (Number.isFinite(seqNum) && seqNum > lastAppliedSeq) {
+        lastAppliedSeq = seqNum;
+      }
+      if (raw.report_rev !== undefined && raw.report_rev !== null && Number.isFinite(Number(raw.report_rev))) {
+        lastAppliedRev = Number(raw.report_rev);
+      }
+      if (raw.report_dir) {
+        const dirStr = String(raw.report_dir);
+        lastAppliedReportDir = dirStr;
+        lastBridgeReportDir = dirStr;
+        bridgeDirInitialized = true;
+      }
       report = normalizeLocal(raw);
       render();
-      setStatus("Loaded " + (report.findings || []).length + " finding(s). Click any item to locate on PCB.");
+      setStatus("已加载 " + (report.findings || []).length + " 项结果，点击任意条目可在 PCB 画布高亮定位。");
+      return true;
+    }
+
+    async function fetchBridgeHealth() {
+      try {
+        const resp = await fetch(bridgeUrl + "/health?probe_gateway=0", { cache: "no-store" });
+        if (resp && resp.ok) {
+          return await resp.json();
+        }
+      } catch (_err) {
+        // Fallback to extension host RPC when iframe fetch is blocked
+      }
+      if (hasEdaBus()) {
+        try {
+          return await eda.sys_MessageBus.rpcCall("jlc_fab_verify.getBridgeHealth", { bridgeUrl });
+        } catch (_err2) {
+          // Silent when companion bridge is offline
+        }
+      }
+      return null;
+    }
+
+    async function fetchBridgeLatestReport() {
+      try {
+        const resp = await fetch(bridgeUrl + "/report/findings", { cache: "no-store" });
+        if (resp && resp.ok) {
+          return await resp.json();
+        }
+      } catch (_err) {
+        // Fallback to extension host RPC
+      }
+      if (hasEdaBus()) {
+        try {
+          return await eda.sys_MessageBus.rpcCall("jlc_fab_verify.syncBridge", { bridgeUrl });
+        } catch (_err2) {
+          // Ignore sync failure
+        }
+      }
+      return null;
+    }
+
+    async function syncLastReportFromHost() {
+      if (syncInFlight) return false;
+      syncInFlight = true;
+      let changed = false;
+      try {
+        if (hasEdaBus()) {
+          try {
+            const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.getLastReport");
+            if (res && res.ok !== false) {
+              const seqNum = Number(res._panel_seq || 0);
+              const uidStr = res._panel_uid ? String(res._panel_uid) : "";
+              const revNum = res.report_rev !== undefined && res.report_rev !== null ? Number(res.report_rev) : null;
+              const dirStr = res.report_dir ? String(res.report_dir) : "";
+              const isStaleHost = Boolean(
+                bridgeDirInitialized &&
+                lastBridgeReportDir &&
+                dirStr &&
+                dirStr !== lastBridgeReportDir &&
+                revNum !== null &&
+                lastAppliedRev !== null &&
+                revNum < lastAppliedRev
+              );
+              if (!isStaleHost) {
+                const hasNewerUid = Boolean(uidStr && uidStr !== lastAppliedUid);
+                const hasNewerSeq = Number.isFinite(seqNum) && seqNum > lastAppliedSeq;
+                const hasNewerRev =
+                  (!Number.isFinite(seqNum) || seqNum <= 0) &&
+                  revNum !== null &&
+                  (lastAppliedRev === null || revNum > lastAppliedRev);
+                const hasNewerHostDir = Boolean(dirStr && dirStr !== lastHostReportDir);
+                if (!report || hasNewerUid || hasNewerSeq || hasNewerRev || hasNewerHostDir) {
+                  if (applyReport(res)) {
+                    if (dirStr) lastHostReportDir = dirStr;
+                    changed = true;
+                  }
+                }
+              }
+            }
+          } catch (_hostErr) {
+            // Fall through to Bridge ground-truth check
+          }
+        }
+
+        const health = await fetchBridgeHealth();
+        if (health && health.ok && health.report_loaded) {
+          const bDir = String(health.report_dir || "");
+          if (!bridgeDirInitialized) {
+            bridgeDirInitialized = true;
+            lastBridgeReportDir = bDir;
+            if (!report) {
+              const latest = await fetchBridgeLatestReport();
+              if (latest && latest.ok !== false && applyReport(latest)) {
+                changed = true;
+              }
+            }
+          } else if (bDir && bDir !== lastBridgeReportDir) {
+            lastBridgeReportDir = bDir;
+            const latest = await fetchBridgeLatestReport();
+            if (latest && latest.ok !== false && applyReport(latest)) {
+              changed = true;
+            }
+          }
+        }
+        return changed;
+      } catch (_err) {
+        return changed;
+      } finally {
+        syncInFlight = false;
+      }
     }
 
     document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -410,7 +709,7 @@
 
     document.getElementById("btn-pick-live-proj").addEventListener("click", async () => {
       if (!hasEdaBus()) {
-        setStatus("Native folder picker requires EasyEDA Pro desktop host.");
+        setStatus("系统目录选择器仅在嘉立创 EDA 桌面客户端内可用。");
         return;
       }
       try {
@@ -420,40 +719,40 @@
           document.getElementById("ext-project-path").value = p;
         }
       } catch (err) {
-        setStatus("Pick project error: " + String(err));
+        setStatus("选择工程目录失败: " + String(err));
       }
     });
 
     document.getElementById("btn-pick-ext-proj").addEventListener("click", async () => {
       if (!hasEdaBus()) {
-        setStatus("Native folder picker requires EasyEDA Pro desktop host.");
+        setStatus("系统目录选择器仅在嘉立创 EDA 桌面客户端内可用。");
         return;
       }
       try {
         const p = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.pickProjectPath", undefined, 300000);
         if (p) document.getElementById("ext-project-path").value = p;
       } catch (err) {
-        setStatus("Pick project error: " + String(err));
+        setStatus("选择工程目录失败: " + String(err));
       }
     });
 
     document.getElementById("btn-pick-ext-pkg").addEventListener("click", async () => {
       if (!hasEdaBus()) {
-        setStatus("Native package picker requires EasyEDA Pro desktop host.");
+        setStatus("系统文件选择器仅在嘉立创 EDA 桌面客户端内可用。");
         return;
       }
       try {
         const p = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.pickPackagePath", undefined, 300000);
         if (p) document.getElementById("ext-package-path").value = p;
       } catch (err) {
-        setStatus("Pick package error: " + String(err));
+        setStatus("选择生产包失败: " + String(err));
       }
     });
 
     document.getElementById("btn-load-variants").addEventListener("click", async () => {
       const projectPath = document.getElementById("ext-project-path").value.trim();
       if (!projectPath) {
-        setStatus("Enter or browse an .eprj3 project path first.");
+        setStatus("请先输入或浏览选择 .eprj3 工程路径。");
         return;
       }
       try {
@@ -478,20 +777,25 @@
           opt.textContent = n + " (DNP: " + ((data.variants[n] || []).length) + ")";
           sel.appendChild(opt);
         });
-        setStatus("Loaded " + names.length + " .evar assembly variant(s).");
+        setStatus("已读取 " + names.length + " 个 .evar 装配变体。");
       } catch (err) {
-        setStatus("Variant discovery failed: " + String(err));
+        setStatus("读取变体失败: " + String(err));
       }
     });
 
-    document.getElementById("btn-verify-live").addEventListener("click", async () => {
+    const btnVerifyLive = document.getElementById("btn-verify-live");
+    btnVerifyLive.addEventListener("click", async () => {
       if (!hasEdaBus()) {
-        setStatus("Live PCB export requires EasyEDA Pro extension host.");
+        setStatus("一键导出校验需要在嘉立创 EDA 扩展宿主内运行。");
         return;
       }
+      if (btnVerifyLive.disabled) return;
+      const origLabel = btnVerifyLive.textContent;
+      btnVerifyLive.disabled = true;
+      btnVerifyLive.textContent = "校验中...";
       const projectPath = document.getElementById("live-project-path").value.trim();
       const variant = document.getElementById("live-variant").value.trim() || "default";
-      setStatus("Exporting Gerber/BOM/CPL & running local verification...");
+      setStatus("正在导出 Gerber/BOM/CPL 并执行本地校验...");
       try {
         const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.verifyLive", {
           projectPath: projectPath || undefined,
@@ -500,20 +804,29 @@
         }, 120000);
         applyReport(res);
       } catch (err) {
-        setStatus("Live verification failed: " + String(err));
+        setStatus("一键实检失败: " + String(err));
+        await syncLastReportFromHost();
+      } finally {
+        btnVerifyLive.disabled = false;
+        btnVerifyLive.textContent = origLabel;
       }
     });
 
-    document.getElementById("btn-verify-ext").addEventListener("click", async () => {
+    const btnVerifyExt = document.getElementById("btn-verify-ext");
+    btnVerifyExt.addEventListener("click", async () => {
+      if (btnVerifyExt.disabled) return;
       const projectPath = document.getElementById("ext-project-path").value.trim();
       const packagePath = document.getElementById("ext-package-path").value.trim();
       const variant = document.getElementById("ext-variant").value || "default";
       const strict = Boolean(document.getElementById("ext-strict").checked);
       if (!projectPath || !packagePath) {
-        setStatus("Both .eprj3 path and fabrication package path are required.");
+        setStatus("请同时填写或选择 .eprj3 工程路径与制造生产包路径。");
         return;
       }
-      setStatus("Running full cross-source verification on local bridge...");
+      const origLabel = btnVerifyExt.textContent;
+      btnVerifyExt.disabled = true;
+      btnVerifyExt.textContent = "校验中...";
+      setStatus("正在调用本地伴侣服务执行全量交叉校验...");
       try {
         let rep;
         if (hasEdaBus()) {
@@ -542,20 +855,23 @@
         }
         applyReport(rep);
       } catch (err) {
-        setStatus("Verification failed: " + String(err));
+        setStatus("外部包校验失败: " + String(err));
+      } finally {
+        btnVerifyExt.disabled = false;
+        btnVerifyExt.textContent = origLabel;
       }
     });
 
     document.getElementById("btn-load-eda").addEventListener("click", async () => {
       if (!hasEdaBus()) {
-        setStatus("Open via EasyEDA Pro host to use native dialog, or use Choose File.");
+        setStatus("请在嘉立创 EDA 内调用文件对话框，或点击“选择本地文件”。");
         return;
       }
       try {
         const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.loadFile", undefined, 300000);
         if (res) applyReport(res);
       } catch (err) {
-        setStatus("Failed to load JSON via EDA: " + String(err));
+        setStatus("通过 EDA 导入 JSON 失败: " + String(err));
       }
     });
 
@@ -565,7 +881,7 @@
       try {
         applyReport(JSON.parse(await f.text()));
       } catch (err) {
-        setStatus("Invalid JSON file: " + String(err));
+        setStatus("JSON 文件格式无效: " + String(err));
       }
     });
 
@@ -580,25 +896,25 @@
             })();
         applyReport(res);
       } catch (err) {
-        setStatus("Bridge sync failed: " + String(err));
+        setStatus("同步伴侣服务失败: " + String(err));
       }
     });
 
     document.getElementById("btn-copy-full-ai").addEventListener("click", () => {
-      copyText(buildLocalPrompt(null), "Copied full AI Fix Prompt to clipboard.");
+      copyText(buildLocalPrompt(null), "已复制完整 AI 修复提示词到剪贴板。");
     });
 
     document.getElementById("btn-toggle-bridge").addEventListener("click", async () => {
       if (!hasEdaBus()) {
-        setStatus("Bridge event loop requires EasyEDA Pro host.");
+        setStatus("AI 实时联动仅在嘉立创 EDA 扩展宿主内可用。");
         return;
       }
       try {
         const st = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.toggleBridgeLink");
         updateBridgeBadge(st);
-        setStatus(st.running ? "Live AI Bridge listener active." : "Live AI Bridge listener stopped.");
+        setStatus(st.running ? "AI 实时联动监听已开启。" : "AI 实时联动监听已停止。");
       } catch (err) {
-        setStatus("Bridge toggle error: " + String(err));
+        setStatus("切换联动状态失败: " + String(err));
       }
     });
 
@@ -606,9 +922,9 @@
       if (!hasEdaBus()) return;
       try {
         await eda.sys_MessageBus.rpcCall("jlc_fab_verify.clear");
-        setStatus("Cleared PCB highlights & indicators.");
+        setStatus("已清除画布校验高亮与指示标记。");
       } catch (err) {
-        setStatus("Clear error: " + String(err));
+        setStatus("清除高亮失败: " + String(err));
       }
     });
 
@@ -634,12 +950,9 @@
           updateBridgeBadge(st);
         });
         eda.sys_MessageBus.subscribe("jlc_fab_verify.bridgeEvent", (ev) => {
-          if (ev && ev.finding_id) setStatus("AI Bridge highlighted " + ev.finding_id + " on canvas.");
+          if (ev && ev.finding_id) setStatus("AI 联动已在画布定位 " + ev.finding_id + "。");
         });
       }
-      eda.sys_MessageBus.rpcCall("jlc_fab_verify.getLastReport")
-        .then((res) => { if (res) applyReport(res); })
-        .catch(() => {});
       eda.sys_MessageBus.rpcCall("jlc_fab_verify.getBridgeState")
         .then((st) => { updateBridgeBadge(st); })
         .catch(() => {});
@@ -652,6 +965,14 @@
         })
         .catch(() => {});
     }
+    syncLastReportFromHost();
+    window.addEventListener("focus", () => { syncLastReportFromHost(); });
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) syncLastReportFromHost();
+    });
+    setInterval(() => {
+      if (!document.hidden) syncLastReportFromHost();
+    }, 1000);
   })();
   </script>
 </body>

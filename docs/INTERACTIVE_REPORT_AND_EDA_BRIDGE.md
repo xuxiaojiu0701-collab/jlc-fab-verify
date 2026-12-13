@@ -40,9 +40,9 @@ Install inside EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`):
 1. Open **高级 (Advanced) -> 扩展管理器 (Extension Manager) -> 导入 (Import)** and select `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`.
 2. Open **已安装 -> 配置** and enable **显示在顶部菜单** and **允许外部交互** (required for local `127.0.0.1:49635` bridge communication and native path pickers).
 3. Open a PCB document -> top menu **jlc-fab-verify**:
-   - **One-Click Export & Verify Current PCB**: exports Gerber/BOM/CPL + reads `.epcb2` truth (or selected `.eprj3` folder) and runs full local verification automatically.
-   - **Open Verification Inspector...**: opens the 3-tab workbench (`Live PCB`, `External Package`, `JSON / AI Sync`) with inline Gerber copper evidence crop lightbox and **Copy AI Fix Prompt**.
-   - **Toggle Live AI Bridge (:49635)**: links the `.eext` extension to local `jlc-verify-bridge` so MCP agent tool calls automatically push reports and zoom the PCB canvas.
+   - **一键导出并校验当前 PCB** *(One-Click Export & Verify Current PCB)*: exports Gerber/BOM/CPL + reads `.epcb2` truth (or selected `.eprj3` folder) and runs full local verification automatically.
+   - **打开制造验证面板...** *(Open Verification Inspector...)*: opens the 3-tab Chinese workbench (`一键实检`, `外部生产包`, `离线 / AI 联动`) with inline Gerber copper evidence crop lightbox and **复制 AI 修复提示词**.
+   - **开启 / 关闭 AI 实时联动 (:49635)** *(Toggle Live AI Bridge)*: links the `.eext` extension to local `jlc-verify-bridge` so MCP agent tool calls automatically push reports and zoom the PCB canvas.
 
 ---
 
