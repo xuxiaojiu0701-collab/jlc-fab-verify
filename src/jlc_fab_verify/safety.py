@@ -112,63 +112,68 @@ def safe_extract_zip(
     extracted: list[Path] = []
     total_written = 0
 
-    with zipfile.ZipFile(zip_path, "r") as zf:
-        infos = zf.infolist()
-        if len(infos) > max_files:
-            raise UnsafeArchiveError(
-                f"Archive entry count {len(infos)} exceeds max_files={max_files}."
-            )
-
-        declared_total = sum(max(0, info.file_size) for info in infos)
-        if declared_total > max_total_bytes:
-            raise UnsafeArchiveError(
-                f"Archive declared uncompressed size {declared_total} bytes exceeds "
-                f"max_total_bytes={max_total_bytes}."
-            )
-
-        for info in infos:
-            raw_name = info.filename
-            if not raw_name:
-                continue
-            normalized = raw_name.replace("\\", "/")
-            if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
-                raise UnsafeArchiveError(f"Absolute path blocked in archive: {raw_name!r}")
-            if _is_zip_symlink(info):
-                raise UnsafeArchiveError(f"Symlink entry blocked in archive: {raw_name!r}")
-
-            pure = PurePosixPath(posixpath.normpath(normalized))
-            if ".." in pure.parts or ".." in Path(raw_name).parts:
-                raise UnsafeArchiveError(f"Path traversal blocked in archive: {raw_name!r}")
-
-            target_path = (dest_resolved / Path(*pure.parts)).resolve()
-            try:
-                target_path.relative_to(dest_resolved)
-            except ValueError as exc:
+    try:
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            infos = zf.infolist()
+            if len(infos) > max_files:
                 raise UnsafeArchiveError(
-                    f"Archive entry escapes destination directory: {raw_name!r}"
-                ) from exc
+                    f"Archive entry count {len(infos)} exceeds max_files={max_files}."
+                )
 
-            if info.is_dir():
-                target_path.mkdir(parents=True, exist_ok=True)
-                continue
+            declared_total = sum(max(0, info.file_size) for info in infos)
+            if declared_total > max_total_bytes:
+                raise UnsafeArchiveError(
+                    f"Archive declared uncompressed size {declared_total} bytes exceeds "
+                    f"max_total_bytes={max_total_bytes}."
+                )
 
-            target_path.parent.mkdir(parents=True, exist_ok=True)
-            with zf.open(info, "r") as src, target_path.open("wb") as dst:
-                while True:
-                    chunk = src.read(65536)
-                    if not chunk:
-                        break
-                    total_written += len(chunk)
-                    if total_written > max_total_bytes:
-                        raise UnsafeArchiveError(
-                            f"Actual uncompressed bytes exceeded max_total_bytes={max_total_bytes}."
-                        )
-                    dst.write(chunk)
+            for info in infos:
+                raw_name = info.filename
+                if not raw_name:
+                    continue
+                normalized = raw_name.replace("\\", "/")
+                if normalized.startswith("/") or (len(normalized) >= 2 and normalized[1] == ":"):
+                    raise UnsafeArchiveError(f"Absolute path blocked in archive: {raw_name!r}")
+                if _is_zip_symlink(info):
+                    raise UnsafeArchiveError(f"Symlink entry blocked in archive: {raw_name!r}")
 
-            if os.path.islink(target_path):
-                target_path.unlink(missing_ok=True)
-                raise UnsafeArchiveError(f"Extracted symlink blocked: {raw_name!r}")
+                pure = PurePosixPath(posixpath.normpath(normalized))
+                if ".." in pure.parts or ".." in Path(raw_name).parts:
+                    raise UnsafeArchiveError(f"Path traversal blocked in archive: {raw_name!r}")
 
-            extracted.append(target_path)
+                target_path = (dest_resolved / Path(*pure.parts)).resolve()
+                try:
+                    target_path.relative_to(dest_resolved)
+                except ValueError as exc:
+                    raise UnsafeArchiveError(
+                        f"Archive entry escapes destination directory: {raw_name!r}"
+                    ) from exc
+
+                if info.is_dir():
+                    target_path.mkdir(parents=True, exist_ok=True)
+                    continue
+
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                with zf.open(info, "r") as src, target_path.open("wb") as dst:
+                    while True:
+                        chunk = src.read(65536)
+                        if not chunk:
+                            break
+                        total_written += len(chunk)
+                        if total_written > max_total_bytes:
+                            raise UnsafeArchiveError(
+                                f"Actual uncompressed bytes exceeded max_total_bytes={max_total_bytes}."
+                            )
+                        dst.write(chunk)
+
+                if os.path.islink(target_path):
+                    target_path.unlink(missing_ok=True)
+                    raise UnsafeArchiveError(f"Extracted symlink blocked: {raw_name!r}")
+
+                extracted.append(target_path)
+    except (zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+        raise UnsafeArchiveError(
+            f"Invalid or corrupted zip archive '{zip_path.name}': {exc}"
+        ) from exc
 
     return extracted

@@ -12,6 +12,7 @@ from ._common import (
     pad_area_mm2,
     pad_rotated_bbox,
     resolve_fab_context,
+    shape_rotated_extents,
     transform_flash_bbox,
 )
 
@@ -37,6 +38,15 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
         str(comp["component_key"]): str(comp.get("bom_status", "unknown"))
         for comp in design_truth.get("components", [])
     }
+
+    designed_paste_truth = fab_data.get("designed_paste_truth") if isinstance(fab_data, dict) else None
+    paste_pads_by_id: dict[str, Any] = {}
+    custom_shapes: list[dict[str, Any]] = []
+    if isinstance(designed_paste_truth, dict):
+        if isinstance(designed_paste_truth.get("pads_by_id"), dict):
+            paste_pads_by_id = designed_paste_truth["pads_by_id"]
+        if isinstance(designed_paste_truth.get("custom_shapes"), list):
+            custom_shapes = designed_paste_truth["custom_shapes"]
 
     for side, paste_key in (("top", "top_paste"), ("bottom", "bottom_paste")):
         smd_pads = [
@@ -73,10 +83,168 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
             )
             continue
 
-        pad_bboxes = [pad_rotated_bbox(p) for p in smd_pads]
+        copper_bboxes = [pad_rotated_bbox(p) for p in smd_pads]
+
+        # Associate custom Layer 7/8 paste shapes to the best matching SMD pad on this side
+        pad_indices_by_comp: dict[str, list[int]] = defaultdict(list)
+        all_pad_indices = list(range(len(smd_pads)))
+        for p_idx, p in enumerate(smd_pads):
+            comp_key = p.get("component_key")
+            if comp_key is not None:
+                pad_indices_by_comp[str(comp_key)].append(p_idx)
+
+        assigned_custom_shapes: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for sh in custom_shapes:
+            if not isinstance(sh, dict) or sh.get("side") != side:
+                continue
+            sb = sh.get("bbox_mm")
+            if not isinstance(sb, (list, tuple)) or len(sb) != 4:
+                continue
+            sx0, sy0, sx1, sy1 = float(sb[0]), float(sb[1]), float(sb[2]), float(sb[3])
+            scx = float(sh.get("cx_mm", (sx0 + sx1) * 0.5))
+            scy = float(sh.get("cy_mm", (sy0 + sy1) * 0.5))
+            sh_comp = sh.get("component_key")
+            cand_indices = (
+                pad_indices_by_comp.get(str(sh_comp), [])
+                if sh_comp is not None
+                else all_pad_indices
+            )
+            best_p_idx: int | None = None
+            best_score: tuple[float, float] = (-1.0, float("-inf"))
+            for p_idx in cand_indices:
+                cpx0, cpy0, cpx1, cpy1 = copper_bboxes[p_idx]
+                exp_overlaps = not (
+                    sx1 < cpx0 - 0.25
+                    or cpx1 + 0.25 < sx0
+                    or sy1 < cpy0 - 0.25
+                    or cpy1 + 0.25 < sy0
+                )
+                center_near = (
+                    cpx0 - 0.35 <= scx <= cpx1 + 0.35
+                    and cpy0 - 0.35 <= scy <= cpy1 + 0.35
+                )
+                if not (exp_overlaps or center_near):
+                    continue
+                ix = max(0.0, min(sx1, cpx1) - max(sx0, cpx0))
+                iy = max(0.0, min(sy1, cpy1) - max(sy0, cpy0))
+                p = smd_pads[p_idx]
+                dist = math.hypot(scx - float(p["x_mm"]), scy - float(p["y_mm"]))
+                score = (ix * iy, -dist)
+                if score > best_score:
+                    best_score = score
+                    best_p_idx = p_idx
+            if best_p_idx is not None:
+                assigned_custom_shapes[best_p_idx].append(sh)
+
+        # Build designed paste expectation & matching bbox for each pad
+        pad_targets: list[dict[str, Any]] = []
+        match_bboxes: list[tuple[float, float, float, float]] = []
+        for p_idx, pad in enumerate(smd_pads):
+            px, py = float(pad["x_mm"]), float(pad["y_mm"])
+            cb = copper_bboxes[p_idx]
+            pad_meta = paste_pads_by_id.get(str(pad["pad_id"]))
+            auto_enabled = bool(pad_meta.get("auto_paste_enabled", True)) if isinstance(pad_meta, dict) else True
+            paste_exp_mm = float(pad_meta.get("paste_expansion_mm", 0.0)) if isinstance(pad_meta, dict) else 0.0
+            pad_custom = assigned_custom_shapes.get(p_idx, [])
+            paste_intentionally_disabled = (not auto_enabled) and (not pad_custom)
+            has_designed_override = bool(pad_custom) or (auto_enabled and abs(paste_exp_mm) > 1e-4)
+
+            if has_designed_override:
+                boxes: list[tuple[float, float, float, float]] = []
+                exp_area = 0.0
+                cx_num = 0.0
+                cy_num = 0.0
+                w_sum = 0.0
+
+                if auto_enabled:
+                    base_w = float(pad["width_mm"])
+                    base_h = float(pad["height_mm"])
+                    ew_raw = max(1e-4, base_w + 2.0 * paste_exp_mm)
+                    eh_raw = max(1e-4, base_h + 2.0 * paste_exp_mm)
+                    params_copy = dict(pad.get("shape_params") or {})
+                    if "corner_radius_mm" in params_copy and params_copy["corner_radius_mm"] is not None:
+                        params_copy["corner_radius_mm"] = max(
+                            0.0,
+                            min(
+                                float(params_copy["corner_radius_mm"]) + paste_exp_mm,
+                                ew_raw * 0.5,
+                                eh_raw * 0.5,
+                            ),
+                        )
+                    if "chamfer_mm" in params_copy and params_copy["chamfer_mm"] is not None:
+                        params_copy["chamfer_mm"] = max(
+                            0.0,
+                            min(
+                                float(params_copy["chamfer_mm"]) + paste_exp_mm,
+                                ew_raw * 0.5,
+                                eh_raw * 0.5,
+                            ),
+                        )
+                    pad_copy = dict(pad)
+                    pad_copy["width_mm"] = ew_raw
+                    pad_copy["height_mm"] = eh_raw
+                    pad_copy["shape_params"] = params_copy
+                    ew_a, eh_a = shape_rotated_extents(
+                        ew_raw,
+                        eh_raw,
+                        float(pad.get("rotation_deg", 0.0)),
+                        shape=str(pad.get("shape") or "rect"),
+                        shape_params=params_copy,
+                    )
+                    boxes.append((px - ew_a * 0.5, py - eh_a * 0.5, px + ew_a * 0.5, py + eh_a * 0.5))
+                    auto_area = pad_area_mm2(pad_copy)
+                    w_auto = max(auto_area, 1e-9)
+                    exp_area += auto_area
+                    cx_num += px * w_auto
+                    cy_num += py * w_auto
+                    w_sum += w_auto
+
+                for sh in pad_custom:
+                    sb = sh["bbox_mm"]
+                    sb_t = (float(sb[0]), float(sb[1]), float(sb[2]), float(sb[3]))
+                    boxes.append(sb_t)
+                    sh_area = max(0.0, float(sh.get("area_mm2") or 0.0))
+                    w_sh = max(sh_area, 1e-9)
+                    exp_area += sh_area
+                    cx_num += float(sh.get("cx_mm", (sb_t[0] + sb_t[2]) * 0.5)) * w_sh
+                    cy_num += float(sh.get("cy_mm", (sb_t[1] + sb_t[3]) * 0.5)) * w_sh
+                    w_sum += w_sh
+
+                exp_bbox = (
+                    min(b[0] for b in boxes),
+                    min(b[1] for b in boxes),
+                    max(b[2] for b in boxes),
+                    max(b[3] for b in boxes),
+                )
+                ecx = cx_num / w_sum if w_sum > 0.0 else px
+                ecy = cy_num / w_sum if w_sum > 0.0 else py
+            else:
+                exp_bbox = cb
+                ecx, ecy = px, py
+                exp_area = pad_area_mm2(pad)
+
+            pad_targets.append(
+                {
+                    "exp_bbox": exp_bbox,
+                    "ecx": ecx,
+                    "ecy": ecy,
+                    "exp_area": exp_area,
+                    "paste_intentionally_disabled": paste_intentionally_disabled,
+                    "has_designed_override": has_designed_override,
+                }
+            )
+            match_bboxes.append(
+                (
+                    min(cb[0], exp_bbox[0]),
+                    min(cb[1], exp_bbox[1]),
+                    max(cb[2], exp_bbox[2]),
+                    max(cb[3], exp_bbox[3]),
+                )
+            )
+
         pad_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
-        for p_idx, (px0, py0, px1, py1) in enumerate(pad_bboxes):
-            for cell in _grid_cells(px0 - 0.1, py0 - 0.1, px1 + 0.1, py1 + 0.1):
+        for p_idx, (mpx0, mpy0, mpx1, mpy1) in enumerate(match_bboxes):
+            for cell in _grid_cells(mpx0 - 0.1, mpy0 - 0.1, mpx1 + 0.1, mpy1 + 0.1):
                 pad_grid[cell].append(p_idx)
 
         assigned_flashes: dict[int, list[tuple[GerberFlash, tuple[float, float, float, float, float, float]]]] = defaultdict(list)
@@ -89,26 +257,26 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                 cand_pads.update(pad_grid.get(cell, ()))
 
             best_pad_idx: int | None = None
-            best_score: tuple[float, float] = (-1.0, float("inf"))
+            best_score: tuple[float, float] = (-1.0, float("-inf"))
             for p_idx in cand_pads:
-                px0, py0, px1, py1 = pad_bboxes[p_idx]
+                mpx0, mpy0, mpx1, mpy1 = match_bboxes[p_idx]
                 exp_overlaps = not (
-                    fx1 < px0 - 0.05
-                    or px1 + 0.05 < fx0
-                    or fy1 < py0 - 0.05
-                    or py1 + 0.05 < fy0
+                    fx1 < mpx0 - 0.05
+                    or mpx1 + 0.05 < fx0
+                    or fy1 < mpy0 - 0.05
+                    or mpy1 + 0.05 < fy0
                 )
                 center_near = (
-                    px0 - 0.10 <= fcx <= px1 + 0.10
-                    and py0 - 0.10 <= fcy <= py1 + 0.10
+                    mpx0 - 0.10 <= fcx <= mpx1 + 0.10
+                    and mpy0 - 0.10 <= fcy <= mpy1 + 0.10
                 )
                 if not (exp_overlaps or center_near):
                     continue
-                ix = max(0.0, min(fx1, px1) - max(fx0, px0))
-                iy = max(0.0, min(fy1, py1) - max(fy0, py0))
+                ix = max(0.0, min(fx1, mpx1) - max(fx0, mpx0))
+                iy = max(0.0, min(fy1, mpy1) - max(fy0, mpy0))
                 inter_area = ix * iy
-                p = smd_pads[p_idx]
-                dist = math.hypot(fcx - float(p["x_mm"]), fcy - float(p["y_mm"]))
+                tgt = pad_targets[p_idx]
+                dist = math.hypot(fcx - tgt["ecx"], fcy - tgt["ecy"])
                 # Maximize intersection area, then minimize center distance
                 score = (inter_area, -dist)
                 if score > best_score:
@@ -120,15 +288,21 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
 
         for p_idx, pad in enumerate(smd_pads):
             px, py = float(pad["x_mm"]), float(pad["y_mm"])
-            px0, py0, px1, py1 = pad_bboxes[p_idx]
-            ew = px1 - px0
-            eh = py1 - py0
+            tgt = pad_targets[p_idx]
+            ex0, ey0, ex1, ey1 = tgt["exp_bbox"]
+            ecx, ecy = tgt["ecx"], tgt["ecy"]
+            exp_area = tgt["exp_area"]
+            has_designed_override = tgt["has_designed_override"]
+            ew = ex1 - ex0
+            eh = ey1 - ey0
             nets = [pad["net_name"]] if pad.get("net_name") else []
             des = [pad["designator"]] if pad.get("designator") else []
             pids = [str(pad["pad_id"])]
 
             matched = assigned_flashes.get(p_idx, [])
             if not matched:
+                if tgt["paste_intentionally_disabled"]:
+                    continue
                 findings.append(
                     make_finding(
                         check_type="stencil",
@@ -139,7 +313,7 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                         pcb_primitive_ids=pids,
                         x=px,
                         y=py,
-                        bbox_mm=(px0, py0, px1, py1),
+                        bbox_mm=copper_bboxes[p_idx],
                         expected=f"Stencil paste opening for {pad.get('designator')}:{pad.get('pad_number')}",
                         actual=f"Missing stencil paste opening on {paste_key}",
                         delta=1.0,
@@ -152,6 +326,26 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
             fy0 = min(xf[3] for _, xf in matched)
             fx1 = max(xf[4] for _, xf in matched)
             fy1 = max(xf[5] for _, xf in matched)
+
+            if tgt["paste_intentionally_disabled"]:
+                findings.append(
+                    make_finding(
+                        check_type="stencil",
+                        severity="error",
+                        layer=side,
+                        net_names=nets,
+                        designators=des,
+                        pcb_primitive_ids=pids,
+                        x=px,
+                        y=py,
+                        bbox_mm=(min(ex0, fx0), min(ey0, fy0), max(ex1, fx1), max(ey1, fy1)),
+                        expected=f"No stencil paste opening for paste-disabled pad {pad.get('designator')}:{pad.get('pad_number')}",
+                        actual=f"Unexpected stencil paste opening on {paste_key} ({len(matched)} aperture(s)) for paste-disabled pad",
+                        delta=float(len(matched)),
+                        delta_unit="count",
+                    )
+                )
+                continue
 
             total_paste_area = 0.0
             sum_wx = 0.0
@@ -171,9 +365,10 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
 
             wcx = sum_wx / w_norm
             wcy = sum_wy / w_norm
-            center_dist = math.hypot(wcx - px, wcy - py)
+            center_dist = math.hypot(wcx - ecx, wcy - ecy)
 
-            overhang = max(0.0, px0 - fx0, py0 - fy0, fx1 - px1, fy1 - py1)
+            overhang = max(0.0, ex0 - fx0, ey0 - fy0, fx1 - ex1, fy1 - ey1)
+            ref_label = "designed paste" if has_designed_override else "pad"
             if overhang > stencil_tol:
                 findings.append(
                     make_finding(
@@ -185,9 +380,9 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                         pcb_primitive_ids=pids,
                         x=px,
                         y=py,
-                        bbox_mm=(min(px0, fx0), min(py0, fy0), max(px1, fx1), max(py1, fy1)),
-                        expected=f"Stencil within pad bbox +/- {stencil_tol:.3f} mm",
-                        actual=f"Stencil opening overhangs pad edge by {overhang:.3f} mm",
+                        bbox_mm=(min(ex0, fx0), min(ey0, fy0), max(ex1, fx1), max(ey1, fy1)),
+                        expected=f"Stencil within {ref_label} bbox +/- {stencil_tol:.3f} mm",
+                        actual=f"Stencil opening overhangs {ref_label} edge by {overhang:.3f} mm",
                         delta=overhang,
                         delta_unit="mm",
                     )
@@ -205,15 +400,15 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                             pcb_primitive_ids=pids,
                             x=px,
                             y=py,
-                            bbox_mm=(min(px0, fx0), min(py0, fy0), max(px1, fx1), max(py1, fy1)),
-                            expected=f"Stencil center ({px:.3f}, {py:.3f})",
+                            bbox_mm=(min(ex0, fx0), min(ey0, fy0), max(ex1, fx1), max(ey1, fy1)),
+                            expected=f"Stencil center ({ecx:.3f}, {ecy:.3f})",
                             actual=f"Stencil center ({wcx:.3f}, {wcy:.3f}) offset {center_dist:.3f} mm",
                             delta=center_dist,
                             delta_unit="mm",
                         )
                     )
 
-            ratio_pct = total_paste_area / max(pad_area_mm2(pad), 1e-6) * 100.0
+            ratio_pct = total_paste_area / max(exp_area, 1e-6) * 100.0
             if ratio_pct < 60.0 or ratio_pct > 115.0:
                 findings.append(
                     make_finding(
@@ -225,7 +420,7 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                         pcb_primitive_ids=pids,
                         x=px,
                         y=py,
-                        bbox_mm=(min(px0, fx0), min(py0, fy0), max(px1, fx1), max(py1, fy1)),
+                        bbox_mm=(min(ex0, fx0), min(ey0, fy0), max(ex1, fx1), max(ey1, fy1)),
                         expected="Stencil/pad area ratio within [60%, 115%]",
                         actual=f"Stencil/pad area ratio {ratio_pct:.1f}% ({len(matched)} aperture(s))",
                         delta=ratio_pct,

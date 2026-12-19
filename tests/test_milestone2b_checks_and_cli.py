@@ -1194,6 +1194,246 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
             [],
         )
 
+    def test_designed_paste_truth_and_custom_inner_layer_classification(self) -> None:
+        from jlc_fab_verify.agent_report import classify_finding_root_cause
+        from jlc_fab_verify.explain_zh import explain_finding_zh
+        from jlc_fab_verify.fab_parser import _classify_fab_file, _load_layer_patterns
+        from jlc_fab_verify.truth_extractor import extract_design_truth_with_aux
+
+        # 1. Layer patterns config parity & custom inner copper layer classification
+        cfg_root = (ROOT_DIR / "config" / "layer_patterns.yaml").read_bytes()
+        cfg_bundled = (SRC_DIR / "jlc_fab_verify" / "_bundled" / "config" / "layer_patterns.yaml").read_bytes()
+        self.assertEqual(cfg_root, cfg_bundled)
+
+        patterns_cfg = _load_layer_patterns(None)
+        self.assertEqual(
+            _classify_fab_file("Gerber_Inner1_GND.G1", "G04 Layer: Inner1_GND*\n", patterns_cfg),
+            "inner_copper",
+        )
+        self.assertEqual(
+            _classify_fab_file("Gerber_Inner2_PWR.G2", "G04 Layer: Inner2_PWR*\n", patterns_cfg),
+            "inner_copper",
+        )
+        self.assertEqual(
+            _classify_fab_file("Gerber_GND.G1", "G04 Layer: GND*\n", patterns_cfg),
+            "inner_copper",
+        )
+        self.assertEqual(
+            _classify_fab_file("Gerber_MechanicalLayer1.GM1", "G04 Layer: MechanicalLayer1*\n", patterns_cfg),
+            "other",
+        )
+        self.assertEqual(
+            _classify_fab_file("Gerber_TopSilkscreenLayer.GTO", "G04 Layer: TopSilkscreenLayer*\n", patterns_cfg),
+            "other",
+        )
+
+        # 2. Synthetic .eprj3 with LCSC-style custom paste FILL, positive expansion, and disabled paste
+        mm_to_mil = 1.0 / 0.0254
+        w_mil = round(0.50 * mm_to_mil, 4)
+        h_mil = round(0.60 * mm_to_mil, 4)
+        # Pad 1 at local (0, 0), world (10, 10): copper x in [9.75, 10.25], y in [9.70, 10.30]
+        # Custom Layer 7 FILL extends +0.14 mm past right edge -> x in [-0.25, +0.39], y in [-0.30, +0.30]
+        fx0_m = round(-0.25 * mm_to_mil, 4)
+        fx1_m = round(0.39 * mm_to_mil, 4)
+        fy0_m = round(-0.30 * mm_to_mil, 4)
+        fy1_m = round(0.30 * mm_to_mil, 4)
+        comp1_x_m = round(10.0 * mm_to_mil, 4)
+        comp1_y_m = round(10.0 * mm_to_mil, 4)
+        comp2_x_m = round(20.0 * mm_to_mil, 4)
+        comp2_y_m = round(10.0 * mm_to_mil, 4)
+        comp3_x_m = round(30.0 * mm_to_mil, 4)
+        comp3_y_m = round(10.0 * mm_to_mil, 4)
+        comp4_x_m = round(35.0 * mm_to_mil, 4)
+        comp4_y_m = round(10.0 * mm_to_mil, 4)
+        board_w_m = round(40.0 * mm_to_mil, 4)
+        board_h_m = round(20.0 * mm_to_mil, 4)
+
+        def _rec(head: dict, body: dict) -> str:
+            return f"{json.dumps(head, separators=(',', ':'))}||{json.dumps(body, separators=(',', ':'))}|"
+
+        lines = [
+            _rec({"type": "DOCHEAD", "ticket": 1}, {"docType": "FOOTPRINT", "uuid": "fp_custom"}),
+            _rec({"type": "META", "ticket": 2}, {"title": "R_CUSTOM_PASTE"}),
+            _rec(
+                {"type": "PAD", "id": "p1", "ticket": 3},
+                {
+                    "layerId": 1,
+                    "num": "1",
+                    "centerX": 0,
+                    "centerY": 0,
+                    "defaultPad": {"padType": "RECT", "width": w_mil, "height": h_mil},
+                    "topPasteExpansion": -3937.008,
+                },
+            ),
+            _rec(
+                {"type": "FILL", "id": "f1", "ticket": 4},
+                {
+                    "layerId": 7,
+                    "fillStyle": "SOLID",
+                    "width": 0.2,
+                    "path": [[fx0_m, fy0_m, "L", fx1_m, fy0_m, fx1_m, fy1_m, fx0_m, fy1_m, fx0_m, fy0_m]],
+                },
+            ),
+            _rec({"type": "DOCHEAD", "ticket": 5}, {"docType": "FOOTPRINT", "uuid": "fp_exp"}),
+            _rec({"type": "META", "ticket": 6}, {"title": "R_POS_EXP"}),
+            _rec(
+                {"type": "PAD", "id": "p1", "ticket": 7},
+                {
+                    "layerId": 1,
+                    "num": "1",
+                    "centerX": 0,
+                    "centerY": 0,
+                    "defaultPad": {"padType": "RECT", "width": w_mil, "height": h_mil},
+                    "topPasteExpansion": 5.0,
+                },
+            ),
+            _rec({"type": "DOCHEAD", "ticket": 8}, {"docType": "FOOTPRINT", "uuid": "fp_nopaste"}),
+            _rec({"type": "META", "ticket": 9}, {"title": "TP_NO_PASTE"}),
+            _rec(
+                {"type": "PAD", "id": "p1", "ticket": 10},
+                {
+                    "layerId": 1,
+                    "num": "1",
+                    "centerX": 0,
+                    "centerY": 0,
+                    "defaultPad": {"padType": "RECT", "width": w_mil, "height": h_mil},
+                    "topPasteExpansion": -3937.008,
+                },
+            ),
+            _rec({"type": "DOCHEAD", "ticket": 11}, {"docType": "FOOTPRINT", "uuid": "fp_default_smd"}),
+            _rec({"type": "META", "ticket": 12}, {"title": "R_DEFAULT_SMD"}),
+            _rec(
+                {"type": "PAD", "id": "p1", "ticket": 13},
+                {
+                    "layerId": 1,
+                    "num": "1",
+                    "centerX": 0,
+                    "centerY": 0,
+                    "defaultPad": {"padType": "RECT", "width": w_mil, "height": h_mil},
+                },
+            ),
+            _rec({"type": "DOCHEAD", "ticket": 14}, {"docType": "PCB", "uuid": "pcb_paste"}),
+            _rec({"type": "CANVAS", "id": "CANVAS", "ticket": 15}, {"originX": 0, "originY": 0}),
+            _rec({"type": "LAYER", "id": "L1", "ticket": 16}, {"layerId": 1, "layerType": "TOP", "use": True}),
+            _rec({"type": "LAYER", "id": "L2", "ticket": 17}, {"layerId": 2, "layerType": "BOTTOM", "use": True}),
+            _rec(
+                {"type": "RULE", "id": "rule_pasteMaskExpansion", "ticket": 18},
+                {"ruleContext": {"unit": "mm", "padTopExpan": 0.0, "padBotExpan": 0.15}},
+            ),
+            _rec(
+                {"type": "POLY", "id": "ol1", "ticket": 19},
+                {"layerId": 11, "path": [0, 0, "L", board_w_m, 0, board_w_m, board_h_m, 0, board_h_m, 0, 0]},
+            ),
+            _rec({"type": "COMPONENT", "id": "c1", "ticket": 20}, {"layerId": 1, "x": comp1_x_m, "y": comp1_y_m, "angle": 0}),
+            _rec({"type": "ATTR", "id": "a1d", "ticket": 21}, {"parentId": "c1", "key": "Designator", "value": "R41"}),
+            _rec({"type": "ATTR", "id": "a1f", "ticket": 22}, {"parentId": "c1", "key": "Footprint", "value": "fp_custom"}),
+            _rec({"type": "COMPONENT", "id": "c2", "ticket": 23}, {"layerId": 1, "x": comp2_x_m, "y": comp2_y_m, "angle": 0}),
+            _rec({"type": "ATTR", "id": "a2d", "ticket": 24}, {"parentId": "c2", "key": "Designator", "value": "R42"}),
+            _rec({"type": "ATTR", "id": "a2f", "ticket": 25}, {"parentId": "c2", "key": "Footprint", "value": "fp_exp"}),
+            _rec({"type": "COMPONENT", "id": "c3", "ticket": 26}, {"layerId": 1, "x": comp3_x_m, "y": comp3_y_m, "angle": 0}),
+            _rec({"type": "ATTR", "id": "a3d", "ticket": 27}, {"parentId": "c3", "key": "Designator", "value": "TP1"}),
+            _rec({"type": "ATTR", "id": "a3f", "ticket": 28}, {"parentId": "c3", "key": "Footprint", "value": "fp_nopaste"}),
+            _rec({"type": "COMPONENT", "id": "c4", "ticket": 29}, {"layerId": 2, "x": comp4_x_m, "y": comp4_y_m, "angle": 0}),
+            _rec({"type": "ATTR", "id": "a4d", "ticket": 30}, {"parentId": "c4", "key": "Designator", "value": "R43"}),
+            _rec({"type": "ATTR", "id": "a4f", "ticket": 31}, {"parentId": "c4", "key": "Footprint", "value": "fp_default_smd"}),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            (proj / "pcb").mkdir(parents=True)
+            (proj / "demo.eprj3").write_text(json.dumps({"name": "paste_test"}), encoding="utf-8")
+            (proj / "pcb" / "PCB1.epcb2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            truth, aux = extract_design_truth_with_aux(proj)
+            truth_file = Path(tmp) / "design_truth.json"
+            truth_file.write_text(json.dumps(truth), encoding="utf-8")
+            self.assertEqual(validate_contracts.validate_instance("design_truth", truth_file), [])
+
+            pkg = load_fabrication_package(BOARD_B_PACKAGE)
+            pkg_clean = copy.deepcopy(pkg)
+            pkg_clean.files = dict(pkg.files)
+            pkg_clean.files["top_paste"] = "Gerber_TopPasteMaskLayer.GTP"
+            pkg_clean.files["bottom_paste"] = "Gerber_BottomPasteMaskLayer.GBP"
+            # Bottom-mounted R43 inherits global bottom paste expansion (+0.15 mm) instead of top (0.0 mm)
+            r43_pad_id = next(p["pad_id"] for p in truth["pads"] if p["designator"] == "R43")
+            self.assertEqual(aux["paste_truth"]["pads_by_id"][r43_pad_id]["paste_expansion_mm"], 0.15)
+            # Flash 1 matches custom FILL: x in [9.75, 10.39] -> center 10.07, w=0.64, h=0.60, area=0.384
+            # Flash 2 matches +5mil (+0.127mm) expanded pad: w=0.754, h=0.854
+            # Pad 3 (TP1) has intentionally NO flash
+            # Flash bot matches R43 with global bottom expansion +0.15 mm: w=0.80, h=0.90, area=0.72
+            f1_clean = GerberFlash(x_mm=10.07, y_mm=10.0, width_mm=0.64, height_mm=0.60, shape="rect", area_mm2=0.384)
+            f2_clean = GerberFlash(x_mm=20.0, y_mm=10.0, width_mm=0.754, height_mm=0.854, shape="rect", area_mm2=0.754 * 0.854)
+            f_bot_clean = GerberFlash(x_mm=35.0, y_mm=10.0, width_mm=0.80, height_mm=0.90, shape="rect", area_mm2=0.72)
+            pkg_clean.flashes_by_layer = {
+                "top_mask": [],
+                "bottom_mask": [],
+                "bottom_paste": [f_bot_clean],
+                "top_paste": [f1_clean, f2_clean],
+            }
+            bundle_clean = {
+                "parsed_fab": pkg_clean,
+                "fab_index": pkg_clean.to_index_dict(),
+                "alignment": {"dx_mm": 0.0, "dy_mm": 0.0, "rotation_deg": 0.0},
+                "thresholds": {"stencil_mm": 0.05},
+                "designed_paste_truth": aux["paste_truth"],
+            }
+            self.assertEqual(check_stencil.run_check(truth, bundle_clean), [])
+
+            # Shifted R41 flash (+0.15 mm past custom fill) still triggers STENCIL_OVERHANG error
+            pkg_over = copy.deepcopy(pkg_clean)
+            pkg_over.flashes_by_layer["top_paste"] = [replace(f1_clean, x_mm=f1_clean.x_mm + 0.15), f2_clean]
+            bundle_over = dict(bundle_clean, parsed_fab=pkg_over, fab_index=pkg_over.to_index_dict())
+            f_over = check_stencil.run_check(truth, bundle_over)
+            self.assertTrue(any(f["severity"] == "error" and classify_finding_root_cause(f) == "STENCIL_OVERHANG" for f in f_over))
+
+            # Deleted R41 flash still triggers MISSING_STENCIL_OPENING error
+            pkg_miss = copy.deepcopy(pkg_clean)
+            pkg_miss.flashes_by_layer["top_paste"] = [f2_clean]
+            bundle_miss = dict(bundle_clean, parsed_fab=pkg_miss, fab_index=pkg_miss.to_index_dict())
+            f_miss = check_stencil.run_check(truth, bundle_miss)
+            self.assertTrue(any(f["severity"] == "error" and classify_finding_root_cause(f) == "MISSING_STENCIL_OPENING" and "R41" in f["designators"] for f in f_miss))
+
+            # Shrunk R41 flash (~40% of custom fill area) still triggers STENCIL_AREA_RATIO warn
+            pkg_shrunk = copy.deepcopy(pkg_clean)
+            pkg_shrunk.flashes_by_layer["top_paste"] = [
+                replace(f1_clean, width_mm=0.40, height_mm=0.384, area_mm2=0.384 * 0.40),
+                f2_clean,
+            ]
+            bundle_shrunk = dict(bundle_clean, parsed_fab=pkg_shrunk, fab_index=pkg_shrunk.to_index_dict())
+            f_shrunk = check_stencil.run_check(truth, bundle_shrunk)
+            self.assertTrue(any(f["severity"] == "warn" and classify_finding_root_cause(f) == "STENCIL_AREA_RATIO" and "R41" in f["designators"] for f in f_shrunk))
+
+            # Unexpected flash over paste-disabled TP1 triggers UNEXPECTED_STENCIL_OPENING error + Chinese explanation
+            pkg_unexp = copy.deepcopy(pkg_clean)
+            f_tp1 = GerberFlash(x_mm=30.0, y_mm=10.0, width_mm=0.50, height_mm=0.60, shape="rect", area_mm2=0.30)
+            pkg_unexp.flashes_by_layer["top_paste"] = [f1_clean, f2_clean, f_tp1]
+            bundle_unexp = dict(bundle_clean, parsed_fab=pkg_unexp, fab_index=pkg_unexp.to_index_dict())
+            f_unexp = check_stencil.run_check(truth, bundle_unexp)
+            tp1_findings = [f for f in f_unexp if "TP1" in f["designators"]]
+            self.assertEqual(len(tp1_findings), 1)
+            self.assertEqual(tp1_findings[0]["severity"], "error")
+            rcc_unexp = classify_finding_root_cause(tp1_findings[0])
+            self.assertEqual(rcc_unexp, "UNEXPECTED_STENCIL_OPENING")
+            self.assertEqual(
+                explain_finding_zh(tp1_findings[0], rcc_unexp)["zh_title"],
+                "禁用钢网的焊盘意外开了钢网孔",
+            )
+
+            # Shifted R43 bottom_paste flash (+0.15 mm past bottom global expansion) triggers STENCIL_OVERHANG on bottom
+            pkg_bot_over = copy.deepcopy(pkg_clean)
+            pkg_bot_over.flashes_by_layer["bottom_paste"] = [replace(f_bot_clean, x_mm=f_bot_clean.x_mm + 0.15)]
+            bundle_bot_over = dict(bundle_clean, parsed_fab=pkg_bot_over, fab_index=pkg_bot_over.to_index_dict())
+            f_bot_over = check_stencil.run_check(truth, bundle_bot_over)
+            self.assertTrue(
+                any(
+                    f["severity"] == "error"
+                    and f["layer"] == "bottom"
+                    and "R43" in f["designators"]
+                    and classify_finding_root_cause(f) == "STENCIL_OVERHANG"
+                    for f in f_bot_over
+                )
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -816,14 +816,229 @@ def list_project_variants(project_path: Path) -> dict[str, list[str]]:
     return result
 
 
-def extract_design_truth(
+def _extract_global_paste_expansion_mm(
+    pcb_records: dict[tuple[str, str], dict[str, Any]],
+) -> tuple[float, float]:
+    """Read board-level default top/bottom paste mask expansion in mm from PCB RULE records."""
+    top_exp_mm = 0.0
+    bot_exp_mm = 0.0
+    for (rtype, rid), body in pcb_records.items():
+        if rtype != "RULE" or "pasteMaskExpansion" not in rid:
+            continue
+        ctx = body.get("ruleContext") if isinstance(body.get("ruleContext"), dict) else None
+        if not ctx:
+            continue
+        unit = str(ctx.get("unit") or "mm").strip().lower()
+        scale = MIL_TO_MM if unit == "mil" else 1.0
+        raw_top = ctx.get("padTopExpan")
+        raw_bot = ctx.get("padBotExpan")
+        try:
+            if raw_top is not None:
+                top_exp_mm = _r_mm(float(raw_top) * scale)
+        except (TypeError, ValueError):
+            pass
+        try:
+            if raw_bot is not None:
+                bot_exp_mm = _r_mm(float(raw_bot) * scale)
+        except (TypeError, ValueError):
+            pass
+    return top_exp_mm, bot_exp_mm
+
+
+def _extract_path_polygons_mm(path: Any) -> list[tuple[float, list[list[float]]]]:
+    """Convert EasyEDA path payloads into [(area_mm2, polygon_points_mm), ...]."""
+    if not isinstance(path, list) or not path:
+        return []
+    subpaths = path if isinstance(path[0], list) else [path]
+    out: list[tuple[float, list[list[float]]]] = []
+    for sub in subpaths:
+        if not isinstance(sub, list) or not sub:
+            continue
+        head_tok = str(sub[0]).upper() if isinstance(sub[0], str) else ""
+        if head_tok == "R":
+            segs = _rect_path_to_segments(sub)
+        elif head_tok == "CIRCLE":
+            segs = _circle_path_to_segments(sub)
+        else:
+            segs = _polyline_path_to_segments(sub)
+        if segs:
+            area, poly = _polygon_area_and_points(segs)
+            if len(poly) >= 3 and area > 1e-6:
+                out.append((area, poly))
+    return out
+
+
+def _line_to_polygon_mm(body: dict[str, Any]) -> tuple[float, list[list[float]]] | None:
+    """Convert a stroked LINE primitive on Layer 7/8 into a bounding polygon and capsule area."""
+    try:
+        width_mm = abs(float(body.get("width") or 0.0)) * MIL_TO_MM
+        sx = float(body.get("startX") or 0.0) * MIL_TO_MM
+        sy = float(body.get("startY") or 0.0) * MIL_TO_MM
+        ex = float(body.get("endX") or 0.0) * MIL_TO_MM
+        ey = float(body.get("endY") or 0.0) * MIL_TO_MM
+    except (TypeError, ValueError):
+        return None
+    if width_mm <= 1e-4:
+        return None
+    hw = width_mm * 0.5
+    dx = ex - sx
+    dy = ey - sy
+    length = math.hypot(dx, dy)
+    if length <= 1e-6:
+        poly = [
+            [_r_mm(sx - hw), _r_mm(sy - hw)],
+            [_r_mm(sx + hw), _r_mm(sy - hw)],
+            [_r_mm(sx + hw), _r_mm(sy + hw)],
+            [_r_mm(sx - hw), _r_mm(sy + hw)],
+        ]
+        return math.pi * hw * hw, poly
+    ux, uy = dx / length, dy / length
+    nx, ny = -uy * hw, ux * hw
+    poly = [
+        [_r_mm(sx - ux * hw - nx), _r_mm(sy - uy * hw - ny)],
+        [_r_mm(ex + ux * hw - nx), _r_mm(ey + uy * hw - ny)],
+        [_r_mm(ex + ux * hw + nx), _r_mm(ey + uy * hw + ny)],
+        [_r_mm(sx - ux * hw + nx), _r_mm(sy - uy * hw + ny)],
+    ]
+    area = length * width_mm + math.pi * hw * hw
+    return area, poly
+
+
+def _pad_paste_record_to_polygon_mm(pbody: dict[str, Any]) -> tuple[float, list[list[float]]] | None:
+    """Convert a Layer 7/8 PAD record into a local polygon and area in mm."""
+    default_pad = pbody.get("defaultPad") if isinstance(pbody.get("defaultPad"), dict) else {}
+    w_mm = abs(float(default_pad.get("width") or 0.0)) * MIL_TO_MM
+    h_mm = abs(float(default_pad.get("height") or 0.0)) * MIL_TO_MM
+    if w_mm <= 1e-4 or h_mm <= 1e-4:
+        return None
+    cx = (float(pbody.get("centerX") or 0.0) + float(pbody.get("padOffsetX") or 0.0)) * MIL_TO_MM
+    cy = (float(pbody.get("centerY") or 0.0) + float(pbody.get("padOffsetY") or 0.0)) * MIL_TO_MM
+    ang = float(pbody.get("padAngle") or 0.0)
+    rad = math.radians(ang)
+    ca, sa = math.cos(rad), math.sin(rad)
+    hw, hh = w_mm * 0.5, h_mm * 0.5
+    poly = [
+        [_r_mm(cx + lx * ca - ly * sa), _r_mm(cy + lx * sa + ly * ca)]
+        for lx, ly in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh))
+    ]
+    raw_type = str(default_pad.get("padType") or "RECT").upper()
+    if raw_type in {"ELLIPSE", "ROUND", "CIRCLE"}:
+        area = math.pi * hw * hh
+    else:
+        area = w_mm * h_mm
+    return area, poly
+
+
+def _polygon_centroid_mm(pts: list[list[float]]) -> tuple[float, float]:
+    """Compute exact shoelace centroid of a 2D polygon, falling back to bbox center."""
+    n = len(pts)
+    if n == 0:
+        return 0.0, 0.0
+    if n < 3:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return (min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5
+    twice_area = 0.0
+    cx_acc = 0.0
+    cy_acc = 0.0
+    for i in range(n):
+        x0, y0 = pts[i]
+        x1, y1 = pts[(i + 1) % n]
+        cross = x0 * y1 - x1 * y0
+        twice_area += cross
+        cx_acc += (x0 + x1) * cross
+        cy_acc += (y0 + y1) * cross
+    if abs(twice_area) < 1e-9:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return (min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5
+    return cx_acc / (3.0 * twice_area), cy_acc / (3.0 * twice_area)
+
+
+def _transform_local_poly_to_world_shape(
+    local_poly_mm: list[list[float]],
+    area_mm2: float,
+    *,
+    cx_mil: float,
+    cy_mil: float,
+    ca: float,
+    sa: float,
+    side: str,
+    component_key: str | None,
+    paste_side: str,
+) -> dict[str, Any]:
+    """Transform a local mm polygon into PCB world coordinates and return shape metadata."""
+    base_x_mm = cx_mil * MIL_TO_MM
+    base_y_mm = cy_mil * MIL_TO_MM
+    world_pts: list[list[float]] = []
+    for pt in local_poly_mm:
+        lx = -float(pt[0]) if side == "bottom" else float(pt[0])
+        ly = float(pt[1])
+        wx = base_x_mm + lx * ca - ly * sa
+        wy = base_y_mm + lx * sa + ly * ca
+        world_pts.append([wx, wy])
+    xs = [p[0] for p in world_pts]
+    ys = [p[1] for p in world_pts]
+    scx, scy = _polygon_centroid_mm(world_pts)
+    return {
+        "component_key": component_key,
+        "side": paste_side,
+        "bbox_mm": (_r_mm(min(xs)), _r_mm(min(ys)), _r_mm(max(xs)), _r_mm(max(ys))),
+        "cx_mm": _r_mm(scx),
+        "cy_mm": _r_mm(scy),
+        "area_mm2": _r_mm(area_mm2),
+    }
+
+
+def _resolve_pad_paste_meta(
+    pbody: dict[str, Any],
+    *,
+    width_mm: float,
+    height_mm: float,
+    global_top_exp_mm: float,
+    global_bot_exp_mm: float,
+    world_layer: str | None = None,
+) -> dict[str, Any]:
+    """Extract per-pad auto-paste enablement and expansion in mm from an EasyEDA PAD record."""
+    try:
+        raw_lid = int(pbody.get("layerId") or 1)
+    except (TypeError, ValueError):
+        raw_lid = 1
+    if raw_lid == 2:
+        raw_exp = pbody.get("bottomPasteExpansion")
+        if raw_exp is None:
+            raw_exp = pbody.get("pasteExpansion")
+    else:
+        raw_exp = pbody.get("topPasteExpansion")
+        if raw_exp is None:
+            raw_exp = pbody.get("pasteExpansion")
+    effective_side = world_layer if world_layer in {"top", "bottom"} else ("bottom" if raw_lid == 2 else "top")
+    default_exp_mm = global_bot_exp_mm if effective_side == "bottom" else global_top_exp_mm
+    exp_mm = default_exp_mm
+    if raw_exp is not None:
+        try:
+            exp_mm = _r_mm(float(raw_exp) * MIL_TO_MM)
+        except (TypeError, ValueError):
+            exp_mm = default_exp_mm
+    auto_enabled = (
+        pbody.get("pasteMask") is not False
+        and (width_mm + 2.0 * exp_mm > 1e-4)
+        and (height_mm + 2.0 * exp_mm > 1e-4)
+    )
+    return {
+        "auto_paste_enabled": auto_enabled,
+        "paste_expansion_mm": exp_mm,
+    }
+
+
+def extract_design_truth_with_aux(
     project_path: Path,
     *,
     variant: str = "default",
     truth_mode: str = "direct",
     cli_path: Path | None = None,
-) -> dict[str, Any]:
-    """Extract Schema v1.0 design_truth payload from an .eprj3 project without modifying it."""
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Extract Schema v1.0 design_truth and auxiliary non-schema paste truth read-only."""
     if truth_mode != "direct":
         raise TruthExtractionError(
             f"truth_mode='{truth_mode}' is not implemented yet; only 'direct' is supported."
@@ -863,6 +1078,7 @@ def extract_design_truth(
     layer_count = max(1, len(copper_layer_ids)) if copper_layer_ids else 2
 
     board_outline_mm, outline_segments, cutouts = _extract_outline_and_cutouts(pcb_records)
+    global_top_paste_exp_mm, global_bot_paste_exp_mm = _extract_global_paste_expansion_mm(pcb_records)
 
     # Index device metadata and footprint definitions
     device_metas: dict[str, dict[str, Any]] = {}
@@ -870,6 +1086,7 @@ def extract_design_truth(
     footprint_attr_names: dict[str, str] = {}
     footprint_pads: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
     footprint_npth_fills: dict[str, list[tuple[str, dict[str, Any]]]] = defaultdict(list)
+    footprint_paste_primitives: dict[str, list[tuple[str, str, dict[str, Any]]]] = defaultdict(list)
 
     for (doc_type, doc_uuid), recs in docs.items():
         if doc_type == "DEVICE":
@@ -884,7 +1101,16 @@ def extract_design_truth(
                 if rtype == "ATTR" and body.get("key") == "Name" and body.get("value"):
                     footprint_attr_names[doc_uuid] = str(body["value"])
                 elif rtype == "PAD":
-                    footprint_pads[doc_uuid].append((rid, body))
+                    if body.get("layerId") in {7, 8}:
+                        footprint_paste_primitives[doc_uuid].append((rtype, rid, body))
+                    else:
+                        footprint_pads[doc_uuid].append((rid, body))
+                elif rtype == "FILL" and body.get("layerId") in {7, 8}:
+                    fill_style = str(body.get("fillStyle") or "SOLID").upper()
+                    if fill_style != "NONE" or float(body.get("width") or 0.0) > 0.0:
+                        footprint_paste_primitives[doc_uuid].append((rtype, rid, body))
+                elif rtype in {"POLY", "LINE"} and body.get("layerId") in {7, 8}:
+                    footprint_paste_primitives[doc_uuid].append((rtype, rid, body))
                 elif rtype == "FILL" and body.get("layerId") in {12, 47} and not body.get("netName"):
                     footprint_npth_fills[doc_uuid].append((rid, body))
 
@@ -939,6 +1165,8 @@ def extract_design_truth(
 
     components: list[dict[str, Any]] = []
     pads: list[dict[str, Any]] = []
+    paste_pads_by_id: dict[str, dict[str, Any]] = {}
+    custom_paste_shapes: list[dict[str, Any]] = []
 
     for cid, cbody in components_raw:
         comp_attrs = attrs_by_parent.get(cid, {})
@@ -1026,16 +1254,18 @@ def extract_design_truth(
             if net_name is None:
                 net_name = pad_nets_by_num.get((cid, pad_num))
 
+            pad_id = f"pad_{cid}_{fp_pad_id}"
             is_plated = bool(pbody.get("plated", True)) if hole_mm > 0.0 else False
             pad_angle = float(pbody.get("padAngle") or 0.0)
             rot_deg = _normalize_deg(c_angle - pad_angle if side == "bottom" else c_angle + pad_angle)
+            pad_layer = _pad_layer_for_component(pbody.get("layerId"), side)
             pads.append(
                 {
-                    "pad_id": f"pad_{cid}_{fp_pad_id}",
+                    "pad_id": pad_id,
                     "component_key": comp_key,
                     "designator": designator,
                     "pad_number": pad_num,
-                    "layer": _pad_layer_for_component(pbody.get("layerId"), side),
+                    "layer": pad_layer,
                     "net_name": net_name,
                     "shape": shape,
                     "shape_params": shape_params,
@@ -1049,6 +1279,47 @@ def extract_design_truth(
                     "is_plated": is_plated,
                 }
             )
+            paste_pads_by_id[pad_id] = _resolve_pad_paste_meta(
+                pbody,
+                width_mm=width_mm,
+                height_mm=height_mm,
+                global_top_exp_mm=global_top_paste_exp_mm,
+                global_bot_exp_mm=global_bot_paste_exp_mm,
+                world_layer=pad_layer,
+            )
+
+        # Footprint custom paste mask primitives (Layer 7/8 FILL/POLY/LINE/PAD)
+        for ptype, _prid, prbody in sorted(footprint_paste_primitives.get(footprint_uuid, []), key=lambda x: (x[0], x[1])):
+            raw_plid = int(prbody.get("layerId") or 7)
+            if raw_plid == 7:
+                paste_side = "bottom" if side == "bottom" else "top"
+            else:
+                paste_side = "top" if side == "bottom" else "bottom"
+            local_polys: list[tuple[float, list[list[float]]]] = []
+            if ptype in {"FILL", "POLY"}:
+                local_polys = _extract_path_polygons_mm(prbody.get("path"))
+            elif ptype == "LINE":
+                line_poly = _line_to_polygon_mm(prbody)
+                if line_poly is not None:
+                    local_polys = [line_poly]
+            elif ptype == "PAD":
+                pad_poly = _pad_paste_record_to_polygon_mm(prbody)
+                if pad_poly is not None:
+                    local_polys = [pad_poly]
+            for area_mm2, poly_mm in local_polys:
+                custom_paste_shapes.append(
+                    _transform_local_poly_to_world_shape(
+                        poly_mm,
+                        area_mm2,
+                        cx_mil=cx_mil,
+                        cy_mil=cy_mil,
+                        ca=ca,
+                        sa=sa,
+                        side=side,
+                        component_key=comp_key,
+                        paste_side=paste_side,
+                    )
+                )
 
         # Footprint NPTH alignment posts / mounting holes modeled as CIRCLE FILL on layers 12 or 47
         for fp_fill_id, fbody in sorted(footprint_npth_fills.get(footprint_uuid, []), key=lambda x: x[0]):
@@ -1106,9 +1377,10 @@ def extract_design_truth(
             lid = int(body.get("layerId") or 12)
             layer_str = "top" if lid == 1 else ("bottom" if lid == 2 else "multi")
             net_name = str(body.get("netName") or "").strip() or None
+            pcb_pad_id = f"pad_pcb_{rid}"
             pads.append(
                 {
-                    "pad_id": f"pad_pcb_{rid}",
+                    "pad_id": pcb_pad_id,
                     "component_key": None,
                     "designator": None,
                     "pad_number": str(body.get("num") or rid),
@@ -1126,6 +1398,42 @@ def extract_design_truth(
                     "is_plated": bool(body.get("plated", True)) if hole_mm > 0.0 else False,
                 }
             )
+            if lid in {1, 2}:
+                paste_pads_by_id[pcb_pad_id] = _resolve_pad_paste_meta(
+                    body,
+                    width_mm=width_mm,
+                    height_mm=height_mm,
+                    global_top_exp_mm=global_top_paste_exp_mm,
+                    global_bot_exp_mm=global_bot_paste_exp_mm,
+                    world_layer=layer_str,
+                )
+        elif rtype in {"FILL", "POLY", "LINE"} and body.get("layerId") in {7, 8}:
+            if rtype == "FILL":
+                fill_style = str(body.get("fillStyle") or "SOLID").upper()
+                if fill_style == "NONE" and float(body.get("width") or 0.0) <= 0.0:
+                    continue
+            paste_side = "top" if int(body["layerId"]) == 7 else "bottom"
+            pcb_polys: list[tuple[float, list[list[float]]]] = []
+            if rtype in {"FILL", "POLY"}:
+                pcb_polys = _extract_path_polygons_mm(body.get("path"))
+            elif rtype == "LINE":
+                line_poly = _line_to_polygon_mm(body)
+                if line_poly is not None:
+                    pcb_polys = [line_poly]
+            for area_mm2, poly_mm in pcb_polys:
+                custom_paste_shapes.append(
+                    _transform_local_poly_to_world_shape(
+                        poly_mm,
+                        area_mm2,
+                        cx_mil=0.0,
+                        cy_mil=0.0,
+                        ca=1.0,
+                        sa=0.0,
+                        side="top",
+                        component_key=None,
+                        paste_side=paste_side,
+                    )
+                )
         elif rtype == "FILL" and body.get("layerId") == 47:
             path = body.get("path")
             if not isinstance(path, list):
@@ -1203,7 +1511,7 @@ def extract_design_truth(
         raise TruthExtractionError("Read-only invariant violated: project SHA-256 changed during extraction.")
 
     project_id = str(meta_json.get("name") or project_root.name)
-    return {
+    design_truth = {
         "schema_version": "1.0",
         "meta": {
             "project_id": project_id,
@@ -1223,3 +1531,27 @@ def extract_design_truth(
         "vias": vias,
         "nets": nets,
     }
+    aux_data = {
+        "paste_truth": {
+            "pads_by_id": paste_pads_by_id,
+            "custom_shapes": custom_paste_shapes,
+        }
+    }
+    return design_truth, aux_data
+
+
+def extract_design_truth(
+    project_path: Path,
+    *,
+    variant: str = "default",
+    truth_mode: str = "direct",
+    cli_path: Path | None = None,
+) -> dict[str, Any]:
+    """Extract Schema v1.0 design_truth payload from an .eprj3 project without modifying it."""
+    design_truth, _aux = extract_design_truth_with_aux(
+        project_path,
+        variant=variant,
+        truth_mode=truth_mode,
+        cli_path=cli_path,
+    )
+    return design_truth

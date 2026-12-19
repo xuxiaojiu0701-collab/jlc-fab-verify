@@ -438,13 +438,31 @@ var edaEsbuildExportName = (() => {
 
   async function _parseBridgeResponse(resp, url, responseType) {
     if (!resp) {
-      throw new Error(
-        '本地伴侣服务无响应 (' + url + ')：请确认扩展配置已勾选「允许外部交互」，且 jlc-verify-bridge.exe 正在运行。'
-      );
+      const err = _formatBridgeNetworkError(url, new Error('empty response object'));
+      err.httpStatus = 0;
+      err.isBridgeOffline = true;
+      throw err;
     }
-    const status = Number(resp.status || (resp.ok === false ? 500 : 200));
+    const rawStatus = Number(resp.status);
+    if (!Number.isFinite(rawStatus) || rawStatus <= 0) {
+      if (resp.ok === false || !Number.isFinite(rawStatus) || rawStatus === 0) {
+        const err = _formatBridgeNetworkError(url, new Error('status=' + String(resp.status)));
+        err.httpStatus = 0;
+        err.isBridgeOffline = true;
+        throw err;
+      }
+    }
+    const status = Number.isFinite(rawStatus) && rawStatus > 0 ? rawStatus : 200;
     if (responseType === 'arraybuffer') {
       if (resp.ok === false || status >= 400) {
+        if (status >= 500) {
+          const err = new Error(
+            '无法连接本地伴侣服务 (' + url + ')，返回空响应 (HTTP ' + status + ')：请先双击运行 jlc-verify-bridge.exe（并保持黑框窗口开启），同时确认扩展配置已勾选「允许外部交互」。'
+          );
+          err.httpStatus = status;
+          err.isEmptyServerError = true;
+          throw err;
+        }
         throw new Error('HTTP ' + status);
       }
       if (typeof resp.arrayBuffer === 'function') {
@@ -453,9 +471,14 @@ var edaEsbuildExportName = (() => {
       throw new Error('无法读取二进制响应体 (arrayBuffer 不可用)。');
     }
 
-    const text = typeof resp.text === 'function'
-      ? await resp.text()
-      : JSON.stringify(typeof resp.json === 'function' ? await resp.json() : resp);
+    let text = '';
+    try {
+      text = typeof resp.text === 'function'
+        ? await resp.text()
+        : JSON.stringify(typeof resp.json === 'function' ? await resp.json() : resp);
+    } catch (_readErr) {
+      text = '';
+    }
     let parsed = {};
     if (text && text.trim()) {
       try {
@@ -465,6 +488,14 @@ var edaEsbuildExportName = (() => {
       }
     }
     if (resp.ok === false || status >= 400) {
+      if (status >= 500 && (!text || !text.trim())) {
+        const err = new Error(
+          '无法连接本地伴侣服务 (' + url + ')，返回空响应 (HTTP ' + status + ')：请先双击运行 jlc-verify-bridge.exe（并保持黑框窗口开启），同时确认扩展配置已勾选「允许外部交互」。'
+        );
+        err.httpStatus = status;
+        err.isEmptyServerError = true;
+        throw err;
+      }
       const err = new Error(parsed.error || ('HTTP ' + status));
       err.httpStatus = status;
       err.bridgeCode = parsed.code || '';
@@ -553,6 +584,13 @@ var edaEsbuildExportName = (() => {
         const isFormDataRejected = tier.kind === 'clientUrl-formdata' && err.httpStatus === 415;
         if (hasNext && bodyStr !== undefined && (isEmptyBodyErr || isFormDataRejected)) {
           continue;
+        }
+        if (!tier.directFetch && (err.isBridgeOffline || err.isEmptyServerError) && hasNext) {
+          const directIdx = tiers.findIndex((t, idx) => idx > i && t.directFetch);
+          if (directIdx !== -1) {
+            i = directIdx - 1;
+            continue;
+          }
         }
         throw err;
       }

@@ -279,6 +279,88 @@ class LiveTruthAssemblyAndExplainZhTests(unittest.TestCase):
             srv.server_close()
             th.join(timeout=2.0)
 
+    def test_safe_extract_zip_wraps_bad_zip_and_verify_live_corrupt_zip(self) -> None:
+        import urllib.error
+
+        from jlc_fab_verify.safety import UnsafeArchiveError, safe_extract_zip
+
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_zip = Path(tmp) / "corrupt.zip"
+            bad_zip.write_bytes(b"not-a-zip-archive")
+            with self.assertRaises(UnsafeArchiveError):
+                safe_extract_zip(bad_zip, Path(tmp) / "out")
+
+        pcb_only_text, fp_secs, _ = _load_board_b_sections()
+        fp_sources = [
+            {"footprintUuid": sec["uuid"], "documentSource": _section_text(sec)}
+            for sec in fp_secs
+        ]
+        with zipfile.ZipFile(BOARD_B_FAB, "r") as zf:
+            names = zf.namelist()
+            gname = next(n for n in names if n.lower().endswith(".zip"))
+            bname = next(n for n in names if "bom" in n.lower() and n.lower().endswith((".xlsx", ".csv")))
+            cname = next(n for n in names if ("cpl" in n.lower() or "pickandplace" in n.lower()) and n.lower().endswith((".csv", ".xlsx")))
+            gerber_b64 = base64.b64encode(zf.read(gname)).decode("ascii")
+            bom_b64 = base64.b64encode(zf.read(bname)).decode("ascii")
+            cpl_b64 = base64.b64encode(zf.read(cname)).decode("ascii")
+        corrupt_b64 = base64.b64encode(b"definitely-not-a-zip").decode("ascii")
+
+        srv = create_bridge_server(host="127.0.0.1", port=0)
+        br_url = f"http://127.0.0.1:{srv.server_port}"
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            # 1. Corrupt project_zip_b64 with NO epcb2_source -> clean JSON 400 (not dropped conn / raw 500)
+            req_bad = urllib.request.Request(
+                f"{br_url}/verify-live",
+                data=json.dumps(
+                    {
+                        "variant": "default",
+                        "overlay_format": "none",
+                        "project_zip_b64": corrupt_b64,
+                        "gerber_zip_b64": gerber_b64,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-JLC-Fab-Verify": "1"},
+                method="POST",
+            )
+            with self.assertRaises(urllib.error.HTTPError) as cm_bad:
+                urllib.request.urlopen(req_bad, timeout=15.0)
+            self.assertEqual(cm_bad.exception.code, 400)
+            err_body = json.loads(cm_bad.exception.read().decode("utf-8"))
+            self.assertFalse(err_body["ok"])
+            self.assertTrue(err_body["error"])
+
+            # 2. Corrupt project_zip_b64 WITH valid epcb2_source + footprint_sources -> gracefully ignored & 200 pass
+            req_ok = urllib.request.Request(
+                f"{br_url}/verify-live",
+                data=json.dumps(
+                    {
+                        "variant": "default",
+                        "overlay_format": "none",
+                        "project_zip_b64": corrupt_b64,
+                        "epcb2_source": pcb_only_text,
+                        "footprint_sources": fp_sources,
+                        "gerber_zip_b64": gerber_b64,
+                        "bom_filename": "BOM_live",
+                        "bom_b64": bom_b64,
+                        "cpl_filename": "PickAndPlace_live",
+                        "cpl_b64": cpl_b64,
+                    }
+                ).encode("utf-8"),
+                headers={"Content-Type": "application/json", "X-JLC-Fab-Verify": "1"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req_ok, timeout=30.0) as resp:
+                self.assertEqual(int(resp.status), 200)
+                data = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(data["ok"])
+                self.assertEqual(data["report"]["status"], "pass")
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()

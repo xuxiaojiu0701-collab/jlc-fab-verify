@@ -85,6 +85,7 @@
       <span class="lbl">设计真值路径</span>
       <input id="live-project-path" class="input" type="text" placeholder="可选 .eprj3 目录（留空则直接读取当前 PCB 文档源码）"/>
       <button id="btn-pick-live-proj" class="btn sm" type="button">浏览</button>
+      <button id="btn-clear-live-proj" class="btn sm" type="button">清空</button>
     </div>
     <div class="row">
       <span class="lbl">装配变体</span>
@@ -716,11 +717,15 @@
         const p = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.pickProjectPath", undefined, 300000);
         if (p) {
           document.getElementById("live-project-path").value = p;
-          document.getElementById("ext-project-path").value = p;
         }
       } catch (err) {
         setStatus("选择工程目录失败: " + String(err));
       }
+    });
+
+    document.getElementById("btn-clear-live-proj").addEventListener("click", () => {
+      document.getElementById("live-project-path").value = "";
+      setStatus("已清空设计真值路径，将直接读取当前打开的 PCB 文档源码。");
     });
 
     document.getElementById("btn-pick-ext-proj").addEventListener("click", async () => {
@@ -959,7 +964,6 @@
       eda.sys_MessageBus.rpcCall("jlc_fab_verify.getProjectContext")
         .then((ctx) => {
           if (ctx && ctx.lastProjectPath) {
-            document.getElementById("live-project-path").value = ctx.lastProjectPath;
             document.getElementById("ext-project-path").value = ctx.lastProjectPath;
           }
         })

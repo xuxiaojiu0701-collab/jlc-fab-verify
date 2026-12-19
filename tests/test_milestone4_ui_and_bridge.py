@@ -1816,6 +1816,63 @@ const ext = require({ext_js_path});
 
         self.assertEqual(sha_b, compute_path_sha256(BOARD_B_DIR))
 
+    def test_iframe_live_path_isolation_and_offline_empty500_diagnostics(self) -> None:
+        iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+        _check_js_syntax(_extract_last_inline_script(iframe_html))
+        self.assertIn("btn-clear-live-proj", iframe_html)
+        ctx_block = re.search(
+            r'rpcCall\("jlc_fab_verify\.getProjectContext"\)(.*?)\.catch\(\(\) => \{\}\);',
+            iframe_html,
+            flags=re.DOTALL,
+        )
+        self.assertIsNotNone(ctx_block)
+        assert ctx_block is not None
+        self.assertNotIn("live-project-path", ctx_block.group(1))
+        self.assertIn("ext-project-path", ctx_block.group(1))
+
+        node = shutil.which("node")
+        if node:
+            ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
+            node_script = f"""
+const assert = require('assert');
+let mockResp = null;
+globalThis.fetch = undefined;
+globalThis.eda = {{
+  sys_MessageBus: {{ rpcService: () => {{}}, publish: () => {{}} }},
+  sys_Message: {{ showToastMessage: () => {{}} }},
+  sys_ClientUrl: {{
+    request: async () => mockResp,
+  }},
+}};
+const ext = require({ext_js_path});
+(async () => {{
+  mockResp = {{ ok: false, status: 0, text: async () => '' }};
+  await assert.rejects(
+    () => ext.getBridgeHealth('http://127.0.0.1:49635'),
+    (err) => String(err && err.message || '').includes('jlc-verify-bridge.exe')
+  );
+
+  mockResp = {{ ok: false, status: 500, text: async () => '' }};
+  await assert.rejects(
+    () => ext.getBridgeHealth('http://127.0.0.1:49635'),
+    (err) => {{
+      const m = String(err && err.message || '');
+      return m.includes('jlc-verify-bridge.exe') && m !== 'HTTP 500';
+    }}
+  );
+
+  console.log(JSON.stringify({{ ok: true }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+            proc = subprocess.run([node, "-e", node_script], capture_output=True, check=False)
+            if proc.returncode != 0:
+                raise AssertionError(
+                    f"Node offline/empty-500 test failed:\n"
+                    f"STDOUT: {proc.stdout.decode('utf-8', errors='replace')}\n"
+                    f"STDERR: {proc.stderr.decode('utf-8', errors='replace')}"
+                )
+            self.assertTrue(json.loads(proc.stdout.decode("utf-8"))["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

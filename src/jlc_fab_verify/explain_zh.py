@@ -245,6 +245,15 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
             "检查封装库并更新到 PCB 后，重新导出 Gerber 并再次校验。",
         ],
     },
+    "UNEXPECTED_STENCIL_OPENING": {
+        "title": "禁用钢网的焊盘意外开了钢网孔",
+        "what": "{designators}（{layers}）在 PCB 设计中已关闭助焊/钢网输出，但导出的钢网 Gerber 中仍出现了开窗。",
+        "impact": "金手指、测试点或免刷锡膏区域会被误刷锡膏，回流焊后可能残留焊锡、影响接触或造成虚接/短路。",
+        "fix": [
+            "在 PCB 中检查 {designators} 焊盘属性是否已关闭锡膏输出，并确认顶/底层锡膏层没有多余的自定义填充图形。",
+            "重新导出 Gerber 文件并再次校验。",
+        ],
+    },
     "STENCIL_OVERHANG": {
         "title": "钢网开窗比焊盘还大",
         "what": "{designators}（{layers}）的钢网开窗边界超出了铜焊盘范围。",

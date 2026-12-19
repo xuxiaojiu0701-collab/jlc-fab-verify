@@ -30,7 +30,12 @@ from .exit_codes import (
 )
 from .fab_parser import FabParseError, load_fabrication_package
 from .safety import UnsafeArchiveError
-from .truth_extractor import TruthExtractionError, UnknownVariantError, extract_design_truth
+from .truth_extractor import (
+    TruthExtractionError,
+    UnknownVariantError,
+    extract_design_truth,
+    extract_design_truth_with_aux,
+)
 from .visualizer import render_verification_outputs
 
 SEVERITY_ORDER = {"fatal": 0, "error": 1, "warn": 2}
@@ -169,6 +174,7 @@ def run_verification(
 
     # 1. Design truth extraction / loading
     effective_mode = "precomputed" if truth_path is not None else truth_mode
+    truth_aux: dict[str, Any] = {}
     if truth_path is not None:
         try:
             design_truth = _load_precomputed_truth(truth_path)
@@ -185,7 +191,7 @@ def run_verification(
                 return EXIT_CLI_UNAVAILABLE, None, []
         assert project_path is not None
         try:
-            design_truth = extract_design_truth(
+            design_truth, truth_aux = extract_design_truth_with_aux(
                 project_path,
                 variant=variant,
                 truth_mode=truth_mode,
@@ -278,6 +284,8 @@ def run_verification(
             "alignment": alignment,
             "thresholds": alignment["threshold_used"],
         }
+        if truth_aux.get("paste_truth"):
+            fab_bundle["designed_paste_truth"] = truth_aux["paste_truth"]
         if fab_index["files"].get("bom_file") is None and not parsed_fab.bom_rows:
             degraded_checks.append(
                 {

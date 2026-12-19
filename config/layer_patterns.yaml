@@ -31,6 +31,9 @@ gerber_g04_layer_comments:
     - "^BottomLayer$"
   inner_coppers:
     - "^InnerLayer\\d+$"
+    - "(?i)^Inner(?:Layer)?\\s*\\d+(?:[ _-].*)?$"
+    - "(?i)^In\\d+(?:[ _-].*)?$"
+    - "^内层\\s*\\d+.*$"
   top_mask:
     - "^TopSolderMaskLayer$"
   bottom_mask:

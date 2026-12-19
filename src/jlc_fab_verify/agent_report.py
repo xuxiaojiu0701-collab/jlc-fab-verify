@@ -206,6 +206,14 @@ _REMEDIATION_TEMPLATES: dict[str, tuple[str, str, list[str]]] = {
             "Verify .GTP/.GBP paste layers are included in Gerber export and re-run jlc-fab-verify.",
         ],
     ),
+    "UNEXPECTED_STENCIL_OPENING": (
+        "pcb",
+        "Unexpected stencil paste aperture(s) exported for {designators} ({layers}) where paste mask is disabled in PCB design.",
+        [
+            "Inspect paste mask enablement and Layer 7/8 custom paste shapes for {designators} on {layers} in EasyEDA Pro.",
+            "Re-export Gerber paste files (.GTP/.GBP) and re-verify.",
+        ],
+    ),
     "STENCIL_OVERHANG": (
         "pcb",
         "Stencil paste aperture for {designators} ({layers}) overhangs outside copper pad bounds, risking solder balling/bridging.",
@@ -422,7 +430,9 @@ def classify_finding_root_cause(finding: dict[str, Any]) -> str:
             return "MISSING_STENCIL_LAYER"
         if "missing stencil paste opening" in actual_low:
             return "MISSING_STENCIL_OPENING"
-        if "overhangs pad edge" in actual_low:
+        if "unexpected stencil paste opening" in actual_low:
+            return "UNEXPECTED_STENCIL_OPENING"
+        if "overhangs" in actual_low:
             return "STENCIL_OVERHANG"
         if "stencil center" in actual_low:
             return "STENCIL_OFFSET"

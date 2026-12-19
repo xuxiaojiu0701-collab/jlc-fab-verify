@@ -22,6 +22,10 @@ DEFAULT_LAYER_PATTERNS_PATH = resolve_bundled_path("config/layer_patterns.yaml")
 
 FILE_FUNCTION_RE = re.compile(r"%TF\.FileFunction,([^*\r\n]+)\*")
 G04_LAYER_RE = re.compile(r"G04\s+Layer:\s*([^*\r\n]+)\*", re.IGNORECASE)
+G04_NON_TARGET_LAYER_RE = re.compile(
+    r"silk|mech|doc|drill|assem|keepout|courtyard|3d|fab|paste_ref|丝印|机械|文档|装配|钻孔",
+    re.IGNORECASE,
+)
 GERBER_FS_RE = re.compile(r"%FS([LT])([AI])X(\d)(\d)Y(\d)(\d)\*%?")
 GERBER_AM_RE = re.compile(r"%AM([^*\r\n]+)\*(.*?)%", re.DOTALL)
 GERBER_ADD_RE = re.compile(r"%ADD(\d+)([CROP]),([^%*]+)\*%?")
@@ -259,6 +263,10 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
 
     # 2. EasyEDA Pro G04 Layer: <Name>*
     g04_cfg = patterns_cfg.get("gerber_g04_layer_comments") or {}
+    fn_cfg = patterns_cfg.get("filename_patterns") or {}
+    name = Path(rel_path).name
+    suffix = Path(rel_path).suffix.lower()
+
     m_g04 = G04_LAYER_RE.search(head_text)
     if m_g04:
         layer_name = m_g04.group(1).strip()
@@ -274,12 +282,25 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
         ):
             if _match_regex_list(layer_name, g04_cfg.get(role)):
                 return "inner_copper" if role == "inner_coppers" else role
+        if G04_NON_TARGET_LAYER_RE.search(layer_name):
+            return "other"
+        for role in (
+            "top_copper",
+            "bottom_copper",
+            "inner_coppers",
+            "top_mask",
+            "bottom_mask",
+            "top_paste",
+            "bottom_paste",
+            "outline",
+        ):
+            if role == "outline" and suffix == ".gm1":
+                continue
+            if _match_regex_list(name, fn_cfg.get(role), search=True):
+                return "inner_copper" if role == "inner_coppers" else role
         return "other"
 
     # 3. Filename patterns from YAML
-    fn_cfg = patterns_cfg.get("filename_patterns") or {}
-    name = Path(rel_path).name
-    suffix = Path(rel_path).suffix.lower()
 
     if suffix in {".csv", ".xlsx"}:
         if _match_regex_list(name, fn_cfg.get("bom_file"), search=True):
@@ -315,7 +336,9 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
 
 
 def _inner_layer_sort_key(rel_path: str) -> tuple[int, str]:
-    m = re.search(r"(?:InnerLayer|inner|\.G)(\d+)", rel_path, re.IGNORECASE)
+    m = re.search(r"\.g(\d+)$", rel_path, re.IGNORECASE) or re.search(
+        r"(?:InnerLayer|inner)(\d+)", rel_path, re.IGNORECASE
+    )
     return (int(m.group(1)) if m else 9999, rel_path)
 
 

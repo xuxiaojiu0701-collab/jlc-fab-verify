@@ -1411,31 +1411,37 @@ def _execute_bridge_verification(
     from .runner import run_verification
 
     td = temp_dir_handle or tempfile.TemporaryDirectory(prefix="jlc_bridge_verify_")
-    out_dir = Path(td.name) / "out"
-    assert_output_dir_isolated(out_dir, [project_path, package_path])
+    try:
+        out_dir = Path(td.name) / "out"
+        assert_output_dir_isolated(out_dir, [project_path, package_path])
 
-    err_messages: list[str] = []
-    with _VERIFY_EXEC_LOCK:
-        exit_code, verify_findings, _written = run_verification(
-            project_path=project_path,
-            truth_path=None,
-            package_path=package_path,
-            out_dir=out_dir,
-            variant=variant,
-            strict=strict,
-            report_format="all",
-            overlay_format=overlay_format,
-            error_sink=err_messages,
-        )
+        err_messages: list[str] = []
+        with _VERIFY_EXEC_LOCK:
+            exit_code, verify_findings, _written = run_verification(
+                project_path=project_path,
+                truth_path=None,
+                package_path=package_path,
+                out_dir=out_dir,
+                variant=variant,
+                strict=strict,
+                report_format="all",
+                overlay_format=overlay_format,
+                error_sink=err_messages,
+            )
 
-    if verify_findings is None:
+        if verify_findings is None:
+            detail = "\n".join(err_messages).strip() or f"Verification failed with exit code {exit_code}."
+            raise RuntimeError(detail)
+
+        payload = load_findings_from_path(out_dir)
+        agent_report = _load_agent_report_if_present(out_dir)
+    except BaseException:
         if temp_dir_handle is None:
-            td.cleanup()
-        detail = "\n".join(err_messages).strip() or f"Verification failed with exit code {exit_code}."
-        raise RuntimeError(detail)
-
-    payload = load_findings_from_path(out_dir)
-    agent_report = _load_agent_report_if_present(out_dir)
+            try:
+                td.cleanup()
+            except OSError:
+                pass
+        raise
     enriched = _update_bridge_report(
         bridge_state,
         payload=payload,
@@ -2106,8 +2112,26 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     overlay_format=overlay_format,
                     source_mode="verify",
                 )
-            except (ValueError, RuntimeError, OutputPathConflictError, UnsafeArchiveError, OSError) as exc:
+            except (
+                ValueError,
+                RuntimeError,
+                TruthExtractionError,
+                OutputPathConflictError,
+                UnsafeArchiveError,
+                zipfile.BadZipFile,
+                OSError,
+            ) as exc:
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except Exception as exc:
+                self._log_verbose(f"POST /verify -> 500 {type(exc).__name__}: {exc}")
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {
+                        "ok": False,
+                        "error": f"Internal verification error ({type(exc).__name__}): {exc}",
+                    },
+                )
                 return
 
             seq = _publish_event(
@@ -2258,10 +2282,29 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     temp_dir_handle=td,
                     live_truth_diagnostics=live_diag,
                 )
-            except (ValueError, RuntimeError, UnsafeArchiveError, OutputPathConflictError, OSError) as exc:
+            except (
+                ValueError,
+                RuntimeError,
+                TruthExtractionError,
+                UnsafeArchiveError,
+                zipfile.BadZipFile,
+                OutputPathConflictError,
+                OSError,
+            ) as exc:
                 td.cleanup()
                 self._log_verbose(f"POST /verify-live -> 400 {exc}")
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except Exception as exc:
+                td.cleanup()
+                self._log_verbose(f"POST /verify-live -> 500 {type(exc).__name__}: {exc}")
+                self._send_json(
+                    HTTPStatus.INTERNAL_SERVER_ERROR,
+                    {
+                        "ok": False,
+                        "error": f"Internal live verification error ({type(exc).__name__}): {exc}",
+                    },
+                )
                 return
 
             seq = _publish_event(
