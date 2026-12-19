@@ -493,8 +493,18 @@ def _extract_outline_and_cutouts(
                 segs = _polyline_path_to_segments(sub)
             if segs:
                 area, poly = _polygon_area_and_points(segs)
-                if len(poly) >= 3:
+                is_closed = (
+                    len(poly) >= 3
+                    and math.hypot(
+                        segs[0]["start_mm"][0] - segs[-1]["end_mm"][0],
+                        segs[0]["start_mm"][1] - segs[-1]["end_mm"][1],
+                    )
+                    <= 0.05
+                )
+                if is_closed:
                     loops.append((area, poly, segs))
+                else:
+                    loose_segments.extend(segs)
 
     if loose_segments:
         for chain in _stitch_line_segments(loose_segments):
@@ -779,17 +789,30 @@ def _map_pad_shape(default_pad: dict[str, Any], width_mm: float, height_mm: floa
     return "rect", {}
 
 
-def _extract_pad_hole(hole_obj: Any) -> tuple[float, float]:
+def _extract_pad_hole_with_local_axis(
+    hole_obj: Any,
+    *,
+    pad_relative_angle: Any = None,
+) -> tuple[float, float, float | None]:
     if not isinstance(hole_obj, dict):
-        return 0.0, 0.0
+        return 0.0, 0.0, None
     hole_type = str(hole_obj.get("holeType") or "").upper()
     hw = max(0.0, float(hole_obj.get("width") or 0.0)) * MIL_TO_MM
     hh = max(0.0, float(hole_obj.get("height") or 0.0)) * MIL_TO_MM
     if hole_type == "SLOT" and hw > 0.0 and hh > 0.0:
-        return _r_mm(min(hw, hh)), _r_mm(max(hw, hh))
+        raw_rel = pad_relative_angle if pad_relative_angle is not None else hole_obj.get("relativeAngle")
+        rel_angle = float(raw_rel or 0.0)
+        base_axis = 0.0 if hw >= hh else 90.0
+        local_axis_deg = (base_axis + rel_angle) % 180.0
+        return _r_mm(min(hw, hh)), _r_mm(max(hw, hh)), local_axis_deg
     if hw > 0.0 or hh > 0.0:
-        return _r_mm(max(hw, hh)), 0.0
-    return 0.0, 0.0
+        return _r_mm(max(hw, hh)), 0.0, None
+    return 0.0, 0.0, None
+
+
+def _extract_pad_hole(hole_obj: Any) -> tuple[float, float]:
+    hole_mm, slot_mm, _axis = _extract_pad_hole_with_local_axis(hole_obj)
+    return hole_mm, slot_mm
 
 
 def _pad_layer_for_component(raw_layer_id: Any, comp_side: str) -> str:
@@ -819,27 +842,34 @@ def list_project_variants(project_path: Path) -> dict[str, list[str]]:
 def _extract_global_paste_expansion_mm(
     pcb_records: dict[tuple[str, str], dict[str, Any]],
 ) -> tuple[float, float]:
-    """Read board-level default top/bottom paste mask expansion in mm from PCB RULE records."""
+    """Read board-level default top/bottom paste mask expansion in mm from PCB RULE records.
+
+    EasyEDA Pro always stores RULE ruleContext numeric distances in mil, even when
+    ruleContext.unit is 'mm' (which only reflects the UI display unit preference).
+    """
     top_exp_mm = 0.0
     bot_exp_mm = 0.0
     for (rtype, rid), body in pcb_records.items():
         if rtype != "RULE" or "pasteMaskExpansion" not in rid:
             continue
+        if body.get("enable") is False:
+            continue
+        rule_state = body.get("ruleState")
+        if rule_state is not None and str(rule_state).strip().upper() != "DEFAULT":
+            continue
         ctx = body.get("ruleContext") if isinstance(body.get("ruleContext"), dict) else None
         if not ctx:
             continue
-        unit = str(ctx.get("unit") or "mm").strip().lower()
-        scale = MIL_TO_MM if unit == "mil" else 1.0
         raw_top = ctx.get("padTopExpan")
         raw_bot = ctx.get("padBotExpan")
         try:
             if raw_top is not None:
-                top_exp_mm = _r_mm(float(raw_top) * scale)
+                top_exp_mm = _r_mm(float(raw_top) * MIL_TO_MM)
         except (TypeError, ValueError):
             pass
         try:
             if raw_bot is not None:
-                bot_exp_mm = _r_mm(float(raw_bot) * scale)
+                bot_exp_mm = _r_mm(float(raw_bot) * MIL_TO_MM)
         except (TypeError, ValueError):
             pass
     return top_exp_mm, bot_exp_mm
@@ -1101,10 +1131,13 @@ def extract_design_truth_with_aux(
                 if rtype == "ATTR" and body.get("key") == "Name" and body.get("value"):
                     footprint_attr_names[doc_uuid] = str(body["value"])
                 elif rtype == "PAD":
-                    if body.get("layerId") in {7, 8}:
+                    raw_plid = body.get("layerId")
+                    if raw_plid in {7, 8}:
                         footprint_paste_primitives[doc_uuid].append((rtype, rid, body))
                     else:
-                        footprint_pads[doc_uuid].append((rid, body))
+                        hole_mm_chk, _slot_chk, _axis_chk = _extract_pad_hole_with_local_axis(body.get("hole"))
+                        if raw_plid in {1, 2, 12, None} or hole_mm_chk > 0.0:
+                            footprint_pads[doc_uuid].append((rid, body))
                 elif rtype == "FILL" and body.get("layerId") in {7, 8}:
                     fill_style = str(body.get("fillStyle") or "SOLID").upper()
                     if fill_style != "NONE" or float(body.get("width") or 0.0) > 0.0:
@@ -1167,6 +1200,7 @@ def extract_design_truth_with_aux(
     pads: list[dict[str, Any]] = []
     paste_pads_by_id: dict[str, dict[str, Any]] = {}
     custom_paste_shapes: list[dict[str, Any]] = []
+    slot_axis_deg_by_pad_id: dict[str, float] = {}
 
     for cid, cbody in components_raw:
         comp_attrs = attrs_by_parent.get(cid, {})
@@ -1192,15 +1226,30 @@ def extract_design_truth_with_aux(
 
         dev_meta = device_metas.get(device_uuid, {})
         dev_attributes = dev_meta.get("attributes") if isinstance(dev_meta.get("attributes"), dict) else {}
-        raw_lcsc = str(dev_attributes.get("Supplier Part") or "").strip()
-        lcsc_code = raw_lcsc or None
 
-        add_into_bom_raw = dev_attributes.get("Add into BOM")
-        if add_into_bom_raw is None:
-            add_into_bom_raw = inline_attrs.get("Add into BOM")
-        add_into_bom = str(add_into_bom_raw).strip().lower() if add_into_bom_raw is not None else "yes"
+        def _first_non_empty(*values: Any) -> str | None:
+            for val in values:
+                if val is not None:
+                    s = str(val).strip()
+                    if s:
+                        return s
+            return None
 
-        if designator in active_dnp_tokens or cid in active_dnp_tokens or str(inline_attrs.get("DNP", "")).lower() in {"1", "true", "yes"}:
+        lcsc_code = _first_non_empty(
+            comp_attrs.get("Supplier Part"),
+            inline_attrs.get("Supplier Part"),
+            dev_attributes.get("Supplier Part"),
+        )
+
+        add_into_bom_raw = _first_non_empty(
+            comp_attrs.get("Add into BOM"),
+            inline_attrs.get("Add into BOM"),
+            dev_attributes.get("Add into BOM"),
+        )
+        add_into_bom = add_into_bom_raw.lower() if add_into_bom_raw is not None else "yes"
+
+        dnp_attr_raw = _first_non_empty(comp_attrs.get("DNP"), inline_attrs.get("DNP")) or ""
+        if designator in active_dnp_tokens or cid in active_dnp_tokens or dnp_attr_raw.lower() in {"1", "true", "yes"}:
             bom_status = "dnp"
         elif add_into_bom in {"no", "false", "0"}:
             bom_status = "non_bom_mechanical" if lcsc_code is None else "dnp"
@@ -1242,7 +1291,10 @@ def extract_design_truth_with_aux(
             wy_mm = _r_mm((cy_mil + lx_mil * sa + ly_mil * ca) * MIL_TO_MM)
 
             default_pad = pbody.get("defaultPad") if isinstance(pbody.get("defaultPad"), dict) else {}
-            hole_mm, slot_mm = _extract_pad_hole(pbody.get("hole"))
+            hole_mm, slot_mm, local_slot_axis = _extract_pad_hole_with_local_axis(
+                pbody.get("hole"),
+                pad_relative_angle=pbody.get("relativeAngle"),
+            )
             raw_w_mm = _r_mm(float(default_pad.get("width") or 0.0) * MIL_TO_MM)
             raw_h_mm = _r_mm(float(default_pad.get("height") or 0.0) * MIL_TO_MM)
             width_mm = raw_w_mm if raw_w_mm > 1e-4 else max(1e-4, hole_mm)
@@ -1258,6 +1310,13 @@ def extract_design_truth_with_aux(
             is_plated = bool(pbody.get("plated", True)) if hole_mm > 0.0 else False
             pad_angle = float(pbody.get("padAngle") or 0.0)
             rot_deg = _normalize_deg(c_angle - pad_angle if side == "bottom" else c_angle + pad_angle)
+            if local_slot_axis is not None:
+                world_slot_axis = (
+                    (c_angle - (pad_angle + local_slot_axis))
+                    if side == "bottom"
+                    else (c_angle + pad_angle + local_slot_axis)
+                ) % 180.0
+                slot_axis_deg_by_pad_id[pad_id] = round(world_slot_axis, 3)
             pad_layer = _pad_layer_for_component(pbody.get("layerId"), side)
             pads.append(
                 {
@@ -1367,17 +1426,44 @@ def extract_design_truth_with_aux(
     # Standalone PCB-level PADs and HOLE/NPTH FILLs (e.g. board mounting holes)
     for (rtype, rid), body in sorted(pcb_records.items(), key=lambda x: (x[0][0], x[0][1])):
         if rtype == "PAD":
+            raw_lid = body.get("layerId")
+            if raw_lid in {7, 8}:
+                pad_poly = _pad_paste_record_to_polygon_mm(body)
+                if pad_poly is not None:
+                    area_mm2, poly_mm = pad_poly
+                    custom_paste_shapes.append(
+                        _transform_local_poly_to_world_shape(
+                            poly_mm,
+                            area_mm2,
+                            cx_mil=0.0,
+                            cy_mil=0.0,
+                            ca=1.0,
+                            sa=0.0,
+                            side="top",
+                            component_key=None,
+                            paste_side="top" if int(raw_lid) == 7 else "bottom",
+                        )
+                    )
+                continue
             default_pad = body.get("defaultPad") if isinstance(body.get("defaultPad"), dict) else {}
-            hole_mm, slot_mm = _extract_pad_hole(body.get("hole"))
+            hole_mm, slot_mm, local_slot_axis = _extract_pad_hole_with_local_axis(
+                body.get("hole"),
+                pad_relative_angle=body.get("relativeAngle"),
+            )
+            if raw_lid not in {1, 2, 12, None} and hole_mm <= 0.0:
+                continue
             raw_w_mm = _r_mm(float(default_pad.get("width") or 0.0) * MIL_TO_MM)
             raw_h_mm = _r_mm(float(default_pad.get("height") or 0.0) * MIL_TO_MM)
             width_mm = raw_w_mm if raw_w_mm > 1e-4 else max(1e-4, hole_mm)
             height_mm = raw_h_mm if raw_h_mm > 1e-4 else max(1e-4, hole_mm)
             shape, shape_params = _map_pad_shape(default_pad, width_mm, height_mm)
-            lid = int(body.get("layerId") or 12)
+            lid = int(raw_lid or 12)
             layer_str = "top" if lid == 1 else ("bottom" if lid == 2 else "multi")
             net_name = str(body.get("netName") or "").strip() or None
             pcb_pad_id = f"pad_pcb_{rid}"
+            pad_angle = float(body.get("padAngle") or 0.0)
+            if local_slot_axis is not None:
+                slot_axis_deg_by_pad_id[pcb_pad_id] = round((pad_angle + local_slot_axis) % 180.0, 3)
             pads.append(
                 {
                     "pad_id": pcb_pad_id,
@@ -1392,7 +1478,7 @@ def extract_design_truth_with_aux(
                     "y_mm": _r_mm((float(body.get("centerY") or 0.0) + float(body.get("padOffsetY") or 0.0)) * MIL_TO_MM),
                     "width_mm": width_mm,
                     "height_mm": height_mm,
-                    "rotation_deg": _normalize_deg(float(body.get("padAngle") or 0.0)),
+                    "rotation_deg": _normalize_deg(pad_angle),
                     "hole_diameter_mm": hole_mm,
                     "slot_length_mm": slot_mm,
                     "is_plated": bool(body.get("plated", True)) if hole_mm > 0.0 else False,
@@ -1535,7 +1621,10 @@ def extract_design_truth_with_aux(
         "paste_truth": {
             "pads_by_id": paste_pads_by_id,
             "custom_shapes": custom_paste_shapes,
-        }
+        },
+        "drill_truth": {
+            "slot_axis_deg_by_pad_id": slot_axis_deg_by_pad_id,
+        },
     }
     return design_truth, aux_data
 

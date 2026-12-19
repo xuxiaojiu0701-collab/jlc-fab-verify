@@ -93,6 +93,12 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
         else:
             truth_npth.append(item)
 
+    slot_axis_map: dict[str, Any] = {}
+    if isinstance(fab_data, dict):
+        drill_truth = fab_data.get("drill_truth")
+        if isinstance(drill_truth, dict) and isinstance(drill_truth.get("slot_axis_deg_by_pad_id"), dict):
+            slot_axis_map = drill_truth["slot_axis_deg_by_pad_id"]
+
     for pad in design_truth.get("pads", []):
         hd = float(pad.get("hole_diameter_mm") or 0.0)
         if hd <= 0.0:
@@ -100,13 +106,17 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
         pw = float(pad["width_mm"])
         ph = float(pad["height_mm"])
         pad_rot = float(pad.get("rotation_deg", 0.0))
-        major_axis_deg = (
-            ((pad_rot + (0.0 if pw > ph else 90.0)) % 180.0)
-            if abs(pw - ph) > 1e-3
-            else None
-        )
+        pad_id_str = str(pad["pad_id"])
+        if pad_id_str in slot_axis_map:
+            major_axis_deg: float | None = float(slot_axis_map[pad_id_str]) % 180.0
+        else:
+            major_axis_deg = (
+                ((pad_rot + (0.0 if pw > ph else 90.0)) % 180.0)
+                if abs(pw - ph) > 1e-3
+                else None
+            )
         item = _TruthDrill(
-            prim_id=str(pad["pad_id"]),
+            prim_id=pad_id_str,
             kind="pad",
             designator=pad.get("designator"),
             net_name=pad.get("net_name"),

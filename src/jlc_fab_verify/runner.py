@@ -286,6 +286,8 @@ def run_verification(
         }
         if truth_aux.get("paste_truth"):
             fab_bundle["designed_paste_truth"] = truth_aux["paste_truth"]
+        if truth_aux.get("drill_truth"):
+            fab_bundle["drill_truth"] = truth_aux["drill_truth"]
         if fab_index["files"].get("bom_file") is None and not parsed_fab.bom_rows:
             degraded_checks.append(
                 {

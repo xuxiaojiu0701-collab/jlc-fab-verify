@@ -401,6 +401,7 @@ globalThis.eda = {{
                 EXIT_DEFECT,
             )
 
+            (out_a / "report.html").write_text("<!doctype html><html><body>ok</body></html>", encoding="utf-8")
             _MockGatewayHandler.executed_codes = []
             gw_srv = ThreadingHTTPServer(("127.0.0.1", 0), _MockGatewayHandler)
             gw_port = gw_srv.server_port
@@ -424,16 +425,25 @@ globalThis.eda = {{
                 self.assertTrue(health["report_loaded"])
                 self.assertTrue(health["gateway"]["connected"])
 
-                # Allowed Origin: null -> echoed
+                # Disallowed Origin: null -> blocked with 403 and no ACAO header
                 req_null = urllib.request.Request(
                     f"http://127.0.0.1:{br_port}/report/findings",
                     headers={"Origin": "null"},
                     method="GET",
                 )
-                with urllib.request.urlopen(req_null, timeout=2.0) as resp:
-                    self.assertEqual(resp.headers.get("Access-Control-Allow-Origin"), "null")
-                    rep_json = json.loads(resp.read().decode("utf-8"))
-                self.assertGreaterEqual(len(rep_json["findings"]), 2)
+                with self.assertRaises(urllib.error.HTTPError) as cm_null:
+                    urllib.request.urlopen(req_null, timeout=2.0)
+                self.assertEqual(cm_null.exception.code, 403)
+                self.assertIsNone(cm_null.exception.headers.get("Access-Control-Allow-Origin"))
+
+                # Same-origin report.html endpoint works
+                with urllib.request.urlopen(f"http://127.0.0.1:{br_port}/report.html", timeout=2.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn("text/html", resp.headers.get("Content-Type") or "")
+
+                # /health exposes report_rev & bridge_instance_id
+                self.assertGreaterEqual(int(health.get("report_rev", 0)), 1)
+                self.assertTrue(bool(health.get("bridge_instance_id")))
 
                 # Disallowed external Origin -> NOT echoed
                 req_evil = urllib.request.Request(
@@ -1480,6 +1490,9 @@ const ext = require({ext_js_path});
             build_eext_package(EXT_DIR, fresh_eext)
             committed_eext = EXT_DIR / "jlc-fab-verify-inspector.eext"
             self.assertEqual(committed_eext.read_bytes(), fresh_eext.read_bytes())
+            with zipfile.ZipFile(fresh_eext, "r") as zf:
+                for info in zf.infolist():
+                    self.assertEqual(info.create_system, 3, f"Expected POSIX create_system=3 for {info.filename}")
 
     def test_real_device_http_transports_and_eext_live_export_fallbacks(self) -> None:
         from jlc_fab_verify.eda_bridge import _canonical_live_table_filename
@@ -1868,6 +1881,68 @@ const ext = require({ext_js_path});
             if proc.returncode != 0:
                 raise AssertionError(
                     f"Node offline/empty-500 test failed:\n"
+                    f"STDOUT: {proc.stdout.decode('utf-8', errors='replace')}\n"
+                    f"STDERR: {proc.stderr.decode('utf-8', errors='replace')}"
+                )
+            self.assertTrue(json.loads(proc.stdout.decode("utf-8"))["ok"])
+
+    def test_bridge_restart_seq_reset_and_crop_url_guard(self) -> None:
+        # 1. GET /events returns buffered events immediately when since > cur_seq
+        srv = create_bridge_server(host="127.0.0.1", port=0, report_path=None)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health?probe_gateway=0", timeout=2.0) as resp:
+                h = json.loads(resp.read().decode("utf-8"))
+            inst_id = h["bridge_instance_id"]
+            self.assertTrue(inst_id)
+            t0 = time.monotonic()
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/events?since=99&wait=5&client=eext", timeout=3.0) as resp:
+                ev = json.loads(resp.read().decode("utf-8"))
+            self.assertLess(time.monotonic() - t0, 1.5)
+            self.assertEqual(ev["bridge_instance_id"], inst_id)
+            self.assertEqual(ev["seq"], 0)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
+        # 2. Node test: pollBridgeEventsOnce resets seq on bridge_instance_id change & fetchCropDataUri rejects attacker URL
+        node = shutil.which("node")
+        if node:
+            ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
+            node_script = f"""
+const assert = require('assert');
+const calls = [];
+let nextResp = null;
+globalThis.fetch = async (url, opts) => {{
+  calls.push(String(url));
+  return {{ ok: true, status: 200, text: async () => JSON.stringify(nextResp) }};
+}};
+globalThis.eda = {{
+  sys_MessageBus: {{ rpcService: () => {{}}, publish: () => {{}} }},
+  sys_Message: {{ showToastMessage: () => {{}} }},
+}};
+const ext = require({ext_js_path});
+(async () => {{
+  nextResp = {{ ok: true, bridge_instance_id: 'inst_A', seq: 5, events: [] }};
+  let r = await ext.pollBridgeEventsOnce('http://127.0.0.1:49635', 0);
+  assert.strictEqual(r.seq, 5);
+
+  nextResp = {{ ok: true, bridge_instance_id: 'inst_B', seq: 1, events: [] }};
+  r = await ext.pollBridgeEventsOnce('http://127.0.0.1:49635', 0);
+  assert.strictEqual(r.seq, 1);
+
+  await assert.rejects(() => ext.fetchCropDataUri('/report/crops/../../etc/passwd.png', 'http://127.0.0.1:49635'));
+  await assert.rejects(() => ext.fetchCropDataUri('@attacker.example/x.png', 'http://127.0.0.1:49635'));
+  console.log(JSON.stringify({{ ok: true }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+            proc = subprocess.run([node, "-e", node_script], capture_output=True, check=False)
+            if proc.returncode != 0:
+                raise AssertionError(
+                    f"Node restart/crop-url test failed:\n"
                     f"STDOUT: {proc.stdout.decode('utf-8', errors='replace')}\n"
                     f"STDERR: {proc.stderr.decode('utf-8', errors='replace')}"
                 )

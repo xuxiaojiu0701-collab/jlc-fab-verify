@@ -2,6 +2,7 @@
 
 from . import (
     check_bom_cpl,
+    check_connectivity,
     check_cpl,
     check_drill,
     check_outline,
@@ -16,4 +17,5 @@ __all__ = [
     "check_stencil",
     "check_cpl",
     "check_bom_cpl",
+    "check_connectivity",
 ]

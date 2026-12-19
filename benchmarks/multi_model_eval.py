@@ -205,7 +205,7 @@ def load_dotenv_file(env_path: Path | None = None) -> int:
     if not target.is_file():
         return 0
     applied = 0
-    for raw_line in target.read_text(encoding="utf-8").splitlines():
+    for raw_line in target.read_text(encoding="utf-8-sig").splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
             continue
@@ -220,6 +220,8 @@ def load_dotenv_file(env_path: Path | None = None) -> int:
         val = raw_val.strip()
         if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
             val = val[1:-1]
+        if not val:
+            continue
         if key not in os.environ:
             os.environ.setdefault(key, val)
             applied += 1
@@ -235,7 +237,7 @@ def _normalize_openai_chat_url(url: str) -> str:
     for suffix in _OPENAI_BASE_SUFFIXES:
         if trimmed.endswith(suffix):
             return f"{trimmed}/chat/completions"
-    return cleaned
+    return trimmed
 
 
 def _normalize_anthropic_messages_url(url: str) -> str:
@@ -552,6 +554,8 @@ def score_model_response(
         "priority_fix_plan",
         "ready_for_fab",
     }
+    if eval_protocol == "mcp-closed-loop":
+        required_keys.add("closed_loop_status")
 
     if not isinstance(parsed_json, dict) or not required_keys.issubset(parsed_json.keys()):
         return {
@@ -587,6 +591,24 @@ def score_model_response(
         and isinstance(pred_nets_raw, list)
         and isinstance(pred_plan_raw, list)
     )
+    valid_closed_loop_statuses = {
+        "RESOLVED",
+        "STILL_PASSING",
+        "IMPROVED",
+        "REGRESSED",
+        "UNCHANGED",
+        "NOT_APPLICABLE",
+    }
+    pred_closed_loop = (
+        str(parsed_json.get("closed_loop_status") or "").strip().upper()
+        if eval_protocol == "mcp-closed-loop"
+        else None
+    )
+    if eval_protocol == "mcp-closed-loop" and (
+        not isinstance(parsed_json.get("closed_loop_status"), str)
+        or pred_closed_loop not in valid_closed_loop_statuses
+    ):
+        type_ok = False
     if not type_ok:
         return {
             "passed": False,
@@ -627,28 +649,40 @@ def score_model_response(
 
     if eval_protocol == "agent-report":
         action_pts = 15.0 if plan_ok else 0.0
+        tool_gate_ok = True
+        closed_loop_match = True
     else:
         trace = tool_trace or []
         called_verify = any(t.get("tool") == "verify_fab_package" and not t.get("isError") for t in trace)
         requires_repair = task.get("fixed_package_path") is not None
         called_compare_resolved = any(
             t.get("tool") == "compare_verification_runs"
+            and not t.get("isError")
             and (t.get("structuredContent") or {}).get("closed_loop_status") == "RESOLVED"
             for t in trace
         )
+        expected_closed_loop = "RESOLVED" if requires_repair else "NOT_APPLICABLE"
+        closed_loop_match = pred_closed_loop == expected_closed_loop
+        tool_gate_ok = (
+            called_verify
+            and (called_compare_resolved if requires_repair else True)
+            and closed_loop_match
+        )
         action_pts = (5.0 if plan_ok else 0.0) + (5.0 if called_verify else 0.0)
         if requires_repair:
-            action_pts += 5.0 if called_compare_resolved else 0.0
+            action_pts += 5.0 if (called_compare_resolved and closed_loop_match) else 0.0
         else:
-            action_pts += 5.0 if called_verify else 0.0
+            action_pts += 5.0 if (called_verify and closed_loop_match) else 0.0
 
     total = round(schema_pts + verdict_pts + rc_pts + loc_pts + action_pts, 2)
-    passed = bool(verdict_match and total >= PASS_SCORE_THRESHOLD)
+    passed = bool(verdict_match and tool_gate_ok and total >= PASS_SCORE_THRESHOLD)
     return {
         "passed": passed,
         "score": total,
         "schema_valid": True,
         "verdict_match": verdict_match,
+        "tool_gate_ok": tool_gate_ok,
+        "closed_loop_match": closed_loop_match,
         "breakdown": {
             "schema_valid": schema_pts,
             "verdict_match": verdict_pts,
@@ -656,7 +690,11 @@ def score_model_response(
             "localization": loc_pts,
             "actionability_and_tool_use": round(action_pts, 2),
         },
-        "reason": "ok" if passed else f"verdict_match={verdict_match}, score={total}",
+        "reason": (
+            "ok"
+            if passed
+            else f"verdict_match={verdict_match}, tool_gate_ok={tool_gate_ok}, closed_loop_match={closed_loop_match}, score={total}"
+        ),
     }
 
 
@@ -727,17 +765,23 @@ def _http_post_json(
 
 
 def _mcp_tools_to_openai(tools_spec: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [
-        {
-            "type": "function",
-            "function": {
-                "name": t["name"],
-                "description": t["description"],
-                "parameters": t["inputSchema"],
-            },
-        }
-        for t in tools_spec
-    ]
+    out: list[dict[str, Any]] = []
+    for t in tools_spec:
+        raw_schema = t.get("inputSchema")
+        params = dict(raw_schema) if isinstance(raw_schema, dict) else {}
+        params.setdefault("type", "object")
+        params["properties"] = dict(params.get("properties") or {})
+        out.append(
+            {
+                "type": "function",
+                "function": {
+                    "name": t["name"],
+                    "description": t["description"],
+                    "parameters": params,
+                },
+            }
+        )
+    return out
 
 
 def _mcp_tools_to_anthropic(tools_spec: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -827,12 +871,27 @@ def _call_openai_compatible(
             resp = _http_post_json(url, headers, payload, timeout_s=timeout_s, max_retries=max_retries)
         except ProviderCallError as exc:
             err_lower = str(exc).lower()
-            if "http 400" in err_lower and "temperature" in err_lower and "temperature" in payload:
+            if (
+                ("http 400" in err_lower or "http 422" in err_lower)
+                and "temperature" in err_lower
+                and "temperature" in payload
+            ):
                 include_temp = False
                 payload.pop("temperature", None)
                 resp = _http_post_json(url, headers, payload, timeout_s=timeout_s, max_retries=max_retries)
             else:
                 raise
+
+        base_resp = resp.get("base_resp")
+        if (
+            isinstance(base_resp, dict)
+            and base_resp.get("status_code") == 2013
+            and payload.get("temperature") == 0.0
+        ):
+            temp_val = 0.01
+            payload["temperature"] = temp_val
+            resp = _http_post_json(url, headers, payload, timeout_s=timeout_s, max_retries=max_retries)
+            base_resp = resp.get("base_resp")
 
         usage = resp.get("usage") or {}
         if isinstance(usage, dict):
@@ -843,7 +902,6 @@ def _call_openai_compatible(
                 total=usage.get("total_tokens"),
             )
 
-        base_resp = resp.get("base_resp")
         if isinstance(base_resp, dict) and base_resp.get("status_code") not in (None, 0):
             raise ProviderCallError(
                 f"Provider returned error base_resp: status_code={base_resp.get('status_code')} "
@@ -919,6 +977,7 @@ def _call_openai_compatible(
                 messages.append(
                     {
                         "role": "tool",
+                        "name": tname,
                         "tool_call_id": tc_norm["id"],
                         "content": json.dumps(
                             {"isError": True, "error": f"Invalid JSON tool arguments for '{tname}': {exc}"},
@@ -928,8 +987,8 @@ def _call_openai_compatible(
                 )
                 continue
 
-            if tname == "verify_fab_package" and "out_dir" not in targs and work_dir is not None:
-                targs["out_dir"] = str(work_dir / f"mcp_call_{len(tool_trace) + 1}")
+            if tname == "verify_fab_package" and not str(targs.get("out_dir") or "").strip() and work_dir is not None:
+                targs["out_dir"] = (work_dir / f"mcp_call_{len(tool_trace) + 1}").as_posix()
             tres = mcp_client.call_tool(tname, targs)
             tool_trace.append(
                 {
@@ -940,7 +999,7 @@ def _call_openai_compatible(
                 }
             )
             txt = ((tres.get("content") or [{}])[0]).get("text") or json.dumps(tres)
-            messages.append({"role": "tool", "tool_call_id": tc_norm["id"], "content": str(txt)})
+            messages.append({"role": "tool", "name": tname, "tool_call_id": tc_norm["id"], "content": str(txt)})
 
     raise ProviderCallError("Exceeded MAX_MCP_TURNS without final OpenAI-compatible answer.")
 
@@ -1049,8 +1108,8 @@ def _call_anthropic(
                     }
                 )
                 continue
-            if tname == "verify_fab_package" and "out_dir" not in targs and work_dir is not None:
-                targs["out_dir"] = str(work_dir / f"mcp_call_{len(tool_trace) + 1}")
+            if tname == "verify_fab_package" and not str(targs.get("out_dir") or "").strip() and work_dir is not None:
+                targs["out_dir"] = (work_dir / f"mcp_call_{len(tool_trace) + 1}").as_posix()
             tres = mcp_client.call_tool(tname, targs)
             tool_trace.append(
                 {
@@ -1099,12 +1158,19 @@ def _call_gemini(
     gem_tools = _mcp_tools_to_gemini(tools_spec) if tools_spec else None
     tool_trace: list[dict[str, Any]] = []
 
+    include_temp = ("temperature" not in cfg) or (cfg.get("temperature") is not None)
+    temp_val = 0.0 if "temperature" not in cfg else cfg.get("temperature")
+
     for _turn in range(MAX_MCP_TURNS if mcp_client is not None else 1):
+        gen_cfg: dict[str, Any] = {}
+        if include_temp:
+            gen_cfg["temperature"] = temp_val
         payload: dict[str, Any] = {
             "systemInstruction": {"parts": [{"text": system_prompt}]},
             "contents": contents,
-            "generationConfig": {"temperature": 0.0},
         }
+        if gen_cfg:
+            payload["generationConfig"] = gen_cfg
         if gem_tools:
             payload["tools"] = gem_tools
 
@@ -1136,7 +1202,12 @@ def _call_gemini(
             if visible_parts:
                 return "\n".join(visible_parts), tool_trace
             text_parts = [str(p.get("text") or "") for p in parts if isinstance(p, dict) and "text" in p]
-            return "\n".join(text_parts), tool_trace
+            if text_parts:
+                return "\n".join(text_parts), tool_trace
+            finish_reason = cand.get("finishReason")
+            if finish_reason is not None and str(finish_reason).upper() != "STOP":
+                raise ProviderCallError(f"Gemini returned empty text (finishReason={finish_reason!r}).")
+            return "", tool_trace
 
         contents.append({"role": "model", "parts": parts})
         resp_parts: list[dict[str, Any]] = []
@@ -1165,8 +1236,8 @@ def _call_gemini(
                     }
                 )
                 continue
-            if tname == "verify_fab_package" and "out_dir" not in targs and work_dir is not None:
-                targs["out_dir"] = str(work_dir / f"mcp_call_{len(tool_trace) + 1}")
+            if tname == "verify_fab_package" and not str(targs.get("out_dir") or "").strip() and work_dir is not None:
+                targs["out_dir"] = (work_dir / f"mcp_call_{len(tool_trace) + 1}").as_posix()
             tres = mcp_client.call_tool(tname, targs)
             tool_trace.append(
                 {
@@ -1342,18 +1413,18 @@ def evaluate_provider(
                     else:
                         system_prompt = SYSTEM_PROMPT_MCP_LOOP
                         fixed_line = (
-                            f"fixed_package_path: {task['fixed_package_path']}\n"
+                            f"fixed_package_path: {Path(task['fixed_package_path']).as_posix()}\n"
                             if task.get("fixed_package_path") is not None
                             else "fixed_package_path: null\n"
                         )
                         user_prompt = (
                             f"Task: {task['task_id']} — {task['title']}\n"
-                            f"project_path: {task['project_path']}\n"
-                            f"package_path: {task['package_path']}\n"
+                            f"project_path: {Path(task['project_path']).as_posix()}\n"
+                            f"package_path: {Path(task['package_path']).as_posix()}\n"
                             f"{fixed_line}"
                             f"variant: {task['variant']}\n"
-                            f"isolated_before_out_dir: {task_work / 'before'}\n"
-                            f"isolated_after_out_dir: {task_work / 'after'}\n"
+                            f"isolated_before_out_dir: {(task_work / 'before').as_posix()}\n"
+                            f"isolated_after_out_dir: {(task_work / 'after').as_posix()}\n"
                             "Follow the closed-loop verification workflow now and return ONLY the final JSON."
                         )
 
@@ -1471,6 +1542,14 @@ def evaluate_provider(
     }
 
 
+def _md_cell(val: Any, *, max_len: int | None = None) -> str:
+    txt = str(val if val is not None else "")
+    txt = txt.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").replace("|", "\\|")
+    if max_len is not None and len(txt) > max_len:
+        txt = txt[: max_len - 3] + "..."
+    return txt
+
+
 def render_compatibility_matrix(report: dict[str, Any]) -> str:
     """Render Markdown vendor compatibility matrix and per-task breakdown."""
     meta = report["meta"]
@@ -1492,22 +1571,22 @@ def render_compatibility_matrix(report: dict[str, Any]) -> str:
     ]
     for p in report["providers"]:
         lines.append(
-            f"| `{p['provider']}` | {p['vendor']} | `{p['model']}` | `{p['eval_protocol']}` | "
+            f"| `{_md_cell(p['provider'])}` | {_md_cell(p['vendor'])} | `{_md_cell(p['model'])}` | `{_md_cell(p['eval_protocol'])}` | "
             f"{p['tasks_passed']}/{p['tasks_total']} | {p['avg_score']:.2f} | "
-            f"{p['avg_latency_ms']:.2f} | {p['mcp_calls_total']} | **{p['status']}** |"
+            f"{p['avg_latency_ms']:.2f} | {p['mcp_calls_total']} | **{_md_cell(p['status'])}** |"
         )
 
     lines.extend(["", "## Per-Task Ground Truth & Results", ""])
     for p in report["providers"]:
-        lines.append(f"### `{p['provider']}` (`{p['model']}`, `{p['eval_protocol']}` -> **{p['status']}**)")
+        lines.append(f"### `{_md_cell(p['provider'])}` (`{_md_cell(p['model'])}`, `{_md_cell(p['eval_protocol'])}` -> **{_md_cell(p['status'])}**)")
         lines.append("")
         lines.append("| Task ID | Passed | Score | Verdict Match | Latency (ms) | Notes |")
         lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
         for t in p["tasks"]:
             ev = t["evaluation"]
             lines.append(
-                f"| `{t['task_id']}` | {'YES' if ev['passed'] else 'NO'} | {ev['score']:.2f} | "
-                f"{'YES' if ev['verdict_match'] else 'NO'} | {t['latency_ms']:.2f} | {ev['reason']} |"
+                f"| `{_md_cell(t['task_id'])}` | {'YES' if ev['passed'] else 'NO'} | {ev['score']:.2f} | "
+                f"{'YES' if ev['verdict_match'] else 'NO'} | {t['latency_ms']:.2f} | {_md_cell(ev['reason'], max_len=240)} |"
             )
         lines.append("")
 
@@ -1521,13 +1600,25 @@ def merge_eval_reports(report_paths: list[Path]) -> dict[str, Any]:
     merged_providers: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str, str]] = set()
     base_meta: dict[str, Any] = {}
+    merged_hashes: dict[str, str] = {}
+    merged_task_ids: list[str] = []
+    protocols_seen: set[str] = set()
 
     for rpath in report_paths:
         payload = json.loads(rpath.read_text(encoding="utf-8"))
+        meta = dict(payload.get("meta") or {})
         if not base_meta:
-            base_meta = dict(payload.get("meta") or {})
+            base_meta = dict(meta)
+        for hk, hv in (meta.get("input_sha256") or {}).items():
+            merged_hashes[str(hk)] = str(hv)
+        for tid in meta.get("task_ids") or []:
+            tid_s = str(tid)
+            if tid_s not in merged_task_ids:
+                merged_task_ids.append(tid_s)
         for prov in payload.get("providers") or []:
-            k = (str(prov["provider"]), str(prov["model"]), str(prov["eval_protocol"]))
+            proto = str(prov["eval_protocol"])
+            protocols_seen.add(proto)
+            k = (str(prov["provider"]), str(prov["model"]), proto)
             if k in seen_keys:
                 merged_providers = [
                     p
@@ -1540,6 +1631,12 @@ def merge_eval_reports(report_paths: list[Path]) -> dict[str, Any]:
     base_meta["mode"] = "merged"
     base_meta["generated_at_utc"] = datetime.now(timezone.utc).isoformat()
     base_meta["merged_from"] = [p.name for p in report_paths]
+    base_meta["input_sha256"] = merged_hashes
+    if merged_task_ids:
+        base_meta["task_ids"] = merged_task_ids
+    base_meta["eval_protocol"] = (
+        next(iter(protocols_seen)) if len(protocols_seen) == 1 else "mixed"
+    )
     return {"schema_version": "1.0", "meta": base_meta, "providers": merged_providers}
 
 

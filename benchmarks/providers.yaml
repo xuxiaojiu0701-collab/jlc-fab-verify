@@ -84,6 +84,7 @@ providers:
     vendor: MiniMax
     protocol: openai_compatible
     model: MiniMax-Text-01
+    temperature: 0.01
     api_key_env: MINIMAX_API_KEY
     base_url_env: MINIMAX_BASE_URL
     model_env: MINIMAX_MODEL
@@ -93,7 +94,7 @@ providers:
   grok:
     vendor: xAI Grok
     protocol: openai_compatible
-    model: grok-2-latest
+    model: grok-3-mini
     api_key_env: XAI_API_KEY
     base_url_env: XAI_BASE_URL
     model_env: XAI_MODEL

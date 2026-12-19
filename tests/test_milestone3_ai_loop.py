@@ -1027,6 +1027,174 @@ class TestMilestone3AILoop(unittest.TestCase):
         self.assertTrue(anth_trace[0]["isError"])
         self.assertIn("PASS", anth_txt)
 
+    def test_multi_model_eval_p1_fixes(self) -> None:
+        from unittest import mock
+
+        # 1. mcp-closed-loop rejects 0 tool calls and missing/wrong closed_loop_status
+        fake_task = {
+            "task_id": "T4_test",
+            "fixed_package_path": Path("fixed.zip"),
+            "ground_truth": {
+                "verdict": "FAIL",
+                "root_cause_codes": ["CPL_ROTATION_MISMATCH"],
+                "affected_designators": ["U1"],
+                "affected_nets": [],
+            },
+        }
+        good_json = {
+            "verdict": "FAIL",
+            "blocking_defect_count": 1,
+            "root_cause_codes": ["CPL_ROTATION_MISMATCH"],
+            "affected_designators": ["U1"],
+            "affected_nets": [],
+            "priority_fix_plan": ["Fix rotation angle in CPL export."],
+            "ready_for_fab": False,
+        }
+        # Missing closed_loop_status -> schema_valid False
+        res_missing = multi_model_eval.score_model_response(
+            fake_task, dict(good_json), eval_protocol="mcp-closed-loop", tool_trace=[]
+        )
+        self.assertFalse(res_missing["passed"])
+        self.assertFalse(res_missing["schema_valid"])
+
+        # Present closed_loop_status="RESOLVED" but 0 tool calls -> passed False
+        res_no_tools = multi_model_eval.score_model_response(
+            fake_task,
+            {**good_json, "closed_loop_status": "RESOLVED"},
+            eval_protocol="mcp-closed-loop",
+            tool_trace=[],
+        )
+        self.assertFalse(res_no_tools["passed"])
+        self.assertFalse(res_no_tools["tool_gate_ok"])
+
+        # Valid closed-loop tool trace -> passed True
+        res_ok = multi_model_eval.score_model_response(
+            fake_task,
+            {**good_json, "closed_loop_status": "RESOLVED"},
+            eval_protocol="mcp-closed-loop",
+            tool_trace=[
+                {"tool": "verify_fab_package", "isError": False, "structuredContent": {}},
+                {"tool": "compare_verification_runs", "isError": False, "structuredContent": {"closed_loop_status": "RESOLVED"}},
+            ],
+        )
+        self.assertTrue(res_ok["passed"])
+
+        # 2. load_dotenv_file handles UTF-8 BOM and skips blank KEY=
+        with tempfile.TemporaryDirectory() as tmp:
+            env_f = Path(tmp) / ".env"
+            env_f.write_bytes(b"\xef\xbb\xbfTEST_EVAL_BLANK=\nTEST_EVAL_VAL=hello\n")
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("TEST_EVAL_BLANK", None)
+                os.environ.pop("TEST_EVAL_VAL", None)
+                multi_model_eval.load_dotenv_file(env_f)
+                self.assertNotIn("TEST_EVAL_BLANK", os.environ)
+                self.assertEqual(os.environ.get("TEST_EVAL_VAL"), "hello")
+
+        # 3. Trailing slash stripped by _normalize_openai_chat_url
+        self.assertEqual(
+            multi_model_eval._normalize_openai_chat_url("https://example.com/custom/"),
+            "https://example.com/custom",
+        )
+
+        # 4. OpenAI-compatible tool message includes 'name' and retries MiniMax 2013
+        class _DummyMCP:
+            def list_tools(self) -> list[dict]:
+                return [{"name": "get_verification_capabilities", "description": "d", "inputSchema": {"type": "object"}}]
+
+            def call_tool(self, name: str, args: dict) -> dict:
+                return {"isError": False, "content": [{"type": "text", "text": '{"ok":true}'}], "structuredContent": {"ok": True}}
+
+        seen_payloads: list[dict] = []
+
+        def _fake_http(url: str, headers: dict, payload: dict, **_kw: object) -> dict:
+            seen_payloads.append(copy.deepcopy(payload))
+            if len(seen_payloads) == 1:
+                return {"base_resp": {"status_code": 2013, "status_msg": "invalid temperature"}}
+            if len(seen_payloads) == 2:
+                return {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": "",
+                                "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "get_verification_capabilities", "arguments": "{}"}}],
+                            }
+                        }
+                    ]
+                }
+            return {"choices": [{"message": {"content": '{"verdict":"PASS","ready_for_fab":true}'}}]}
+
+        with mock.patch.dict(os.environ, {"MM_KEY": "k"}, clear=False):
+            with mock.patch.object(multi_model_eval, "_http_post_json", side_effect=_fake_http):
+                multi_model_eval._call_openai_compatible(
+                    {"api_key_env": "MM_KEY", "base_url": "https://api.minimax.chat/v1/text/chatcompletion_v2", "model": "MiniMax-Text-01"},
+                    system_prompt="sys",
+                    user_prompt="usr",
+                    mcp_client=_DummyMCP(),  # type: ignore[arg-type]
+                )
+        self.assertEqual(seen_payloads[1]["temperature"], 0.01)
+        tool_msgs = [m for m in seen_payloads[2]["messages"] if m.get("role") == "tool"]
+        self.assertEqual(tool_msgs[0]["name"], "get_verification_capabilities")
+
+        # 5. Gemini raises ProviderCallError on empty parts with non-STOP finishReason
+        with mock.patch.dict(os.environ, {"GEM_KEY": "k"}, clear=False):
+            with mock.patch.object(
+                multi_model_eval,
+                "_http_post_json",
+                return_value={"candidates": [{"finishReason": "SAFETY", "content": {"parts": []}}]},
+            ):
+                with self.assertRaises(multi_model_eval.ProviderCallError):
+                    multi_model_eval._call_gemini(
+                        {"api_key_env": "GEM_KEY", "base_url": "https://generativelanguage.googleapis.com/v1beta", "model": "gemini-2.5-flash"},
+                        system_prompt="sys",
+                        user_prompt="usr",
+                    )
+
+        # 6. Markdown escaping & merge_eval_reports mixed protocol
+        md = multi_model_eval.render_compatibility_matrix(
+            {
+                "meta": {
+                    "tool_version": "0.1.0",
+                    "generated_at_utc": "2026-12-19T00:00:00Z",
+                    "mode": "merged",
+                    "eval_protocol": "mixed",
+                    "input_sha256": {"a": "1234567890abcdef"},
+                },
+                "providers": [
+                    {
+                        "provider": "p1",
+                        "vendor": "V|1",
+                        "model": "m1",
+                        "eval_protocol": "agent-report",
+                        "tasks_passed": 0,
+                        "tasks_total": 1,
+                        "avg_score": 0.0,
+                        "avg_latency_ms": 1.0,
+                        "mcp_calls_total": 0,
+                        "status": "FAILED",
+                        "tasks": [
+                            {
+                                "task_id": "t1",
+                                "latency_ms": 1.0,
+                                "evaluation": {"passed": False, "score": 0.0, "verdict_match": False, "reason": "a|b\nc"},
+                            }
+                        ],
+                    }
+                ],
+            }
+        )
+        self.assertIn("V\\|1", md)
+        self.assertIn("a\\|b c", md)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            r1 = Path(tmp) / "r1.json"
+            r2 = Path(tmp) / "r2.json"
+            r1.write_text(json.dumps({"meta": {"input_sha256": {"a": "1"}, "task_ids": ["T1"]}, "providers": [{"provider": "p1", "model": "m", "eval_protocol": "agent-report"}]}), encoding="utf-8")
+            r2.write_text(json.dumps({"meta": {"input_sha256": {"b": "2"}, "task_ids": ["T2"]}, "providers": [{"provider": "p2", "model": "m", "eval_protocol": "mcp-closed-loop"}]}), encoding="utf-8")
+            merged = multi_model_eval.merge_eval_reports([r1, r2])
+            self.assertEqual(merged["meta"]["eval_protocol"], "mixed")
+            self.assertEqual(merged["meta"]["input_sha256"], {"a": "1", "b": "2"})
+            self.assertEqual(merged["meta"]["task_ids"], ["T1", "T2"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@
 `jlc-fab-verify` pairs the offline deterministic verification engine with bidirectional human, AI agent, and EasyEDA Pro workflows—while keeping every source project, exported package, and active PCB canvas **strictly read-only**:
 
 1. **Standalone Interactive `report.html` Workbench**: zero-CDN, single-file offline HTML/SVG workbench generated on every `--report-format html` / `all` run.
-2. **Native `.eext` Extension + Bidirectional `jlc-verify-bridge` (`v0.2.0`)**:
+2. **Native `.eext` Extension (`v0.2.0`) + Bidirectional `jlc-verify-bridge` (core engine `v0.1.0`)**:
    - **Mode A — Offline Read-Only JSON Inspector**: Zero local server required; load `verify_findings.json` or `agent_report.json` directly inside EasyEDA Pro.
    - **Mode B — One-Click Live PCB & External Variant Verification (`POST /verify-live`, `POST /verify`, `POST /variants`)**: Export Gerber/BOM/CPL straight from the open PCB or verify an external manufacturing archive with `.evar` variant selection, inline Gerber copper evidence crops, and one-click **Copy AI Fix Prompt**.
    - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` Loop**: AI coding agents calling `jlc-verify-mcp` (`verify_fab_package` / `locate_finding_in_easyeda`) push updates and locate instructions straight to `jlc-verify-bridge` (`127.0.0.1:49635`), highlighting and zooming inside EasyEDA Pro without requiring third-party gateway plugins (while retaining `Run API Gateway` fallback on `127.0.0.1:49620–49629`).
@@ -76,8 +76,9 @@ python scripts/build_bridge_exe.py --smoke-test
 | `/events/ack` | `POST` | Canvas locate/clear execution acknowledgement from `.eext` |
 | `/variants` | `POST` | Read-only `.evar` assembly variant discovery |
 | `/verify` | `POST` | Full verification of local `.eprj3` + external package directory or `.zip` |
-| `/verify-live` | `POST` | Verification from live `.epcb2` / `.eprj3` + Base64 Gerber/BOM/CPL export bundle |
+| `/verify-live` | `POST` | Verification from live `.epcb2` / `.epro2` + `footprint_sources` + Base64 Gerber/BOM/CPL export bundle (`application/json` or `multipart/form-data` with `X-JLC-Fab-Verify: 1`) |
 | `/push-report` | `POST` | Push an external CLI/MCP report directory into the live bridge and `.eext` |
+| `/report.html` | `GET` | Same-origin (`http://127.0.0.1:49635/report.html`) interactive report viewer when a report is loaded |
 | `/locate` / `/clear` | `POST` | Dispatch via connected `.eext` bridge, falling back to `Run API Gateway` (`49620–49629`) |
 
 When an AI agent runs [`jlc-verify-mcp`](../src/jlc_fab_verify/mcp_server.py):
@@ -100,5 +101,5 @@ jlc-verify-bridge build-eext --ext-dir ./extensions/easyeda-pro --out ./extensio
 ## 4. Security & Read-Only Boundaries
 
 - **Read-Only APIs Only**: Both `.eext` and `jlc-verify-bridge` exclusively invoke read, export, selection, net highlight, indicator marker, and viewport zoom APIs. They never create, modify, or delete PCB primitives.
-- **Loopback-Only Enforcement & CSRF/CORS Hardening**: Outbound probes and the companion HTTP server reject any non-loopback host (`Only 127.0.0.1 and localhost are allowed`), require `Content-Type: application/json` (`415` otherwise) on all `POST` endpoints, validate request `Origin` headers (`403` for disallowed origins; `Origin: null` is only permitted on local `report.html` viewer/locate routes and never on `/verify`, `/verify-live`, `/variants`, `/push-report`, `/events`, or `/events/ack`), enforce path-traversal checks on crop filenames, and validate live upload filenames/extensions.
+- **Loopback-Only Enforcement & CSRF/CORS Hardening**: Outbound probes and the companion HTTP server reject any non-loopback host (`Only 127.0.0.1 and localhost are allowed`), require `Content-Type: application/json` (`415` otherwise; `/verify-live` also accepts `multipart/form-data` with `X-JLC-Fab-Verify: 1`) on all `POST` endpoints, validate request `Origin` headers (`403` for disallowed origins including `Origin: null` across all sensitive `GET`/`POST` endpoints), enforce path-traversal checks on crop filenames, and validate live upload filenames/extensions. Use the same-origin `http://127.0.0.1:49635/report.html` route for live loopback Locate from the HTML workbench.
 - **Offline XSS-Safe Embedding**: All embedded report JSON is escaped (`</` -> `<\/`, `<!--` -> `<\!--`, Unicode line separators) and rendered via safe DOM APIs (`textContent`).

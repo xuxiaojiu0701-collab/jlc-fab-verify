@@ -260,6 +260,7 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
         ):
             if _match_regex_list(fn, x2_cfg.get(role)):
                 return "inner_copper" if role == "inner_coppers" else role
+        return "other"
 
     # 2. EasyEDA Pro G04 Layer: <Name>*
     g04_cfg = patterns_cfg.get("gerber_g04_layer_comments") or {}
@@ -603,19 +604,84 @@ def _rect_poly_local(
     return tuple(pts)
 
 
-def _parse_macro_apertures_detailed(
+def _compute_macro_area_mm2(
+    local_ops: list[GerberDrawOp],
+    min_x_mm: float,
+    min_y_mm: float,
+    max_x_mm: float,
+    max_y_mm: float,
+) -> float | None:
+    if not local_ops:
+        return None
+    if len(local_ops) == 1:
+        op = local_ops[0]
+        if op.polarity != "DARK":
+            return 0.0
+        if op.kind == "region" and op.contours_mm:
+            return _r_mm(_contour_area(list(op.contours_mm[0])))
+        if op.kind == "flash":
+            return _shape_area_mm2(op.width_mm, op.height_mm, op.shape)
+    w_mm = max_x_mm - min_x_mm
+    h_mm = max_y_mm - min_y_mm
+    if w_mm <= 1e-6 or h_mm <= 1e-6:
+        return 0.0
+    from PIL import Image, ImageDraw
+
+    step = max(0.005, max(w_mm, h_mm) / 256.0)
+    px_w = max(1, min(512, int(math.ceil(w_mm / step)) + 2))
+    px_h = max(1, min(512, int(math.ceil(h_mm / step)) + 2))
+    # Recompute effective step if capped at 512 px
+    step_x = w_mm / max(1, px_w - 2)
+    step_y = h_mm / max(1, px_h - 2)
+    eff_step = max(step_x, step_y)
+    ox = min_x_mm - eff_step
+    oy = min_y_mm - eff_step
+
+    img = Image.new("L", (px_w, px_h), 0)
+    draw = ImageDraw.Draw(img)
+    for op in local_ops:
+        fill = 255 if op.polarity == "DARK" else 0
+        if op.kind == "region":
+            for contour in op.contours_mm:
+                if len(contour) >= 3:
+                    pts = [((pt[0] - ox) / eff_step, (pt[1] - oy) / eff_step) for pt in contour]
+                    draw.polygon(pts, fill=fill)
+        elif op.kind == "flash":
+            rx = op.width_mm * 0.5
+            ry = op.height_mm * 0.5
+            bbox = (
+                (op.x0_mm - rx - ox) / eff_step,
+                (op.y0_mm - ry - oy) / eff_step,
+                (op.x0_mm + rx - ox) / eff_step,
+                (op.y0_mm + ry - oy) / eff_step,
+            )
+            if op.shape == "circle":
+                draw.ellipse(bbox, fill=fill)
+            else:
+                draw.rectangle(bbox, fill=fill)
+    raw = img.tobytes()
+    nonzero = len(raw) - raw.count(0)
+    return _r_mm(nonzero * eff_step * eff_step)
+
+
+def _parse_macro_apertures_detailed_with_meta(
     text: str,
     unit_scale: float,
-) -> tuple[dict[int, tuple[float, float, str]], dict[int, list[GerberDrawOp]]]:
-    """Pure-Python bounding box and exact primitive evaluator for Gerber %AM aperture macros."""
+) -> tuple[
+    dict[int, tuple[float, float, str]],
+    dict[int, list[GerberDrawOp]],
+    dict[int, tuple[float, float, float | None]],
+]:
+    """Pure-Python bounding box, local draw ops, and (cx_off_mm, cy_off_mm, area_mm2) for Gerber %AM macros."""
     macro_defs: dict[str, str] = {}
     for m in GERBER_AM_RE.finditer(text):
         macro_defs[m.group(1).strip()] = m.group(2)
     if not macro_defs:
-        return {}, {}
+        return {}, {}, {}
 
     macro_apertures: dict[int, tuple[float, float, str]] = {}
     macro_local_ops: dict[int, list[GerberDrawOp]] = {}
+    macro_meta: dict[int, tuple[float, float, float | None]] = {}
     for m in GERBER_ADD_ANY_RE.finditer(text):
         dcode = int(m.group(1))
         name = m.group(2).strip()
@@ -825,11 +891,27 @@ def _parse_macro_apertures_detailed(
             continue
 
         if xs and ys:
-            w_mm = max(1e-4, _r_mm((max(xs) - min(xs)) * unit_scale))
-            h_mm = max(1e-4, _r_mm((max(ys) - min(ys)) * unit_scale))
+            min_x_mm = min(xs) * unit_scale
+            max_x_mm = max(xs) * unit_scale
+            min_y_mm = min(ys) * unit_scale
+            max_y_mm = max(ys) * unit_scale
+            w_mm = max(1e-4, _r_mm(max_x_mm - min_x_mm))
+            h_mm = max(1e-4, _r_mm(max_y_mm - min_y_mm))
+            cx_off_mm = _r_mm(0.5 * (min_x_mm + max_x_mm))
+            cy_off_mm = _r_mm(0.5 * (min_y_mm + max_y_mm))
+            area_mm2 = _compute_macro_area_mm2(local_ops, min_x_mm, min_y_mm, max_x_mm, max_y_mm)
             macro_apertures[dcode] = (w_mm, h_mm, "macro")
+            macro_meta[dcode] = (cx_off_mm, cy_off_mm, area_mm2)
             if local_ops:
                 macro_local_ops[dcode] = local_ops
+    return macro_apertures, macro_local_ops, macro_meta
+
+
+def _parse_macro_apertures_detailed(
+    text: str,
+    unit_scale: float,
+) -> tuple[dict[int, tuple[float, float, str]], dict[int, list[GerberDrawOp]]]:
+    macro_apertures, macro_local_ops, _ = _parse_macro_apertures_detailed_with_meta(text, unit_scale)
     return macro_apertures, macro_local_ops
 
 
@@ -892,8 +974,9 @@ def _tessellate_arc_pts(
 
 
 def _detect_gerber_image_polarity(text: str) -> str:
-    """Detect copper Gerber image polarity ('POS' or 'NEG') from %IPNEG/%IPPOS and X2 FilePolarity."""
-    polarity = "POS"
+    """Detect copper Gerber image polarity ('POS' or 'NEG') from X2 FilePolarity and %IPNEG/%IPPOS."""
+    x2_polarity: str | None = None
+    ip_polarity: str | None = None
     for ext_m in re.finditer(r"%([^%]*)%", text, re.DOTALL):
         for raw_sub in ext_m.group(1).split("*"):
             sub = raw_sub.strip()
@@ -901,14 +984,16 @@ def _detect_gerber_image_polarity(text: str) -> str:
                 continue
             upper = sub.upper()
             if upper == "IPNEG":
-                polarity = "NEG"
+                ip_polarity = "NEG"
             elif upper == "IPPOS":
-                polarity = "POS"
+                ip_polarity = "POS"
             elif re.match(r"^TF\.FILEPOLARITY\s*,\s*NEGATIVE$", upper):
-                polarity = "NEG"
+                x2_polarity = "NEG"
             elif re.match(r"^TF\.FILEPOLARITY\s*,\s*POSITIVE$", upper):
-                polarity = "POS"
-    return polarity
+                x2_polarity = "POS"
+    if x2_polarity is not None:
+        return x2_polarity
+    return ip_polarity or "POS"
 
 
 def parse_gerber_geometry(
@@ -960,8 +1045,8 @@ def parse_gerber_full(
 
     apertures = _parse_standard_apertures(text, unit_scale)
     has_macro = "%AM" in text
-    pure_macros, macro_local_ops = (
-        _parse_macro_apertures_detailed(text, unit_scale) if has_macro else ({}, {})
+    pure_macros, macro_local_ops, macro_meta = (
+        _parse_macro_apertures_detailed_with_meta(text, unit_scale) if has_macro else ({}, {}, {})
     )
     aperture_local_ops: dict[int, list[GerberDrawOp]] = (
         {**_parse_standard_aperture_draw_ops(text, unit_scale), **macro_local_ops}
@@ -1402,17 +1487,26 @@ def parse_gerber_full(
             w_mm, h_mm, sh = all_apertures.get(cur_dcode, (0.0, 0.0, "unknown"))
             _emit_flash_draw_ops(cur_x, cur_y, w_mm, h_mm, sh)
             if polarity_dark:
+                if cur_dcode in macro_meta:
+                    cx_off_mm, cy_off_mm, m_area = macro_meta[cur_dcode]
+                    fx_mm = cur_x + cx_off_mm
+                    fy_mm = cur_y + cy_off_mm
+                    fl_area = m_area
+                else:
+                    fx_mm = cur_x
+                    fy_mm = cur_y
+                    fl_area = _shape_area_mm2(w_mm, h_mm, sh)
                 flashes.append(
                     GerberFlash(
-                        x_mm=_r_mm(cur_x),
-                        y_mm=_r_mm(cur_y),
+                        x_mm=_r_mm(fx_mm),
+                        y_mm=_r_mm(fy_mm),
                         width_mm=w_mm,
                         height_mm=h_mm,
                         shape=sh,
-                        area_mm2=_shape_area_mm2(w_mm, h_mm, sh),
+                        area_mm2=fl_area,
                     )
                 )
-                _expand_bbox(cur_x - w_mm * 0.5, cur_y - h_mm * 0.5, cur_x + w_mm * 0.5, cur_y + h_mm * 0.5)
+                _expand_bbox(fx_mm - w_mm * 0.5, fy_mm - h_mm * 0.5, fx_mm + w_mm * 0.5, fy_mm + h_mm * 0.5)
 
     bbox = None
     if min_x < float("inf"):

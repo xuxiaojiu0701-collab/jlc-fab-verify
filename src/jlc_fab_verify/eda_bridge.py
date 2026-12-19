@@ -20,6 +20,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 from collections import Counter
 from functools import partial
@@ -50,9 +51,6 @@ _LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
 _ALLOWED_ORIGIN_RE = re.compile(
     r"^(?:http://(127\.0\.0\.1|localhost)|https://([a-z0-9-]+\.)?(lceda\.cn|easyeda\.com))(:\d{1,5})?$",
     re.IGNORECASE,
-)
-_NULL_ORIGIN_ALLOWED_ROUTES = frozenset(
-    {"/", "/index.html", "/health", "/report/findings", "/locate", "/clear"}
 )
 _FIXED_ZIP_TIME = (2026, 12, 10, 0, 0, 0)
 _SAFE_CROP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
@@ -101,18 +99,19 @@ def _validate_loopback_host(host: str) -> str:
 
 
 def _allowed_cors_origin(origin: str | None, *, route: str | None = None) -> str | None:
-    if not origin:
+    del route  # Policy is uniform across all routes; Origin: null is never permitted.
+    if not origin or origin == "null":
         return None
     if _ALLOWED_ORIGIN_RE.match(origin):
         return origin
-    if origin == "null":
-        if (
-            route is None
-            or route in _NULL_ORIGIN_ALLOWED_ROUTES
-            or route.startswith("/report/crops/")
-        ):
-            return "null"
     return None
+
+
+def _safe_cleanup_tempdir(td: tempfile.TemporaryDirectory[str]) -> None:
+    try:
+        td.cleanup()
+    except OSError:
+        pass
 
 
 def finding_to_mil_geometry(
@@ -1250,7 +1249,7 @@ def _assemble_live_truth_project(
                 cand_secs = [sec for sec in _split_stream_docs(epcb2_txt) if sec.get("doc_type") is not None]
                 has_fp = any(sec["doc_type"] == "FOOTPRINT" for sec in cand_secs)
                 has_pcb = any(sec["doc_type"] == "PCB" for sec in cand_secs)
-                if has_fp and has_pcb:
+                if has_fp and has_pcb and not valid_epcb2 and not fp_secs:
                     cand_counts: Counter[str] = Counter(str(sec["doc_type"]) for sec in cand_secs)
                     pcb_secs_fast = [sec for sec in cand_secs if sec["doc_type"] == "PCB"]
                     fp_uuids_fast = {sec["uuid"] for sec in cand_secs if sec["doc_type"] == "FOOTPRINT" and sec["uuid"]}
@@ -1354,9 +1353,17 @@ def _assemble_live_truth_project(
         target_epcb2.write_text(merged_text, encoding="utf-8")
         result_path = p_root
     else:
-        live_pcb = live_root / "live_project" / "pcb" / "live.epcb2"
+        live_proj_dir = live_root / "live_project"
+        live_pcb = live_proj_dir / "pcb" / "live.epcb2"
         live_pcb.parent.mkdir(parents=True, exist_ok=True)
         live_pcb.write_text(merged_text, encoding="utf-8")
+        if proj_extract_usable:
+            for aux_file in all_files:
+                if aux_file.suffix.lower() in {".evar", ".esch2"}:
+                    rel = aux_file.relative_to(proj_extract_dir)
+                    dst = live_proj_dir / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    dst.write_bytes(aux_file.read_bytes())
         result_path = live_pcb
 
     merged_fp_uuids = {
@@ -1566,6 +1573,9 @@ def _render_bridge_status_html() -> bytes:
         <div class="stat"><div class="lbl">Findings</div><div id="st-findings" class="val">0</div></div>
         <div class="stat"><div class="lbl">Last Mode / Seq</div><div id="st-mode" class="val">- / 0</div></div>
       </div>
+      <div id="report-link-wrap" style="margin-top:10px;display:none;font-size:12px;">
+        <a href="/report.html" style="color:#38bdf8;text-decoration:none;font-weight:600;">Open Interactive report.html (same-origin loopback viewer) &rarr;</a>
+      </div>
     </div>
     <div class="card">
       <strong>EasyEDA Pro Quick Setup</strong>
@@ -1594,6 +1604,8 @@ def _render_bridge_status_html() -> bytes:
         stReport.textContent = data.report_loaded ? "Yes" : "No";
         stFindings.textContent = String(data.finding_count || 0);
         stMode.textContent = String(data.last_run_mode || "-") + " / " + String(data.event_seq || 0);
+        const repWrap = document.getElementById("report-link-wrap");
+        if (repWrap) repWrap.style.display = data.report_loaded ? "block" : "none";
         if (data.extension_connected) {{
           extPill.textContent = "Connected (.eext)";
           extPill.className = "pill ok";
@@ -1819,6 +1831,20 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         parsed_url = urllib.parse.urlparse(self.path)
         route = parsed_url.path
+        origin = self.headers.get("Origin")
+        if (
+            origin is not None
+            and (
+                route in {"/report/findings", "/events", "/report.html", "/report"}
+                or route.startswith("/report/crops/")
+            )
+            and _allowed_cors_origin(origin, route=route) is None
+        ):
+            self._send_json(
+                HTTPStatus.FORBIDDEN,
+                {"ok": False, "error": f"Forbidden Origin {origin!r} for bridge endpoint '{route}'."},
+            )
+            return
         client: EasyEDABridgeClient = self.bridge_state["client"]
         with self.bridge_state["cond"]:
             payload: dict[str, Any] | None = self.bridge_state.get("payload")
@@ -1833,12 +1859,30 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if route in {"/report.html", "/report"}:
+            if not rep_dir_str:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "No report directory loaded."})
+                return
+            report_html_path = (Path(rep_dir_str) / "report.html").resolve()
+            if report_html_path.parent != Path(rep_dir_str).resolve() or not report_html_path.is_file():
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "report.html not found in loaded report directory."})
+                return
+            try:
+                html_bytes = report_html_path.read_bytes()
+            except OSError:
+                self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "Unable to read report.html."})
+                return
+            self._send_bytes(HTTPStatus.OK, html_bytes, content_type="text/html; charset=utf-8")
+            return
+
         if route == "/health":
             qs = urllib.parse.parse_qs(parsed_url.query)
             probe_gw = str((qs.get("probe_gateway") or ["1"])[0]).strip().lower() not in {"0", "false", "no"}
             with self.bridge_state["cond"]:
                 ext_connected = _is_extension_connected(self.bridge_state)
                 event_seq = int(self.bridge_state.get("event_seq") or 0)
+                report_rev = int(self.bridge_state.get("report_rev") or 0)
+                instance_id = str(self.bridge_state.get("bridge_instance_id") or "")
                 last_mode = self.bridge_state.get("last_run_mode")
                 loaded = self.bridge_state.get("payload")
                 rep_dir = self.bridge_state.get("report_dir")
@@ -1853,8 +1897,10 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     "ok": True,
                     "service": "jlc-verify-bridge",
                     "version": __version__,
+                    "bridge_instance_id": instance_id,
                     "report_loaded": loaded is not None,
                     "report_dir": rep_dir,
+                    "report_rev": report_rev,
                     "finding_count": len(loaded["findings"]) if loaded else 0,
                     "extension_connected": ext_connected,
                     "event_seq": event_seq,
@@ -1927,20 +1973,33 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             with cond:
                 if client_tag == "eext":
                     self.bridge_state["last_extension_poll_ts"] = time.monotonic()
-                while not self.bridge_state.get("stopping"):
-                    matching = [ev for ev in self.bridge_state["events"] if int(ev["seq"]) > since]
-                    if matching:
-                        break
-                    rem = deadline - time.monotonic()
-                    if rem <= 0.0:
-                        break
-                    cond.wait(timeout=rem)
-                if client_tag == "eext" and not self.bridge_state.get("stopping"):
-                    self.bridge_state["last_extension_poll_ts"] = time.monotonic()
-                matching = [ev for ev in self.bridge_state["events"] if int(ev["seq"]) > since]
                 cur_seq = int(self.bridge_state.get("event_seq") or 0)
+                if since > cur_seq:
+                    matching = list(self.bridge_state["events"])
+                else:
+                    while not self.bridge_state.get("stopping"):
+                        matching = [ev for ev in self.bridge_state["events"] if int(ev["seq"]) > since]
+                        if matching:
+                            break
+                        rem = deadline - time.monotonic()
+                        if rem <= 0.0:
+                            break
+                        cond.wait(timeout=rem)
+                    if client_tag == "eext" and not self.bridge_state.get("stopping"):
+                        self.bridge_state["last_extension_poll_ts"] = time.monotonic()
+                    matching = [ev for ev in self.bridge_state["events"] if int(ev["seq"]) > since]
+                    cur_seq = int(self.bridge_state.get("event_seq") or 0)
+                instance_id = str(self.bridge_state.get("bridge_instance_id") or "")
 
-            self._send_json(HTTPStatus.OK, {"ok": True, "seq": cur_seq, "events": matching})
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "bridge_instance_id": instance_id,
+                    "seq": cur_seq,
+                    "events": matching,
+                },
+            )
             return
 
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {route}"})
@@ -2291,12 +2350,12 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 OutputPathConflictError,
                 OSError,
             ) as exc:
-                td.cleanup()
+                _safe_cleanup_tempdir(td)
                 self._log_verbose(f"POST /verify-live -> 400 {exc}")
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
             except Exception as exc:
-                td.cleanup()
+                _safe_cleanup_tempdir(td)
                 self._log_verbose(f"POST /verify-live -> 500 {type(exc).__name__}: {exc}")
                 self._send_json(
                     HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -2412,6 +2471,7 @@ def create_bridge_server(
     lock = threading.Lock()
     bridge_state: dict[str, Any] = {
         "client": client,
+        "bridge_instance_id": uuid.uuid4().hex[:12],
         "verbose": bool(verbose),
         "payload": payload,
         "agent_report": agent_report,
@@ -2472,6 +2532,7 @@ def _collect_menu_register_fns(menu_items: list[dict[str, Any]], out: list[str])
 
 def _write_zip_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
     zi = zipfile.ZipInfo(arcname, date_time=_FIXED_ZIP_TIME)
+    zi.create_system = 3
     zi.compress_type = zipfile.ZIP_DEFLATED
     zi.external_attr = 0o644 << 16
     zf.writestr(zi, data)

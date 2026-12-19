@@ -33,6 +33,7 @@ var edaEsbuildExportName = (() => {
   let bridgeLoopEpoch = 0;
   let activePollAbortController = null;
   let bridgeEventSeq = 0;
+  let bridgeInstanceId = '';
   let activeBridgeUrl = DEFAULT_BRIDGE_URL;
   let bridgeConnected = false;
 
@@ -607,7 +608,7 @@ var edaEsbuildExportName = (() => {
     } else {
       cropUrl = String(cropUrlOrOpts || '').trim();
     }
-    if (!cropUrl || !cropUrl.startsWith('/report/crops/')) {
+    if (!cropUrl || !/^\/report\/crops\/[A-Za-z0-9._-]+\.png(?:\?v=\d+)?$/.test(cropUrl)) {
       throw new Error('无效的铜皮证据图路径: ' + cropUrl);
     }
     const baseUrl = _normalizeBridgeUrl(bridgeUrl);
@@ -990,6 +991,22 @@ var edaEsbuildExportName = (() => {
       return { ok: false, aborted: true, seq: bridgeEventSeq, handledCount: 0 };
     }
     bridgeConnected = true;
+    const respInstId = data && data.bridge_instance_id ? String(data.bridge_instance_id) : '';
+    const respSeq = Number((data && data.seq) || 0);
+    if (respInstId && bridgeInstanceId && respInstId !== bridgeInstanceId) {
+      bridgeEventSeq = 0;
+      bridgeInstanceId = respInstId;
+      try {
+        await syncFromBridge(baseUrl);
+      } catch (_err) {
+        // Ignore transient sync failure after bridge restart
+      }
+    } else if (!bridgeInstanceId && respInstId) {
+      bridgeInstanceId = respInstId;
+    }
+    if (respSeq < bridgeEventSeq) {
+      bridgeEventSeq = 0;
+    }
     let handledCount = 0;
     const events = Array.isArray(data.events) ? data.events : [];
     for (const ev of events) {

@@ -161,8 +161,14 @@
     let lastAppliedReportDir = "";
     let lastHostReportDir = "";
     let lastBridgeReportDir = "";
+    let lastBridgeReportRev = null;
+    let lastBridgeInstanceId = "";
     let bridgeDirInitialized = false;
     let syncInFlight = false;
+
+    function isSafeCropUrl(u) {
+      return typeof u === "string" && /^\/report\/crops\/[A-Za-z0-9._-]+\.png(?:\?v=\d+)?$/.test(u);
+    }
 
     const listEl = document.getElementById("findings-list");
     const degradedBannerEl = document.getElementById("degraded-banner");
@@ -445,7 +451,7 @@
 
         const bodyRow = document.createElement("div");
         bodyRow.className = "crop-wrap";
-        if (f.crop_url) {
+        if (isSafeCropUrl(f.crop_url)) {
           const img = document.createElement("img");
           img.className = "crop-img";
           img.alt = String(f.finding_id || "crop");
@@ -673,20 +679,31 @@
         const health = await fetchBridgeHealth();
         if (health && health.ok && health.report_loaded) {
           const bDir = String(health.report_dir || "");
+          const bRev = Number.isFinite(Number(health.report_rev)) ? Number(health.report_rev) : null;
+          const bInst = String(health.bridge_instance_id || "");
           if (!bridgeDirInitialized) {
             bridgeDirInitialized = true;
             lastBridgeReportDir = bDir;
+            lastBridgeReportRev = bRev;
+            lastBridgeInstanceId = bInst;
             if (!report) {
               const latest = await fetchBridgeLatestReport();
               if (latest && latest.ok !== false && applyReport(latest)) {
                 changed = true;
               }
             }
-          } else if (bDir && bDir !== lastBridgeReportDir) {
-            lastBridgeReportDir = bDir;
-            const latest = await fetchBridgeLatestReport();
-            if (latest && latest.ok !== false && applyReport(latest)) {
-              changed = true;
+          } else {
+            const dirChanged = Boolean(bDir && bDir !== lastBridgeReportDir);
+            const revChanged = bRev !== null && bRev !== lastBridgeReportRev;
+            const instChanged = Boolean(bInst && lastBridgeInstanceId && bInst !== lastBridgeInstanceId);
+            if (dirChanged || revChanged || instChanged) {
+              lastBridgeReportDir = bDir;
+              lastBridgeReportRev = bRev;
+              lastBridgeInstanceId = bInst;
+              const latest = await fetchBridgeLatestReport();
+              if (latest && latest.ok !== false && applyReport(latest)) {
+                changed = true;
+              }
             }
           }
         }

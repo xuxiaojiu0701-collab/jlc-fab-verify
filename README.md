@@ -55,7 +55,7 @@ flowchart LR
    - `check_outline`（板框几何、挖槽轮廓、2L/4L 铜层完整性）
    - `check_drill`（PTH/NPTH 分类、孔径、最低环宽、`G85` 槽孔长度与角度）
    - `check_pad_mask`（焊盘阻焊开窗存在性、面积比与相邻阻焊桥风险）
-   - `check_stencil`（SMD 钢网开孔、分窗栅格面积合计、DNP 禁出开窗）
+   - `check_stencil`（按设计真值对比焊盘/全局钢网扩展与自定义 7/8 层异形开孔、分窗栅格面积合计及禁用锡膏焊盘意外开窗 `UNEXPECTED_STENCIL_OPENING`）
    - `check_cpl`（中点/正反面/旋转角偏置规则校准与多行重复拦截）
    - `check_bom_cpl`（Design truth ↔ BOM ↔ CPL 三向对账及 `.evar` DNP 漏网拦截）
    - `check_connectivity`（`20 um/px` 粗扫 + `5 um/px` `1px` 重叠瓦片精扫，`LINE_8` 无抗锯齿光栅化，`OpenCV` 与 `Pillow` 双后端，支持 4L 正片与 `%IPNEG*` / `%TF.FilePolarity,Negative*` 负片内电层 Anti-pad / 热焊盘 / 分割平面重建）。

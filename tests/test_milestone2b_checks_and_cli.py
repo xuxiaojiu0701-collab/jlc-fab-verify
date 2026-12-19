@@ -1318,7 +1318,7 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
             _rec({"type": "LAYER", "id": "L2", "ticket": 17}, {"layerId": 2, "layerType": "BOTTOM", "use": True}),
             _rec(
                 {"type": "RULE", "id": "rule_pasteMaskExpansion", "ticket": 18},
-                {"ruleContext": {"unit": "mm", "padTopExpan": 0.0, "padBotExpan": 0.15}},
+                {"ruleState": "DEFAULT", "ruleContext": {"unit": "mm", "padTopExpan": 0.0, "padBotExpan": 0.15 / 0.0254}},
             ),
             _rec(
                 {"type": "POLY", "id": "ol1", "ticket": 19},
@@ -1433,6 +1433,228 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
                     for f in f_bot_over
                 )
             )
+
+    def test_p0_p1_engine_accuracy_regressions(self) -> None:
+        from jlc_fab_verify.checks import check_drill
+        from jlc_fab_verify.fab_parser import (
+            DrillHole,
+            _classify_fab_file,
+            _detect_gerber_image_polarity,
+            _load_layer_patterns,
+            parse_gerber_full,
+        )
+        from jlc_fab_verify.truth_extractor import (
+            _extract_global_paste_expansion_mm,
+            extract_design_truth_with_aux,
+        )
+
+        # 1. P0-2: RULE pasteMaskExpansion always uses mil even when unit=='mm', ignoring CUSTOM/disabled rules
+        recs = {
+            ("RULE", "pasteMaskExpansion_default"): {
+                "ruleState": "DEFAULT",
+                "enable": True,
+                "ruleContext": {"unit": "mm", "padTopExpan": 0.0, "padBotExpan": 5.9055},
+            },
+            ("RULE", "pasteMaskExpansion_custom"): {
+                "ruleState": "CUSTOM",
+                "enable": True,
+                "ruleContext": {"unit": "mm", "padTopExpan": 99.0, "padBotExpan": 99.0},
+            },
+            ("RULE", "pasteMaskExpansion_off"): {
+                "ruleState": "DEFAULT",
+                "enable": False,
+                "ruleContext": {"unit": "mm", "padTopExpan": 50.0, "padBotExpan": 50.0},
+            },
+        }
+        top_e, bot_e = _extract_global_paste_expansion_mm(recs)
+        self.assertAlmostEqual(top_e, 0.0, places=3)
+        self.assertAlmostEqual(bot_e, 0.15, places=3)
+
+        # 2. P0-4: Non-target Gerber X2 %TF.FileFunction returns 'other' instead of hijacking filename rules
+        patterns = _load_layer_patterns(None)
+        self.assertEqual(
+            _classify_fab_file("board.GM1", "%TF.FileFunction,Mechanical,1*%", patterns),
+            "other",
+        )
+        self.assertEqual(
+            _classify_fab_file("board.G1", "%TF.FileFunction,Other,Drawing*%", patterns),
+            "other",
+        )
+        self.assertEqual(
+            _classify_fab_file("board.GTL", "%TF.FileFunction,Legend,Top*%", patterns),
+            "other",
+        )
+
+        # 3. P1-6: %TF.FilePolarity,Negative* not clobbered by subsequent %IPPOS*
+        neg_gerber = "%TF.FilePolarity,Negative*%\n%IPPOS*%\nM02*\n"
+        self.assertEqual(_detect_gerber_image_polarity(neg_gerber), "NEG")
+
+        # 4. P1-5: Gerber %AM macro true area & centroid offset
+        macro_gerber = (
+            "%FSLAX45Y45*%\n%MOMM*%\n"
+            "%AMROT45*21,1,1.0,1.0,0,0,45*%\n"
+            "%AMOFFCTR*22,1,2.0,1.0,0.5,0.25,0*%\n"
+            "%AMRR*21,1,1.6,1.6,0,0,0*1,1,0.4,-0.8,-0.8*1,0,0.2,0,0*%\n"
+            "%ADD10ROT45*%\n%ADD11OFFCTR*%\n%ADD12RR*%\n"
+            "D10*\nX1000000Y1000000D03*\n"
+            "D11*\nX2000000Y2000000D03*\n"
+            "D12*\nX3000000Y3000000D03*\nM02*\n"
+        )
+        _unit, _segs, flashes, _bbox, _ops = parse_gerber_full(macro_gerber, collect_draw_ops=True)
+        self.assertEqual(len(flashes), 3)
+        # 45-deg rotated 1x1 square has area 1.0 (NOT bbox sqrt(2)^2 = 2.0)
+        self.assertAlmostEqual(flashes[0].area_mm2, 1.0, places=2)
+        # Off-center Primitive 22: ll=(0.5, 0.25), w=2.0, h=1.0 -> center offset (+1.5, +0.75)
+        self.assertAlmostEqual(flashes[1].x_mm, 21.5, places=3)
+        self.assertAlmostEqual(flashes[1].y_mm, 20.75, places=3)
+        self.assertAlmostEqual(flashes[1].area_mm2, 2.0, places=2)
+        # Multi-primitive macro area is smaller than full bbox area (2.0 * 2.0 = 4.0)
+        self.assertIsNotNone(flashes[2].area_mm2)
+        self.assertLess(flashes[2].area_mm2, 3.0)
+        self.assertGreater(flashes[2].area_mm2, 2.0)
+
+        # 5. P1-7 / P1-8a / P1-8b / P1-8c / P1-9: synthetic .epcb2 check
+        def _rec(head: dict, body: dict | list) -> str:
+            return f"{json.dumps(head, separators=(',', ':'))}||{json.dumps(body, separators=(',', ':'))}|"
+
+        bw, bh = 1000.0, 1000.0
+        lines = [
+            _rec({"type": "DOCHEAD", "ticket": 1}, {"docType": "DEVICE", "uuid": "dev_r"}),
+            _rec({"type": "META", "ticket": 2}, {"attributes": {"Add into BOM": "Yes", "Supplier Part": "C11111"}}),
+            _rec({"type": "DOCHEAD", "ticket": 3}, {"docType": "FOOTPRINT", "uuid": "fp_mix"}),
+            _rec({"type": "META", "ticket": 4}, {"title": "FP_MIX"}),
+            _rec(
+                {"type": "PAD", "id": "p_copper", "ticket": 5},
+                {"layerId": 1, "num": "1", "centerX": 0, "centerY": 0, "defaultPad": {"padType": "RECT", "width": 40, "height": 40}, "topPasteExpansion": -3937.008},
+            ),
+            _rec(
+                {"type": "PAD", "id": "p_silk", "ticket": 6},
+                {"layerId": 3, "num": "S", "centerX": 100, "centerY": 0, "defaultPad": {"padType": "RECT", "width": 20, "height": 20}},
+            ),
+            _rec({"type": "DOCHEAD", "ticket": 7}, {"docType": "FOOTPRINT", "uuid": "fp_slot"}),
+            _rec({"type": "META", "ticket": 8}, {"title": "FP_SLOT"}),
+            _rec(
+                {"type": "PAD", "id": "p_sq_slot", "ticket": 9},
+                {
+                    "layerId": 12,
+                    "num": "1",
+                    "centerX": 0,
+                    "centerY": 0,
+                    "relativeAngle": 90,
+                    "defaultPad": {"padType": "RECT", "width": 120, "height": 120},
+                    "hole": {"holeType": "SLOT", "width": 80, "height": 40},
+                    "plated": True,
+                },
+            ),
+            _rec({"type": "DOCHEAD", "ticket": 10}, {"docType": "PCB", "uuid": "pcb_p0p1"}),
+            _rec({"type": "CANVAS", "id": "CANVAS", "ticket": 11}, {"originX": 0, "originY": 0}),
+            _rec({"type": "LAYER", "id": "L1", "ticket": 12}, {"layerId": 1, "layerType": "TOP", "use": True}),
+            _rec({"type": "LAYER", "id": "L2", "ticket": 13}, {"layerId": 2, "layerType": "BOTTOM", "use": True}),
+            # Open 2-segment POLY outline stitched into closed rectangle
+            _rec({"type": "POLY", "id": "ol_a", "ticket": 14}, {"layerId": 11, "path": [0, 0, "L", bw, 0, bw, bh]}),
+            _rec({"type": "POLY", "id": "ol_b", "ticket": 15}, {"layerId": 11, "path": [bw, bh, "L", 0, bh, 0, 0]}),
+            # Component overriding DEVICE Add into BOM=No and Supplier Part
+            _rec({"type": "COMPONENT", "id": "c_ovr", "ticket": 16}, {"layerId": 1, "x": 300, "y": 300, "angle": 0}),
+            _rec({"type": "ATTR", "id": "a1", "ticket": 17}, {"parentId": "c_ovr", "key": "Designator", "value": "R9"}),
+            _rec({"type": "ATTR", "id": "a2", "ticket": 18}, {"parentId": "c_ovr", "key": "Footprint", "value": "fp_mix"}),
+            _rec({"type": "ATTR", "id": "a3", "ticket": 19}, {"parentId": "c_ovr", "key": "Device", "value": "dev_r"}),
+            _rec({"type": "ATTR", "id": "a4", "ticket": 20}, {"parentId": "c_ovr", "key": "Add into BOM", "value": "No"}),
+            _rec({"type": "ATTR", "id": "a5", "ticket": 21}, {"parentId": "c_ovr", "key": "Supplier Part", "value": "C99999"}),
+            # Active component with paste-disabled pad only (tests MISSING_STENCIL_LAYER suppression)
+            _rec({"type": "COMPONENT", "id": "c_np", "ticket": 22}, {"layerId": 1, "x": 500, "y": 500, "angle": 0}),
+            _rec({"type": "ATTR", "id": "b1", "ticket": 23}, {"parentId": "c_np", "key": "Designator", "value": "TP2"}),
+            _rec({"type": "ATTR", "id": "b2", "ticket": 24}, {"parentId": "c_np", "key": "Footprint", "value": "fp_mix"}),
+            # Slot component with square pad and relativeAngle=90 (world axis 90 deg)
+            _rec({"type": "COMPONENT", "id": "c_sl", "ticket": 25}, {"layerId": 1, "x": 700, "y": 700, "angle": 0}),
+            _rec({"type": "ATTR", "id": "s1", "ticket": 26}, {"parentId": "c_sl", "key": "Designator", "value": "J1"}),
+            _rec({"type": "ATTR", "id": "s2", "ticket": 27}, {"parentId": "c_sl", "key": "Footprint", "value": "fp_slot"}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            proj = Path(tmp) / "proj"
+            (proj / "pcb").mkdir(parents=True)
+            (proj / "demo.eprj3").write_text(json.dumps({"name": "p0p1"}), encoding="utf-8")
+            (proj / "pcb" / "PCB1.epcb2").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            truth, aux = extract_design_truth_with_aux(proj)
+            comp_r9 = next(c for c in truth["components"] if c["designator"] == "R9")
+            self.assertEqual(comp_r9["lcsc_code"], "C99999")
+            self.assertEqual(comp_r9["bom_status"], "dnp")
+            # Silkscreen PAD ignored
+            r9_pads = [p for p in truth["pads"] if p["designator"] == "R9"]
+            self.assertEqual(len(r9_pads), 1)
+            # Drill slot axis tracked in aux_data (schema untouched)
+            j1_pad = next(p for p in truth["pads"] if p["designator"] == "J1")
+            self.assertAlmostEqual(aux["drill_truth"]["slot_axis_deg_by_pad_id"][j1_pad["pad_id"]], 90.0, places=3)
+
+            # check_stencil skips MISSING_STENCIL_LAYER when all top SMD pads disable paste
+            pkg = load_fabrication_package(BOARD_B_PACKAGE)
+            pkg_no_tp = copy.deepcopy(pkg)
+            pkg_no_tp.files = dict(pkg.files)
+            pkg_no_tp.files["top_paste"] = None
+            pkg_no_tp.flashes_by_layer = dict(pkg.flashes_by_layer)
+            pkg_no_tp.flashes_by_layer["top_paste"] = []
+            st_findings = check_stencil.run_check(
+                truth,
+                {
+                    "parsed_fab": pkg_no_tp,
+                    "fab_index": pkg_no_tp.to_index_dict(),
+                    "alignment": {"dx_mm": 0.0, "dy_mm": 0.0},
+                    "thresholds": {"stencil_mm": 0.05},
+                    "designed_paste_truth": aux["paste_truth"],
+                },
+            )
+            self.assertEqual(st_findings, [])
+
+            # check_drill uses aux slot_axis_deg_by_pad_id (90 deg passes; 0 deg fails)
+            pkg_slot_ok = copy.deepcopy(pkg)
+            pkg_slot_ok.drills_pth = [
+                DrillHole(
+                    x_mm=j1_pad["x_mm"],
+                    y_mm=j1_pad["y_mm"],
+                    diameter_mm=j1_pad["hole_diameter_mm"],
+                    is_plated=True,
+                    is_slot=True,
+                    slot_length_mm=j1_pad["slot_length_mm"],
+                    start_mm=(j1_pad["x_mm"], j1_pad["y_mm"] - 1.0),
+                    end_mm=(j1_pad["x_mm"], j1_pad["y_mm"] + 1.0),
+                )
+            ]
+            pkg_slot_ok.drills_npth = []
+            d_ok = check_drill.run_check(
+                truth,
+                {
+                    "parsed_fab": pkg_slot_ok,
+                    "fab_index": pkg_slot_ok.to_index_dict(),
+                    "alignment": {"dx_mm": 0.0, "dy_mm": 0.0},
+                    "thresholds": {"drill_mm": 0.05},
+                    "drill_truth": aux["drill_truth"],
+                },
+            )
+            self.assertEqual(d_ok, [])
+
+            pkg_slot_bad = copy.deepcopy(pkg_slot_ok)
+            pkg_slot_bad.drills_pth = [
+                DrillHole(
+                    x_mm=j1_pad["x_mm"],
+                    y_mm=j1_pad["y_mm"],
+                    diameter_mm=j1_pad["hole_diameter_mm"],
+                    is_plated=True,
+                    is_slot=True,
+                    slot_length_mm=j1_pad["slot_length_mm"],
+                    start_mm=(j1_pad["x_mm"] - 1.0, j1_pad["y_mm"]),
+                    end_mm=(j1_pad["x_mm"] + 1.0, j1_pad["y_mm"]),
+                )
+            ]
+            d_bad = check_drill.run_check(
+                truth,
+                {
+                    "parsed_fab": pkg_slot_bad,
+                    "fab_index": pkg_slot_bad.to_index_dict(),
+                    "alignment": {"dx_mm": 0.0, "dy_mm": 0.0},
+                    "thresholds": {"drill_mm": 0.05},
+                    "drill_truth": aux["drill_truth"],
+                },
+            )
+            self.assertTrue(any("misoriented" in f["actual"] for f in d_bad))
 
 
 if __name__ == "__main__":

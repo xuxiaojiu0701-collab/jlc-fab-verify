@@ -62,6 +62,15 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
 
         raw_flashes = parsed_fab.flashes_by_layer.get(paste_key, [])
         if files.get(paste_key) is None and not raw_flashes:
+            has_expected_paste = any(
+                bool((paste_pads_by_id.get(str(p["pad_id"])) or {}).get("auto_paste_enabled", True))
+                for p in smd_pads
+            ) or any(
+                isinstance(sh, dict) and sh.get("side") == side
+                for sh in custom_shapes
+            )
+            if not has_expected_paste:
+                continue
             p0 = smd_pads[0]
             pb = pad_rotated_bbox(p0)
             findings.append(

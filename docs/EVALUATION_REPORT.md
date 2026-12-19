@@ -17,7 +17,7 @@
 | **G5** | 可视化叠图报告与纯离线 CI 门禁 | 产出 `verify_findings.json`、`agent_report.json`、`report.md`、零 CDN 单文件交互式 [report.html](INTERACTIVE_REPORT_AND_EDA_BRIDGE.md)、红框叠图（SVG/PNG）、`crops/*.png` 与 [GitHub Actions CI](../.github/workflows/fab-verify.yml) | ✅ 已验收 |
 | **G6** | 3 套开源真板 + 8 类缺陷注入套件 | Board-B 4L（27 注入 + 3 门禁）、Board-C 4L `.evar`（4 注入）、Board-A 2L（6 注入 + 天然断路捕获）总计 `37/37` 注入 `100.00%` 召回、`0` 意外误报 | ✅ 已验收 |
 | **S1** | 4 层正/负片内电层 Anti-pad 与 ROI 精扫 | 支持 `%IPNEG*` 与 `%TF.FilePolarity,Negative*` 负片内电层（热焊盘十字桥、Anti-pad、分割平面），OpenCV 与 Pillow 离线回退双后端判定一致 | ✅ 已验收 |
-| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`v0.2.0`，`29,104 bytes`，支持中文界面/详情页、零配置封装真值合拼与白话中文解释、一键实检、外部变体、铜皮裁剪图、多路自适应 HTTP 上传与 AI 修复提示词）、独立免 Python `jlc-verify-bridge.exe` 与本地回环事件流联动 | ✅ 已验收 |
+| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`v0.2.0`，`29,851 bytes`，支持中文界面/详情页、零配置封装真值合拼与白话中文解释、一键实检、外部变体、铜皮裁剪图、多路自适应 HTTP 上传与 AI 修复提示词）、独立免 Python `jlc-verify-bridge.exe` 与本地回环事件流联动 | ✅ 已验收 |
 
 ---
 
@@ -64,7 +64,7 @@
 
 ### 2. Board-C（4L `.evar` 变体板）与 Board-A（2L 工程）回归摘要
 
-- **Board-C（`board_c_variant`）**：`default` 干净基线 `exit_code=0`, `findings=0`, `runtime=1181.37 ms`；`4/4` `bom_dnp` 变异（含 `lite` 变体漏检拦截与单/批量删除）全部 `100.00%` 召回（`FP=0`），`Peak Working Set = 198.121 MB`，全门禁 `PASS`。
+- **Board-C（`board_c_variant`）**：`default` 干净基线 `exit_code=0`, `findings=0`, `runtime=1181.37 ms`；`4` 项 `bom_dnp` 用例（`1` 项干净基线 + `3` 项变异，含 `lite` 变体漏检拦截与单/批量删除）全部 `100.00%` 召回（`FP=0`），`Peak Working Set = 198.121 MB`，全门禁 `PASS`。
 - **Board-A（`board_a_2layer`）**：干净导出基线精确检出天然未布完线 `GND`/`VCC` `net_open`（`exit_code=1`, `findings=2`, `runtime=120.76 ms`）；`6/6` 注入缺陷（`drill_delete`、`drill_enlarge`、`copper_short`、`cpl_rotate_90`、`stencil_delete`、`mask_delete`）全部 `100.00%` 召回（`FP=0`），`pygerber` 复核 3 份变异 Gerber 全通过，全门禁 `PASS`。
 
 ---
@@ -83,7 +83,7 @@
 ## 五、契约检验、扩展打包与多模型兼容性基准
 
 1. **Schema v1.0 独立契约校验（`python validate_contracts.py`）**：`8/8 [PASS]`（涵盖 `design_truth`、`fab_package_index`、`verify_findings`、`agent_report` 4 套 JSON Schema Draft 2020-12 与黄金样例语义不变量）。
-2. **EasyEDA Pro 原生扩展与零 Python 独立交付（`python scripts/build_eext.py` / `python scripts/build_bridge_exe.py --smoke-test`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.2.0`，`29,104 bytes`，含 `README.md` 详情文档与 `locales/` 双语词典）及免 Python 单文件 `jlc-verify-bridge.exe` 发布压缩包；校验 `edaEsbuildExportName` 沙箱加载、所有菜单注册回调、仅调用只读选择/高亮/导出 API、以及通过全部 8 项端到端与实机传输降级验证。
+2. **EasyEDA Pro 原生扩展与零 Python 独立交付（`python scripts/build_eext.py` / `python scripts/build_bridge_exe.py --smoke-test`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.2.0`，`29,851 bytes`，含 `README.md` 详情文档与 `locales/` 双语词典）及免 Python 单文件 `jlc-verify-bridge.exe` 发布压缩包；校验 `edaEsbuildExportName` 沙箱加载、所有菜单注册回调、仅调用只读选择/高亮/导出 API、以及通过全部 7 项端到端与实机传输降级验证。
 3. **多模型生态兼容性评测（`benchmarks/multi_model_eval.py`）**：
    - 标准化 5 任务覆盖防幻觉 `PASS`（`T1`）、2L `net_open`（`T2`）、`.evar` 变体漏网（`T3`）、CPL 旋偏修复闭环（`T4`）及 3 重复合致命缺陷修复闭环（`T5`）。
    - **离线确定性基准（`--mode mock`）**：

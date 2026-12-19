@@ -361,6 +361,33 @@ class LiveTruthAssemblyAndExplainZhTests(unittest.TestCase):
             srv.server_close()
             th.join(timeout=2.0)
 
+    def test_live_epcb2_not_discarded_by_complete_zip(self) -> None:
+        full_epcb2_bytes = BOARD_B_EPCB2.read_bytes()
+        pcb_only_text, _fp_secs, _lib_secs = _load_board_b_sections()
+        # Mutate the live PCB section (add a marker ATTR) while zip holds the unmodified complete .epcb2
+        marker_line = '{"type":"ATTR","id":"live_marker_attr","ticket":999999}||{"parentId":"live_test","key":"LiveMarker","value":"YES"}|'
+        live_epcb2 = pcb_only_text + marker_line + "\n"
+
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("project.json", json.dumps({"name": "board_b_zip"}))
+            zf.writestr("pcb/PCB1.epcb2", full_epcb2_bytes)
+        zip_bytes = buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            live_root = Path(tmp) / "live_root"
+            live_root.mkdir()
+            assembled, diag = _assemble_live_truth_project(
+                live_root,
+                epcb2_source=live_epcb2,
+                footprint_sources=None,
+                project_zip_bytes=zip_bytes,
+            )
+            self.assertEqual(diag["mode"], "merged")
+            self.assertEqual(diag["missing_footprints"], 0)
+            merged_epcb2 = (assembled / "pcb" / "PCB1.epcb2").read_text(encoding="utf-8")
+            self.assertIn("live_marker_attr", merged_epcb2)
+
 
 if __name__ == "__main__":
     unittest.main()
