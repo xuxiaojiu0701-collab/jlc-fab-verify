@@ -193,10 +193,11 @@ def assemble_release_bundle(
 =================================================================
 
 1. Double-click `{exe_path.name}` (no Python installation required).
-   It runs silently in the Windows system tray (no black console window) and
-   listens on loopback:
+   It opens a compact dark desktop status window (no browser address bar, no
+   black console window) and listens on loopback:
      http://127.0.0.1:49635/
-   Right-click the FabVerify shield tray icon to open the status dashboard,
+   Closing the window leaves the engine running in the Windows system tray.
+   Right-click the FabVerify shield tray icon to reopen the desktop console,
    launch report.html, copy the local URL, or exit.
 
 2. Open EasyEDA Pro (>= V2.2.0 / V4.1.70+):
@@ -213,8 +214,8 @@ def assemble_release_bundle(
 
 快速上手（中文）
 ----------------
-1. 双击运行 `{exe_path.name}`（无需安装 Python，无黑框，自动静默常驻 Windows 右下角系统托盘并监听 127.0.0.1:49635）。
-   右键托盘盾牌图标可打开状态控制台、双面交互叠图 (report.html)、复制地址或退出。
+1. 双击运行 `{exe_path.name}`（无需安装 Python，无黑框，自动弹出深色独立桌面小窗并监听 127.0.0.1:49635）。
+   关闭小窗后引擎会继续常驻 Windows 右下角系统托盘；右键托盘盾牌图标可重新打开桌面控制台、双面交互叠图 (report.html)、复制地址或退出。
 2. 在嘉立创 EDA 专业版「高级 -> 扩展管理器 -> 导入」安装 `{eext_path.name}`。
 3. 在扩展「配置」中勾选「显示在顶部菜单」与「允许外部交互」。
 4. 打开 PCB -> 顶部菜单 `FabVerify` -> 点击「一键导出并校验当前 PCB」即可一键实检。

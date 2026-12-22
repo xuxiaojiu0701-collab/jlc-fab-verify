@@ -3,12 +3,118 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 import webbrowser
 from pathlib import Path
 from typing import Any, Callable
+
+
+def _is_loopback_http_url(url: str) -> bool:
+    """Return True only for http:// URLs pointing at 127.0.0.1 or localhost."""
+    parsed = urllib.parse.urlparse(str(url or "").strip())
+    return parsed.scheme == "http" and (parsed.hostname or "").lower() in {"127.0.0.1", "localhost"}
+
+
+def find_app_mode_browser() -> str | None:
+    """Locate Edge or Chrome on Windows to launch a chromeless --app desktop window."""
+    if sys.platform != "win32":
+        return None
+
+    pf_x86 = os.environ.get("PROGRAMFILES(X86)") or r"C:\Program Files (x86)"
+    pf = os.environ.get("PROGRAMFILES") or r"C:\Program Files"
+    local_app = os.environ.get("LOCALAPPDATA") or ""
+
+    path_candidates = [
+        shutil.which("msedge"),
+        shutil.which("msedge.exe"),
+        str(Path(pf_x86) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+        str(Path(pf) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+        str(Path(local_app) / "Microsoft" / "Edge" / "Application" / "msedge.exe") if local_app else None,
+        shutil.which("chrome"),
+        shutil.which("chrome.exe"),
+        str(Path(pf) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        str(Path(pf_x86) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        str(Path(local_app) / "Google" / "Chrome" / "Application" / "chrome.exe") if local_app else None,
+    ]
+    for cand in path_candidates:
+        if cand and Path(cand).is_file():
+            return str(cand)
+    return None
+
+
+def build_app_window_command(
+    browser_exe: str,
+    url: str,
+    *,
+    width: int = 480,
+    height: int = 680,
+    profile_dir: Path | None = None,
+) -> list[str]:
+    """Build Chromium --app command flags for a compact chromeless desktop window."""
+    cmd = [
+        str(browser_exe),
+        f"--app={url}",
+        f"--window-size={int(width)},{int(height)}",
+        "--disable-features=Translate",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    if profile_dir is not None:
+        cmd.append(f"--user-data-dir={profile_dir}")
+    return cmd
+
+
+def open_desktop_window(
+    url: str,
+    *,
+    width: int = 480,
+    height: int = 680,
+    fallback_browser: bool = True,
+) -> bool:
+    """Open a loopback HTTP URL in a standalone chromeless desktop mini-window."""
+    if not _is_loopback_http_url(url):
+        return False
+    if sys.platform == "win32":
+        browser_exe = find_app_mode_browser()
+        if browser_exe:
+            profile_dir = (
+                Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir())
+                / "FabVerify"
+                / "app_window_profile"
+            )
+            try:
+                profile_dir.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                profile_dir = None  # type: ignore[assignment]
+            cmd = build_app_window_command(
+                browser_exe,
+                url,
+                width=width,
+                height=height,
+                profile_dir=profile_dir,
+            )
+            try:
+                subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    close_fds=True,
+                )
+                return True
+            except OSError:
+                pass
+    if fallback_browser:
+        try:
+            return bool(webbrowser.open(url))
+        except Exception:
+            return False
+    return False
 
 
 def should_enable_tray(*, invoked_empty_argv: bool, tray_flag: bool | None) -> bool:
@@ -111,6 +217,7 @@ def _run_win32_tray_loop(
     status_url: str,
     report_html_checker: Callable[[], str | None],
     ico_path: Path | None = None,
+    open_on_start: bool = True,
 ) -> int:
     import ctypes
     from ctypes import wintypes
@@ -310,7 +417,7 @@ def _run_win32_tray_loop(
             try:
                 user32.AppendMenuW(menu, mf_string | mf_grayed, 0, f"FabVerify 运行中 ({self.host_port})")
                 user32.AppendMenuW(menu, mf_separator, 0, None)
-                user32.AppendMenuW(menu, mf_string, cmd_open_status, "打开状态控制台 (浏览器)")
+                user32.AppendMenuW(menu, mf_string, cmd_open_status, "打开桌面控制台")
                 user32.AppendMenuW(menu, mf_string, cmd_open_report, "打开双面交互叠图 (report.html)")
                 user32.AppendMenuW(menu, mf_string, cmd_copy_url, "复制本地地址")
                 user32.AppendMenuW(menu, mf_separator, 0, None)
@@ -333,14 +440,17 @@ def _run_win32_tray_loop(
                 user32.DestroyMenu(menu)
 
             if selected == cmd_open_status:
-                webbrowser.open(status_url)
+                open_desktop_window(status_url)
             elif selected == cmd_open_report:
                 target = None
                 try:
                     target = report_html_checker()
                 except Exception:
                     target = None
-                webbrowser.open(target or status_url)
+                if target:
+                    webbrowser.open(target)
+                else:
+                    open_desktop_window(status_url)
             elif selected == cmd_copy_url:
                 copy_text_to_clipboard(status_url)
             elif selected == cmd_exit:
@@ -351,7 +461,7 @@ def _run_win32_tray_loop(
             if msg == wm_trayicon:
                 ev = int(lparam) & 0xFFFF
                 if ev == wm_lbuttondblclk:
-                    webbrowser.open(status_url)
+                    open_desktop_window(status_url)
                     return 0
                 if ev in (wm_rbuttonup, wm_contextmenu):
                     self._show_context_menu(hwnd)
@@ -404,11 +514,15 @@ def _run_win32_tray_loop(
             nid.hIcon = self.hicon
             nid.szTip = f"FabVerify 本地校验引擎 ({status_url})"[:120]
             nid.szInfoTitle = "FabVerify 本地引擎已就绪"[:63]
-            nid.szInfo = f"监听 {status_url}，右键托盘图标可打开控制台或退出。"[:255]
+            nid.szInfo = f"已就绪，监听 {status_url}；关闭控制台窗口后仍常驻右下角托盘。"[:255]
             nid.dwInfoFlags = niif_info
             self.nid = nid
 
             self.icon_added = bool(shell32.Shell_NotifyIconW(nim_add, ctypes.byref(nid)))
+            if open_on_start and os.environ.get("JLC_BRIDGE_NO_WINDOW") != "1" and not os.environ.get("CI"):
+                timer = threading.Timer(0.25, open_desktop_window, args=(status_url,))
+                timer.daemon = True
+                timer.start()
             try:
                 msg = MSG()
                 while True:
@@ -443,6 +557,7 @@ def run_server_with_tray(
     status_url: str,
     report_html_checker: Callable[[], str | None],
     ico_path: Path | None = None,
+    open_on_start: bool = True,
 ) -> int:
     """Serve HTTP in a background thread while hosting a Windows system tray icon."""
     if sys.platform != "win32":
@@ -458,4 +573,5 @@ def run_server_with_tray(
         status_url=status_url,
         report_html_checker=report_html_checker,
         ico_path=ico_path,
+        open_on_start=open_on_start,
     )

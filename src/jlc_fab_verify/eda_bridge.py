@@ -38,7 +38,7 @@ from .agent_report import build_remediation_playbook, classify_finding_root_caus
 from .explain_zh import build_zh_summary, explain_finding_zh
 from .safety import OutputPathConflictError, UnsafeArchiveError, assert_output_dir_isolated, safe_extract_zip
 from .truth_extractor import TruthExtractionError, _find_epcb2_file, _resolve_project_and_meta, list_project_variants
-from .win_tray import run_server_with_tray, should_enable_tray, show_info_messagebox
+from .win_tray import open_desktop_window, run_server_with_tray, should_enable_tray, show_info_messagebox
 
 MM_TO_MIL = 1.0 / 0.0254
 DEFAULT_GATEWAY_PORTS = tuple(range(49620, 49630))
@@ -1038,6 +1038,13 @@ def _is_extension_connected(bridge_state: dict[str, Any]) -> bool:
     return last_ts > 0.0 and (time.monotonic() - last_ts) <= EXTENSION_ACTIVE_TTL_SEC
 
 
+def _mark_eda_seen(bridge_state: dict[str, Any]) -> None:
+    """Record that an EasyEDA Pro extension request reached this bridge instance."""
+    cond: threading.Condition = bridge_state["cond"]
+    with cond:
+        bridge_state["last_eda_request_ts"] = time.monotonic()
+
+
 def _publish_event(
     bridge_state: dict[str, Any],
     event_type: str,
@@ -1706,93 +1713,385 @@ class _BridgeHTTPServer(ThreadingHTTPServer):
 
 
 def _render_bridge_status_html() -> bytes:
-    """Render a zero-CDN local status and setup dashboard served at GET /."""
+    """Render a zero-CDN, pure-Chinese, anti-translate dark desktop dashboard served at GET /."""
+    favicon_svg = (
+        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E"
+        "%3Crect x='2' y='2' width='60' height='60' rx='14' fill='%230b1528' stroke='%2338bdf8' stroke-width='2.5'/%3E"
+        "%3Cpath d='M32 11l18 7.5-2.2 20L32 54 16.2 38.5 14 18.5z' fill='%230f233e' stroke='%2338bdf8' stroke-width='2.5'/%3E"
+        "%3Cpath d='M23 32l6.5 6.8L42 25' fill='none' stroke='%2310b981' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E"
+        "%3C/svg%3E"
+    )
     html = f"""<!DOCTYPE html>
-<html lang="en">
+<html lang="zh-CN" translate="no" class="notranslate">
 <head>
 <meta charset="utf-8"/>
+<meta name="google" content="notranslate"/>
+<meta name="color-scheme" content="dark"/>
+<meta name="theme-color" content="#0b1120"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>jlc-verify-bridge v{__version__}</title>
+<title>FabVerify 本地校验引擎</title>
+<link rel="icon" type="image/svg+xml" href="{favicon_svg}"/>
 <style>
+  :root {{ color-scheme: dark; }}
   * {{ box-sizing: border-box; }}
-  body {{ margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:24px; line-height:1.5; }}
-  .wrap {{ max-width:720px; margin:0 auto; display:flex; flex-direction:column; gap:14px; }}
-  .card {{ background:#131c31; border:1px solid #2c3b55; border-radius:10px; padding:16px 18px; }}
-  .top {{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }}
-  h1 {{ margin:0; font-size:18px; color:#f8fafc; }}
-  .pill {{ display:inline-block; padding:3px 10px; border-radius:999px; font-size:12px; font-weight:600; background:#1e293b; color:#94a3b8; border:1px solid #334155; }}
-  .pill.ok {{ background:#064e3b; color:#6ee7b7; border-color:#10b981; }}
-  .grid {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; margin-top:12px; }}
-  .stat {{ background:#0f172a; border:1px solid #1e293b; border-radius:8px; padding:10px 12px; }}
-  .lbl {{ font-size:11px; color:#94a3b8; text-transform:uppercase; }}
-  .val {{ font-size:15px; font-weight:700; margin-top:3px; color:#7dd3fc; word-break:break-word; }}
-  ol {{ margin:8px 0 0; padding-left:20px; color:#cbd5e1; }}
-  li {{ margin-bottom:6px; }}
-  code {{ background:#0f172a; padding:1px 6px; border-radius:4px; color:#7dd3fc; font-size:12px; }}
+  html, body {{
+    margin: 0;
+    padding: 0;
+    min-height: 100%;
+    background: radial-gradient(circle at top right, #12213d 0%, #0b1120 48%, #070b14 100%);
+    color: #e2e8f0;
+    font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+  }}
+  ::-webkit-scrollbar {{ width: 6px; height: 6px; }}
+  ::-webkit-scrollbar-track {{ background: #0b1120; }}
+  ::-webkit-scrollbar-thumb {{ background: #26354f; border-radius: 999px; }}
+  ::-webkit-scrollbar-thumb:hover {{ background: #38bdf8; }}
+  body {{ padding: 18px 16px 20px; display: flex; justify-content: center; }}
+  .wrap {{ width: 100%; max-width: 500px; display: flex; flex-direction: column; gap: 12px; }}
+  .card {{
+    background: rgba(19, 28, 49, 0.94);
+    border: 1px solid #26354f;
+    border-radius: 12px;
+    padding: 15px 16px;
+    box-shadow: 0 10px 28px rgba(2, 6, 23, 0.42);
+  }}
+  .header-top {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+  }}
+  .brand {{ display: flex; align-items: center; gap: 11px; min-width: 0; }}
+  .brand-icon {{ width: 34px; height: 34px; flex: 0 0 34px; }}
+  h1 {{ margin: 0; font-size: 16px; font-weight: 700; color: #f8fafc; letter-spacing: 0.2px; }}
+  .subtitle {{ font-size: 11.5px; color: #94a3b8; margin-top: 2px; }}
+  .pill {{
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: #17233a;
+    color: #94a3b8;
+    border: 1px solid #334155;
+    white-space: nowrap;
+  }}
+  .pill .dot {{
+    width: 7px;
+    height: 7px;
+    border-radius: 999px;
+    background: #38bdf8;
+    box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55);
+    animation: pulse-ready 2.4s infinite;
+  }}
+  .pill.ready {{ background: rgba(12, 74, 110, 0.45); color: #7dd3fc; border-color: rgba(56, 189, 248, 0.55); }}
+  .pill.ready .dot {{ background: #38bdf8; box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55); animation: pulse-ready 2.4s infinite; }}
+  .pill.ok {{ background: rgba(6, 78, 59, 0.85); color: #6ee7b7; border-color: #10b981; }}
+  .pill.ok .dot {{ background: #10b981; box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65); animation: pulse-ok 2.2s infinite; }}
+  .pill.err {{ background: rgba(127, 29, 29, 0.8); color: #fca5a5; border-color: #ef4444; }}
+  .pill.err .dot {{ background: #ef4444; animation: none; }}
+  @keyframes pulse-ready {{
+    0% {{ box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.48); }}
+    70% {{ box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); }}
+    100% {{ box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }}
+  }}
+  @keyframes pulse-ok {{
+    0% {{ box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.5); }}
+    70% {{ box-shadow: 0 0 0 6px rgba(16, 185, 129, 0); }}
+    100% {{ box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }}
+  }}
+  .grid {{
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 9px;
+    margin-top: 13px;
+  }}
+  .stat {{
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    border-radius: 9px;
+    padding: 9px 11px;
+  }}
+  .lbl {{ font-size: 11px; color: #94a3b8; }}
+  .val {{
+    font-size: 13.5px;
+    font-weight: 700;
+    margin-top: 3px;
+    color: #7dd3fc;
+    word-break: break-all;
+  }}
+  .val.ok {{ color: #34d399; }}
+  .val.warn {{ color: #fbbf24; }}
+  .val.err {{ color: #f87171; }}
+  .val.mono {{ font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }}
+  .actions {{
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }}
+  button {{
+    border: 1px solid transparent;
+    border-radius: 8px;
+    padding: 8px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+  }}
+  .btn-primary {{
+    flex: 1 1 210px;
+    background: #0284c7;
+    color: #f8fafc;
+    border-color: #38bdf8;
+  }}
+  .btn-primary:hover:not(:disabled) {{ background: #0369a1; }}
+  .btn-primary:disabled {{
+    background: #1e293b;
+    color: #64748b;
+    border-color: #334155;
+    cursor: not-allowed;
+  }}
+  .btn-secondary {{
+    flex: 0 0 auto;
+    background: #17233a;
+    color: #cbd5e1;
+    border-color: #334155;
+  }}
+  .btn-secondary:hover {{ background: #1e2e4a; border-color: #475569; color: #f8fafc; }}
+  .guide-title {{
+    font-size: 13.5px;
+    font-weight: 700;
+    color: #f1f5f9;
+    margin: 0 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }}
+  .guide-badge {{
+    display: inline-block;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #38bdf8;
+    background: rgba(2, 132, 199, 0.16);
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    padding: 1px 6px;
+    border-radius: 999px;
+  }}
+  ol {{ margin: 0; padding-left: 19px; color: #cbd5e1; font-size: 12.5px; }}
+  li {{ margin-bottom: 7px; }}
+  li:last-child {{ margin-bottom: 0; }}
+  code {{
+    background: #0f172a;
+    border: 1px solid #1e293b;
+    padding: 1px 5px;
+    border-radius: 4px;
+    color: #7dd3fc;
+    font-size: 11.5px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }}
+  .footer {{
+    font-size: 11.5px;
+    color: #94a3b8;
+    line-height: 1.55;
+    padding: 0 4px;
+    text-align: left;
+  }}
+  .footer strong {{ color: #cbd5e1; font-weight: 600; }}
 </style>
 </head>
-<body>
+<body class="notranslate">
   <div class="wrap">
     <div class="card">
-      <div class="top">
-        <div>
-          <h1>jlc-verify-bridge v{__version__}</h1>
-          <div style="font-size:12px;color:#94a3b8;">Read-Only Companion Bridge for EasyEDA Pro (.eext) &amp; MCP</div>
+      <div class="header-top">
+        <div class="brand">
+          <svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true">
+            <rect x="2" y="2" width="60" height="60" rx="14" fill="#0b1528" stroke="#38bdf8" stroke-width="2.5"/>
+            <path d="M8 20h10l4 4M56 20H46l-4 4M8 44h10l4-4M56 44H46l-4-4" fill="none" stroke="#0e7490" stroke-width="2.2" stroke-linecap="round"/>
+            <path d="M32 11l18 7.5-2.2 20L32 54 16.2 38.5 14 18.5z" fill="#0f233e" stroke="#38bdf8" stroke-width="2.6" stroke-linejoin="round"/>
+            <path d="M23 32l6.5 6.8L42 25" fill="none" stroke="#10b981" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+          <div>
+            <h1>FabVerify 本地校验引擎</h1>
+            <div class="subtitle">嘉立创 EDA 专业版只读制造验证伴侣 · jlc-verify-bridge</div>
+          </div>
         </div>
-        <span id="ext-pill" class="pill">Waiting for EasyEDA Pro</span>
+        <span id="ext-pill" class="pill ready" title="引擎已在本机 127.0.0.1 就绪，可随时在嘉立创 EDA 中一键导出并校验"><span class="dot"></span><span id="ext-pill-text">引擎已就绪 · 待命</span></span>
       </div>
+
       <div class="grid">
-        <div class="stat"><div class="lbl">Bridge Service</div><div id="st-service" class="val">Online</div></div>
-        <div class="stat"><div class="lbl">Report Loaded</div><div id="st-report" class="val">No</div></div>
-        <div class="stat"><div class="lbl">Findings</div><div id="st-findings" class="val">0</div></div>
-        <div class="stat"><div class="lbl">Last Mode / Seq</div><div id="st-mode" class="val">- / 0</div></div>
+        <div class="stat">
+          <div class="lbl">引擎状态</div>
+          <div id="st-service" class="val ok">运行中 · v{__version__}</div>
+        </div>
+        <div class="stat">
+          <div class="lbl">最新体检结果</div>
+          <div id="st-report" class="val">尚未运行</div>
+        </div>
+        <div class="stat">
+          <div class="lbl">校验模式</div>
+          <div id="st-mode" class="val">待命中</div>
+        </div>
+        <div class="stat">
+          <div class="lbl">本机地址</div>
+          <div id="st-addr" class="val mono">127.0.0.1:49635</div>
+        </div>
       </div>
-      <div id="report-link-wrap" style="margin-top:10px;display:none;font-size:12px;">
-        <a href="/report.html" style="color:#38bdf8;text-decoration:none;font-weight:600;">Open Interactive report.html (same-origin loopback viewer) &rarr;</a>
+
+      <div class="actions">
+        <button id="btn-open-report" class="btn-primary" type="button" disabled>打开双面交互叠图 (report.html)</button>
+        <button id="btn-copy-addr" class="btn-secondary" type="button">复制本机地址</button>
       </div>
     </div>
+
     <div class="card">
-      <strong>EasyEDA Pro 快速上手（Quick Setup）</strong>
+      <div class="guide-title">
+        <span>3 步出《出厂签收体检单》</span>
+        <span class="guide-badge">新手指南</span>
+      </div>
       <ol>
-        <li>在嘉立创 EDA 专业版扩展广场搜索 <code>FabVerify 制造验证助手</code> 安装，或通过 <code>高级 -&gt; 扩展管理器 -&gt; 导入</code> 选择 <code>jlc-fab-verify-inspector.eext</code>。</li>
-        <li>打开扩展 <code>配置 (Configure)</code>，务必勾选 <code>显示在顶部菜单</code> 与 <code>允许外部交互</code>。</li>
-        <li>打开任意 PCB -&gt; 顶部菜单 <code>FabVerify</code> -&gt; 点击 <code>一键导出并校验当前 PCB</code> 查看《出厂签收体检单》与双面交互叠图。</li>
+        <li>在嘉立创 EDA 专业版扩展广场搜索 <code>FabVerify 制造验证助手</code> 安装（或通过 <code>高级 → 扩展管理器 → 导入</code> 安装 <code>.eext</code>）。</li>
+        <li>打开扩展 <code>配置</code>，务必勾选 <code>显示在顶部菜单</code> 与 <code>允许外部交互</code>。</li>
+        <li>打开任意 PCB → 顶部菜单 <code>FabVerify</code> → 点击 <code>一键导出并校验当前 PCB</code>，即可查看《出厂签收体检单》与双面铜皮叠图。</li>
       </ol>
-      <div style="margin-top:8px;font-size:12px;color:#94a3b8;">100% 本地回环运行（<code>127.0.0.1</code>），绝不上传工程源码；校验期间请保持此窗口开启。</div>
+    </div>
+
+    <div class="footer">
+      <strong>隐私与常驻说明：</strong>100% 本机回环运行（<code>127.0.0.1</code>），绝不上传任何工程文件。关闭此窗口后引擎将继续常驻右下角托盘；如需退出请右键托盘盾牌图标。
     </div>
   </div>
+
   <script>
   (function() {{
     "use strict";
-    const extPill = document.getElementById("ext-pill");
-    const stService = document.getElementById("st-service");
-    const stReport = document.getElementById("st-report");
-    const stFindings = document.getElementById("st-findings");
-    const stMode = document.getElementById("st-mode");
-    async function refresh() {{
+    var MODE_LABELS = {{
+      verify_live: "一键实检",
+      verify: "外部生产包",
+      mcp_push: "AI 联动推送",
+      static: "离线报告"
+    }};
+    var extPill = document.getElementById("ext-pill");
+    var extPillText = document.getElementById("ext-pill-text");
+    var stService = document.getElementById("st-service");
+    var stReport = document.getElementById("st-report");
+    var stMode = document.getElementById("st-mode");
+    var stAddr = document.getElementById("st-addr");
+    var btnOpenReport = document.getElementById("btn-open-report");
+    var btnCopyAddr = document.getElementById("btn-copy-addr");
+    var copyTimer = null;
+
+    if (stAddr) {{
+      stAddr.textContent = window.location.host || "127.0.0.1:49635";
+    }}
+
+    function copyFallback(text) {{
+      var ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "readonly");
+      ta.style.position = "fixed";
+      ta.style.left = "-9999px";
+      document.body.appendChild(ta);
+      ta.select();
       try {{
-        const resp = await fetch("/health?probe_gateway=0", {{ cache: "no-store" }});
-        if (!resp.ok) throw new Error("HTTP " + resp.status);
-        const data = await resp.json();
-        stService.textContent = "Online (v" + String(data.version || "{__version__}") + ")";
-        stReport.textContent = data.report_loaded ? "Yes" : "No";
-        stFindings.textContent = String(data.finding_count || 0);
-        stMode.textContent = String(data.last_run_mode || "-") + " / " + String(data.event_seq || 0);
-        const repWrap = document.getElementById("report-link-wrap");
-        if (repWrap) repWrap.style.display = data.report_loaded ? "block" : "none";
-        if (data.extension_connected) {{
-          extPill.textContent = "Connected (.eext)";
-          extPill.className = "pill ok";
-        }} else {{
-          extPill.textContent = "Waiting for EasyEDA Pro";
-          extPill.className = "pill";
-        }}
-      }} catch (_err) {{
-        stService.textContent = "Disconnected";
-        extPill.textContent = "Offline";
-        extPill.className = "pill";
+        document.execCommand("copy");
+      }} finally {{
+        document.body.removeChild(ta);
       }}
     }}
+
+    if (btnCopyAddr) {{
+      btnCopyAddr.addEventListener("click", function() {{
+        var origin = window.location.origin || ("http://" + (window.location.host || "127.0.0.1:49635"));
+        var done = function() {{
+          btnCopyAddr.textContent = "已复制 ✓";
+          if (copyTimer) clearTimeout(copyTimer);
+          copyTimer = setTimeout(function() {{
+            btnCopyAddr.textContent = "复制本机地址";
+          }}, 1800);
+        }};
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {{
+          navigator.clipboard.writeText(origin).then(done, function() {{
+            copyFallback(origin);
+            done();
+          }});
+        }} else {{
+          copyFallback(origin);
+          done();
+        }}
+      }});
+    }}
+
+    if (btnOpenReport) {{
+      btnOpenReport.addEventListener("click", function() {{
+        if (btnOpenReport.disabled) return;
+        fetch("/open-report", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: "{{}}"
+        }}).then(function(resp) {{
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+        }}).catch(function() {{
+          window.open("/report.html", "_blank", "noopener,noreferrer");
+        }});
+      }});
+    }}
+
+    async function refresh() {{
+      try {{
+        var resp = await fetch("/health?probe_gateway=0", {{ cache: "no-store" }});
+        if (!resp.ok) throw new Error("HTTP " + resp.status);
+        var data = await resp.json();
+        stService.textContent = "运行中 · v" + String(data.version || "{__version__}");
+        stService.className = "val ok";
+
+        var findings = Number(data.finding_count || 0);
+        if (!data.report_loaded) {{
+          stReport.textContent = "尚未运行";
+          stReport.className = "val";
+        }} else if (findings === 0) {{
+          stReport.textContent = "全部通过 (0 偏差)";
+          stReport.className = "val ok";
+        }} else {{
+          stReport.textContent = "发现 " + String(findings) + " 处偏差";
+          stReport.className = "val err";
+        }}
+
+        var modeKey = String(data.last_run_mode || "");
+        stMode.textContent = MODE_LABELS[modeKey] || "待命中";
+
+        if (btnOpenReport) {{
+          btnOpenReport.disabled = !data.report_loaded;
+        }}
+
+        if (data.extension_connected) {{
+          extPillText.textContent = "已连接 · AI 实时联动中";
+          extPill.className = "pill ok";
+          extPill.title = "已开启长轮询心跳，AI 与画布实时高亮定位已生效";
+        }} else if (data.eda_seen || data.report_loaded) {{
+          extPillText.textContent = "已联通嘉立创 EDA";
+          extPill.className = "pill ok";
+          extPill.title = "已收到嘉立创 EDA 校验请求；如需 AI 自动定位画布，可按需开启「连接 AI 联动」";
+        }} else {{
+          extPillText.textContent = "引擎已就绪 · 待命";
+          extPill.className = "pill ready";
+          extPill.title = "引擎已在本机 127.0.0.1 就绪，可随时在嘉立创 EDA 中一键导出并校验";
+        }}
+      }} catch (_err) {{
+        stService.textContent = "已断开";
+        stService.className = "val err";
+        extPillText.textContent = "引擎已断开";
+        extPill.className = "pill err";
+        extPill.title = "无法连接到本地校验引擎，请重新启动 jlc-verify-bridge.exe";
+        if (btnOpenReport) btnOpenReport.disabled = true;
+      }}
+    }}
+
     refresh();
     setInterval(refresh, 3000);
   }})();
@@ -2019,6 +2318,8 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": f"Forbidden Origin {origin!r} for bridge endpoint '{route}'."},
             )
             return
+        if self.headers.get("X-JLC-Fab-Verify") == "1":
+            _mark_eda_seen(self.bridge_state)
         client: EasyEDABridgeClient = self.bridge_state["client"]
         with self.bridge_state["cond"]:
             payload: dict[str, Any] | None = self.bridge_state.get("payload")
@@ -2054,6 +2355,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             probe_gw = str((qs.get("probe_gateway") or ["1"])[0]).strip().lower() not in {"0", "false", "no"}
             with self.bridge_state["cond"]:
                 ext_connected = _is_extension_connected(self.bridge_state)
+                eda_seen = float(self.bridge_state.get("last_eda_request_ts") or 0.0) > 0.0
                 event_seq = int(self.bridge_state.get("event_seq") or 0)
                 report_rev = int(self.bridge_state.get("report_rev") or 0)
                 instance_id = str(self.bridge_state.get("bridge_instance_id") or "")
@@ -2077,6 +2379,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     "report_rev": report_rev,
                     "finding_count": len(loaded["findings"]) if loaded else 0,
                     "extension_connected": ext_connected,
+                    "eda_seen": eda_seen,
                     "event_seq": event_seq,
                     "last_run_mode": last_mode,
                     "gateway": gateway_info,
@@ -2146,7 +2449,9 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             deadline = time.monotonic() + wait_sec
             with cond:
                 if client_tag == "eext":
-                    self.bridge_state["last_extension_poll_ts"] = time.monotonic()
+                    now_ts = time.monotonic()
+                    self.bridge_state["last_extension_poll_ts"] = now_ts
+                    self.bridge_state["last_eda_request_ts"] = now_ts
                 cur_seq = int(self.bridge_state.get("event_seq") or 0)
                 if since > cur_seq:
                     matching = list(self.bridge_state["events"])
@@ -2187,6 +2492,13 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": f"Forbidden Origin {origin!r} for bridge endpoint '{route}'."},
             )
             return
+        if self.headers.get("X-JLC-Fab-Verify") == "1" or route in {
+            "/verify-live",
+            "/verify",
+            "/variants",
+            "/events/ack",
+        }:
+            _mark_eda_seen(self.bridge_state)
         client: EasyEDABridgeClient = self.bridge_state["client"]
         with self.bridge_state["cond"]:
             payload: dict[str, Any] | None = self.bridge_state.get("payload")
@@ -2691,6 +3003,7 @@ def create_bridge_server(
         "events": collections.deque(maxlen=64),
         "acks": {},
         "last_extension_poll_ts": 0.0,
+        "last_eda_request_ts": 0.0,
         "temp_dirs": [],
     }
     handler_cls = partial(_BridgeHTTPHandler, bridge_state=bridge_state)
@@ -2966,15 +3279,13 @@ def main(argv: list[str] | None = None) -> int:
                 if exc.errno == errno.EADDRINUSE or winerr in {10048, 10013}:
                     if use_tray:
                         running_url = f"http://{args.host}:{args.port}/"
-                        try:
-                            webbrowser.open(running_url)
-                        except Exception:
-                            pass
-                        show_info_messagebox(
-                            "FabVerify 本地引擎",
-                            f"FabVerify 本地引擎已在运行中（{running_url}）。\n"
-                            "可在 Windows 右下角任务栏托盘找到图标，已为您打开状态控制台。",
-                        )
+                        opened = open_desktop_window(running_url)
+                        if not opened:
+                            show_info_messagebox(
+                                "FabVerify 本地引擎",
+                                f"FabVerify 本地引擎已在运行中（{running_url}）。\n"
+                                "可在 Windows 右下角任务栏托盘找到图标。",
+                            )
                         return 0
                     print(
                         json.dumps(

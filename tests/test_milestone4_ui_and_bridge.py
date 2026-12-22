@@ -2064,6 +2064,109 @@ const ext = require({ext_js_path});
             with zipfile.ZipFile(eext_out, "r") as zf:
                 self.assertIn("images/demo-live-pass.png", zf.namelist())
 
+    def test_v030_desktop_app_window_and_zh_status_dashboard(self) -> None:
+        from unittest import mock
+
+        from jlc_fab_verify.eda_bridge import _render_bridge_status_html
+        from jlc_fab_verify.win_tray import build_app_window_command, open_desktop_window
+
+        # 1. App-window command flags
+        with tempfile.TemporaryDirectory() as tmp:
+            profile_dir = Path(tmp) / "profile"
+            cmd = build_app_window_command(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                "http://127.0.0.1:49635/",
+                width=480,
+                height=680,
+                profile_dir=profile_dir,
+            )
+            self.assertIn("--app=http://127.0.0.1:49635/", cmd)
+            self.assertIn("--window-size=480,680", cmd)
+            self.assertIn("--disable-features=Translate", cmd)
+            self.assertIn("--no-first-run", cmd)
+            self.assertIn("--no-default-browser-check", cmd)
+            self.assertIn(f"--user-data-dir={profile_dir}", cmd)
+
+        # 2. Loopback-only guard rejects external/LAN URLs without spawning
+        with mock.patch("jlc_fab_verify.win_tray.subprocess.Popen") as mock_popen, mock.patch(
+            "jlc_fab_verify.win_tray.webbrowser.open"
+        ) as mock_wb:
+            self.assertFalse(open_desktop_window("https://evil.example/"))
+            self.assertFalse(open_desktop_window("http://192.168.1.10:49635/"))
+            mock_popen.assert_not_called()
+            mock_wb.assert_not_called()
+
+        # 3. Spawns Edge --app window on loopback URL when browser is available
+        with mock.patch.object(sys, "platform", "win32"), mock.patch(
+            "jlc_fab_verify.win_tray.find_app_mode_browser",
+            return_value=r"C:\Mock\msedge.exe",
+        ), mock.patch("jlc_fab_verify.win_tray.subprocess.Popen") as mock_popen, mock.patch(
+            "jlc_fab_verify.win_tray.webbrowser.open"
+        ) as mock_wb:
+            self.assertTrue(open_desktop_window("http://127.0.0.1:49635/"))
+            mock_popen.assert_called_once()
+            spawned_cmd = mock_popen.call_args.args[0]
+            self.assertEqual(spawned_cmd[0], r"C:\Mock\msedge.exe")
+            self.assertIn("--app=http://127.0.0.1:49635/", spawned_cmd)
+            mock_wb.assert_not_called()
+
+        # 4. Falls back to webbrowser.open when no Edge/Chrome executable is found
+        with mock.patch.object(sys, "platform", "win32"), mock.patch(
+            "jlc_fab_verify.win_tray.find_app_mode_browser",
+            return_value=None,
+        ), mock.patch("jlc_fab_verify.win_tray.webbrowser.open", return_value=True) as mock_wb:
+            self.assertTrue(open_desktop_window("http://127.0.0.1:49635/"))
+            mock_wb.assert_called_once_with("http://127.0.0.1:49635/")
+
+        # 5. Pure-Chinese anti-translate dark dashboard HTML + JS syntax + XSS hygiene
+        html_text = _render_bridge_status_html().decode("utf-8")
+        self.assertIn('<html lang="zh-CN" translate="no" class="notranslate">', html_text)
+        self.assertIn('<meta name="google" content="notranslate"/>', html_text)
+        self.assertIn('<meta name="color-scheme" content="dark"/>', html_text)
+        self.assertIn("jlc-verify-bridge", html_text)
+        self.assertIn("FabVerify 本地校验引擎", html_text)
+        self.assertIn("打开双面交互叠图", html_text)
+        self.assertIn("关闭此窗口后引擎将继续常驻右下角托盘", html_text)
+        self.assertIn("引擎已就绪 · 待命", html_text)
+        self.assertIn("已联通嘉立创 EDA", html_text)
+        self.assertIn("已连接 · AI 实时联动中", html_text)
+        self.assertNotIn("等待嘉立创 EDA 连接", html_text)
+        for old_label in ("Bridge Service", "Report Loaded", "Waiting for EasyEDA Pro", "Quick Setup"):
+            self.assertNotIn(old_label, html_text)
+        inline_js = _extract_last_inline_script(html_text)
+        self.assertNotIn("innerHTML", inline_js)
+        _check_js_syntax(inline_js)
+
+        # 6. /health exposes eda_seen independently from extension_connected
+        srv = create_bridge_server(host="127.0.0.1", port=0, report_path=None)
+        port = srv.server_address[1]
+        th = threading.Thread(target=srv.serve_forever, daemon=True)
+        th.start()
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health?probe_gateway=0", timeout=2.0) as resp:
+                h0 = json.loads(resp.read().decode("utf-8"))
+            self.assertFalse(h0.get("eda_seen"))
+            self.assertFalse(h0.get("extension_connected"))
+
+            req_eda = urllib.request.Request(
+                f"http://127.0.0.1:{port}/health?probe_gateway=0",
+                headers={"X-JLC-Fab-Verify": "1"},
+                method="GET",
+            )
+            with urllib.request.urlopen(req_eda, timeout=2.0) as resp:
+                h1 = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(h1.get("eda_seen"))
+            self.assertFalse(h1.get("extension_connected"))
+
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health?probe_gateway=0", timeout=2.0) as resp:
+                h2 = json.loads(resp.read().decode("utf-8"))
+            self.assertTrue(h2.get("eda_seen"))
+            self.assertFalse(h2.get("extension_connected"))
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            th.join(timeout=2.0)
+
 
 if __name__ == "__main__":
     unittest.main()
