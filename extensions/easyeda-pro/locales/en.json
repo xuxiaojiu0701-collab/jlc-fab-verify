@@ -1,8 +1,8 @@
 {
-  "jlc-fab-verify": "jlc-fab-verify",
-  "jlc-fab-verify 制造验证助手": "jlc-fab-verify Inspector",
-  "jlc-fab-verify Inspector": "jlc-fab-verify Inspector",
-  "嘉立创 EDA 只读生产包验证插件：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标）、外部生产包与 .evar 变体核对、真实铜皮证据放大图与 AI MCP 实时画布联动。": "Read-only EasyEDA Pro PCB inspector: one-click live Gerber/BOM/CPL export verification, external fab package & .evar variant checks, Gerber copper crop viewer, and live AI MCP <-> EDA canvas sync.",
+  "FabVerify": "FabVerify",
+  "FabVerify 制造验证助手": "FabVerify Inspector",
+  "FabVerify Inspector": "FabVerify Inspector",
+  "面向嘉立创 EDA 专业版的只读生产包验证助手：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标），每次生成《出厂签收体检单》与 7 维核验灯条，支持一键打开双面交互叠图、外部 .evar 变体核对与 AI MCP 实时联动。": "Read-only EasyEDA Pro PCB sign-off inspector: one-click live Gerber/BOM/CPL export verification, rich sign-off summary card with 7-check status bar, one-click dual-side interactive copper overlay (report.html), external .evar variant checks, and live AI MCP <-> EDA canvas sync.",
   "一键导出并校验当前 PCB": "One-Click Export & Verify Current PCB",
   "打开制造验证面板...": "Open Verification Inspector...",
   "导入校验报告 JSON...": "Load Findings JSON...",

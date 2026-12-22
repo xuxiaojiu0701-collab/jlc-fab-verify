@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>jlc-fab-verify 制造验证面板</title>
+<title>FabVerify 制造验证面板</title>
 <style>
   * { box-sizing: border-box; }
   body { margin:0; font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; padding:12px; font-size:12px; }
@@ -59,12 +59,49 @@
   .modal { display:none; position:fixed; inset:0; background:rgba(2,6,23,0.88); z-index:99; align-items:center; justify-content:center; padding:16px; }
   .modal.open { display:flex; }
   .modal img { max-width:94vw; max-height:86vh; border-radius:8px; border:1px solid #38bdf8; }
+  .signoff-card { display:none; margin-top:10px; padding:10px 12px; background:linear-gradient(135deg,#0f1c33 0%,#11223b 100%); border:1px solid #2b4466; border-radius:8px; }
+  .signoff-card.visible { display:block; }
+  .signoff-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:8px; }
+  .signoff-title { font-size:12px; font-weight:700; color:#e0f2fe; display:flex; align-items:center; gap:6px; }
+  .signoff-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .btn.accent { background:linear-gradient(90deg,#0284c7,#059669); border-color:#38bdf8; color:#fff; font-weight:600; }
+  .btn.accent:hover { filter:brightness(1.08); }
+  .btn:disabled { opacity:0.48; cursor:not-allowed; }
+  .kpi-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
+  @media (min-width:600px) { .kpi-grid { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+  .kpi-box { background:#0b1426; border:1px solid #1e324f; border-radius:6px; padding:7px 9px; min-width:0; }
+  .kpi-lbl { font-size:10px; color:#94a3b8; margin-bottom:2px; }
+  .kpi-val { font-size:13px; font-weight:700; color:#f8fafc; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .kpi-sub { font-size:10px; color:#7dd3fc; margin-top:2px; line-height:1.35; word-break:break-word; }
+  .kpi-sub.ok { color:#6ee7b7; }
+  .kpi-sub.warn { color:#fcd34d; }
+  .kpi-sub.muted { color:#94a3b8; }
+  .checks-strip { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; }
+  .chk-pill { border:1px solid #334155; border-radius:999px; padding:2px 8px; font-size:10px; font-weight:600; cursor:pointer; background:#0f172a; color:#cbd5e1; }
+  .chk-pill.pass { background:#064e3b; border-color:#10b981; color:#a7f3d0; }
+  .chk-pill.fail { background:#7f1d1d; border-color:#ef4444; color:#fecaca; }
+  .chk-pill.warn { background:#78350f; border-color:#f59e0b; color:#fde68a; }
+  .chk-pill.skipped { background:#1e293b; border-color:#475569; color:#94a3b8; }
+  .chk-pill.active { box-shadow:0 0 0 1px #38bdf8; }
+  .pass-banner { padding:12px; border-radius:8px; background:#052e23; border:1px solid #10b981; color:#d1fae5; line-height:1.5; }
+  .pass-banner strong { color:#6ee7b7; font-size:13px; display:block; margin-bottom:2px; }
+  .guide-card { display:none; margin-top:10px; padding:10px 12px; border-radius:8px; background:linear-gradient(135deg,#1c1917 0%,#172033 100%); border:1px solid #d97706; color:#fef3c7; line-height:1.5; }
+  .guide-card.visible { display:block; }
+  .guide-head { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:6px; }
+  .guide-title { font-size:12px; font-weight:700; color:#fcd34d; }
+  .guide-head-actions { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+  .guide-steps { margin:4px 0 0 18px; padding:0; font-size:11px; color:#e2e8f0; }
+  .guide-steps li { margin-bottom:5px; }
+  .guide-steps li:last-child { margin-bottom:0; }
+  .guide-inline-actions { display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; margin-left:6px; vertical-align:middle; }
+  .guide-code { background:#0f172a; border:1px solid #334155; color:#7dd3fc; padding:1px 5px; border-radius:4px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10px; }
+  a.btn { text-decoration:none; display:inline-flex; align-items:center; }
 </style>
 </head>
 <body>
   <div class="head">
     <div>
-      <div class="title">jlc-fab-verify <span class="ver">v0.2.0</span></div>
+      <div class="title">FabVerify <span class="ver">v0.3.0</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -131,12 +168,39 @@
     <div class="hint">① 导入他人或 CI 生成的 verify_findings.json（不开伴侣也能离线高亮定位）；② 点「复制完整 AI 修复提示词」可直接粘贴给任意大模型指导修改；③ 点右上角「连接 AI 联动」后，外部 MCP AI 助手可实时推送报告并自动缩放定位画布。</div>
   </div>
 
+  <div id="bridge-guide-card" class="guide-card" aria-label="本地伴侣引擎连接指引">
+    <div class="guide-head">
+      <div class="guide-title">未检测到本地校验引擎 (127.0.0.1:49635)</div>
+      <div class="guide-head-actions">
+        <button id="btn-recheck-bridge" class="btn sm primary" type="button">重新检测</button>
+        <button id="btn-dismiss-guide" class="btn sm" type="button">收起</button>
+      </div>
+    </div>
+    <ol class="guide-steps">
+      <li><strong>下载免 Python 伴侣</strong>：获取 <span class="guide-code">jlc-verify-bridge.exe</span>（双击自动常驻右下角系统托盘，100% 本地离线，不上传工程）<span class="guide-inline-actions"><button id="btn-copy-release-url" class="btn sm" type="button">复制 Releases 下载链接</button><a class="btn sm" href="https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest" target="_blank" rel="noopener">打开发布页</a></span></li>
+      <li><strong>或终端启动（Python 环境）</strong>：<span class="guide-code">jlc-verify-bridge serve --port 49635</span><span class="guide-inline-actions"><button id="btn-copy-serve-cmd" class="btn sm" type="button">复制启动命令</button></span></li>
+      <li><strong>确认扩展权限</strong>：在「扩展管理器 → 已安装 → 配置」勾选<strong>显示在顶部菜单</strong>与<strong>允许外部交互</strong>（若仅离线查看 <span class="guide-code">verify_findings.json</span>，可切到「离线 / AI 联动」直接导入，无需伴侣）。</li>
+    </ol>
+  </div>
+
   <div class="controls">
     <button class="btn active sev-btn" data-sev="all" type="button">全部</button>
     <button class="btn sev-btn" data-sev="fatal" type="button">致命 Fatal</button>
     <button class="btn sev-btn" data-sev="error" type="button">错误 Error</button>
     <button class="btn sev-btn" data-sev="warn" type="button">警告 Warn</button>
     <input id="search-input" class="input" type="search" placeholder="按编号、网络、位号过滤..."/>
+  </div>
+
+  <div id="signoff-card" class="signoff-card" aria-label="出厂签收体检单">
+    <div class="signoff-head">
+      <div class="signoff-title">出厂签收体检单</div>
+      <div class="signoff-actions">
+        <button id="btn-open-report-html" class="btn sm accent" type="button" disabled>打开双面交互叠图 (report.html)</button>
+        <button id="btn-quick-copy-ai" class="btn sm" type="button">复制 AI 诊断</button>
+      </div>
+    </div>
+    <div id="signoff-kpis" class="kpi-grid"></div>
+    <div id="signoff-checks" class="checks-strip"></div>
   </div>
 
   <div id="degraded-banner" class="degraded-banner"></div>
@@ -151,6 +215,8 @@
   (function() {
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
+    const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
+    const SERVE_CMD = "jlc-verify-bridge serve --port 49635";
     let bridgeUrl = DEFAULT_BRIDGE;
     let report = null;
     let sevFilter = "all";
@@ -165,24 +231,41 @@
     let lastBridgeInstanceId = "";
     let bridgeDirInitialized = false;
     let syncInFlight = false;
+    let guideDismissed = false;
+    let bridgeOnline = null;
 
     function isSafeCropUrl(u) {
       return typeof u === "string" && /^\/report\/crops\/[A-Za-z0-9._-]+\.png(?:\?v=\d+)?$/.test(u);
     }
 
     const listEl = document.getElementById("findings-list");
+    const signoffCardEl = document.getElementById("signoff-card");
+    const signoffKpisEl = document.getElementById("signoff-kpis");
+    const signoffChecksEl = document.getElementById("signoff-checks");
+    const openReportBtn = document.getElementById("btn-open-report-html");
+    const bridgeGuideCardEl = document.getElementById("bridge-guide-card");
     const degradedBannerEl = document.getElementById("degraded-banner");
     const statusEl = document.getElementById("panel-status");
     const CHECK_NAME_ZH = {
       alignment: "坐标对位",
       outline_layers: "外形与层",
-      drill: "钻孔",
+      drill: "钻孔与槽孔",
       pad_mask: "阻焊开窗",
-      stencil: "钢网",
+      stencil: "钢网开窗",
       cpl: "贴片坐标",
-      bom_cpl: "BOM/贴片清单",
-      connectivity: "网络连通",
+      bom_cpl: "BOM/变体对账",
+      connectivity: "铜皮连通域",
     };
+    const CHECK_ORDER = [
+      "outline_layers",
+      "drill",
+      "pad_mask",
+      "stencil",
+      "cpl",
+      "bom_cpl",
+      "connectivity",
+    ];
+    let checkFilter = "";
     const summaryEl = document.getElementById("summary-line");
     const badgeEl = document.getElementById("status-badge");
     const bridgeBadgeEl = document.getElementById("bridge-badge");
@@ -196,6 +279,25 @@
 
     function setStatus(msg) {
       statusEl.textContent = msg;
+    }
+
+    function isBridgeOfflineError(err) {
+      const msg = String(err && err.message ? err.message : err || "");
+      return /无法连接|伴侣服务|ECONNREFUSED|Failed to fetch|NetworkError|外部交互|49635/i.test(msg);
+    }
+
+    function setBridgeOnline(isOnline, forceShowOnOffline) {
+      bridgeOnline = Boolean(isOnline);
+      if (bridgeOnline) {
+        bridgeGuideCardEl.classList.remove("visible");
+        return;
+      }
+      if (forceShowOnOffline) {
+        guideDismissed = false;
+        bridgeGuideCardEl.classList.add("visible");
+      } else if (!guideDismissed && !report) {
+        bridgeGuideCardEl.classList.add("visible");
+      }
     }
 
     function updateBridgeBadge(state) {
@@ -271,10 +373,17 @@
 
     function normalizeLocal(raw) {
       if (raw && Array.isArray(raw.findings)) {
+        const extra = {};
         if (!Array.isArray(raw.degraded_checks) && raw.summary && Array.isArray(raw.summary.degraded_checks)) {
-          return Object.assign({}, raw, { degraded_checks: raw.summary.degraded_checks });
+          extra.degraded_checks = raw.summary.degraded_checks;
         }
-        return raw;
+        if (raw.runtime_ms === undefined && raw.summary && raw.summary.runtime_ms !== undefined) {
+          extra.runtime_ms = raw.summary.runtime_ms;
+        }
+        if (raw.peak_memory_mb === undefined && raw.summary && raw.summary.peak_memory_mb !== undefined) {
+          extra.peak_memory_mb = raw.summary.peak_memory_mb;
+        }
+        return Object.keys(extra).length > 0 ? Object.assign({}, raw, extra) : raw;
       }
       if (raw && raw.report_type === "jlc_fab_verify_agent_report") {
         const items = [];
@@ -310,6 +419,11 @@
           variant: b.variant || "default",
           layer_count: b.layer_count || 2,
           alignment: alignObj,
+          board_summary: raw.board_summary || null,
+          report_html_available: Boolean(raw.report_html_available),
+          report_html_url: typeof raw.report_html_url === "string" ? raw.report_html_url : null,
+          runtime_ms: raw.runtime_ms !== undefined ? raw.runtime_ms : null,
+          peak_memory_mb: raw.peak_memory_mb !== undefined ? raw.peak_memory_mb : null,
           findings: items,
         };
       }
@@ -329,12 +443,165 @@
       }
     }
 
+    function buildFallbackChecksMatrix(rep) {
+      const degradedSet = new Set(
+        (Array.isArray(rep.degraded_checks) ? rep.degraded_checks : [])
+          .map((dc) => String((dc && dc.check_name) || "").trim())
+          .filter(Boolean)
+      );
+      const allFindings = Array.isArray(rep.findings) ? rep.findings : [];
+      return CHECK_ORDER.map((key) => {
+        const matched = allFindings.filter((f) => String(f.check_type || "") === key);
+        let st = "pass";
+        if (degradedSet.has(key)) {
+          st = "skipped";
+        } else if (matched.some((f) => f.severity === "fatal" || f.severity === "error")) {
+          st = "fail";
+        } else if (matched.some((f) => f.severity === "warn")) {
+          st = "warn";
+        }
+        return {
+          key,
+          label_zh: CHECK_NAME_ZH[key] || key,
+          status: st,
+          count: matched.length,
+        };
+      });
+    }
+
+    function addKpiBox(label, value, sub, subClass) {
+      const box = document.createElement("div");
+      box.className = "kpi-box";
+      const lblEl = document.createElement("div");
+      lblEl.className = "kpi-lbl";
+      lblEl.textContent = label;
+      const valEl = document.createElement("div");
+      valEl.className = "kpi-val";
+      valEl.textContent = value;
+      const subEl = document.createElement("div");
+      subEl.className = "kpi-sub" + (subClass ? " " + subClass : "");
+      subEl.textContent = sub;
+      box.append(lblEl, valEl, subEl);
+      signoffKpisEl.appendChild(box);
+    }
+
+    function renderSignoffCard(rep) {
+      signoffKpisEl.textContent = "";
+      signoffChecksEl.textContent = "";
+      if (!rep) {
+        signoffCardEl.classList.remove("visible");
+        openReportBtn.disabled = true;
+        return;
+      }
+      signoffCardEl.classList.add("visible");
+      const canOpenHtml = Boolean(rep.report_html_available && rep.report_html_url);
+      openReportBtn.disabled = !canOpenHtml;
+      openReportBtn.title = canOpenHtml
+        ? "在默认浏览器中打开完整的暗黑风双面交互铜皮叠图 (report.html)"
+        : "离线导入的 JSON 报告不含 report.html；请使用「一键实检」或「外部生产包」运行校验";
+
+      const bs = rep.board_summary && typeof rep.board_summary === "object" ? rep.board_summary : null;
+      const layerNum = (bs && bs.layer_count) || rep.layer_count || 2;
+      const hasTruthStats = Boolean(bs && (bs.board_size_mm || bs.components || bs.pads_and_drills));
+
+      if (hasTruthStats) {
+        if (bs.board_size_mm) {
+          const sz = bs.board_size_mm;
+          const freeOk = bs.jlc_free_proto_eligible === true;
+          const cutTxt = bs.cutout_count ? (" · 挖槽 " + bs.cutout_count) : "";
+          const freeTxt = freeOk ? "≤100×100mm 免费打样尺寸" : "超出 100×100mm 尺寸";
+          addKpiBox(
+            "板框与工艺",
+            Number(sz.width).toFixed(1) + " × " + Number(sz.height).toFixed(1) + " mm",
+            layerNum + " 层板 · " + freeTxt + cutTxt,
+            freeOk ? "ok" : "warn"
+          );
+        } else {
+          addKpiBox("板框与工艺", layerNum + " 层板", "未获取到板框坐标", "muted");
+        }
+
+        if (bs.components) {
+          const c = bs.components;
+          addKpiBox(
+            "器件与贴片",
+            "BOM " + c.in_bom + " / 总 " + c.total,
+            "顶 " + c.top + " · 底 " + c.bottom + " · DNP " + c.dnp + " · " + (c.smt_sides || ""),
+            c.dnp > 0 ? "warn" : ""
+          );
+        } else {
+          addKpiBox("器件与贴片", "暂无数据", "离线报告不含 BOM 统计", "muted");
+        }
+
+        if (bs.pads_and_drills) {
+          const pd = bs.pads_and_drills;
+          addKpiBox(
+            "钻孔与网络",
+            "过孔 " + pd.via_count + " · PTH " + pd.pth_hole_count,
+            "NPTH " + pd.npth_hole_count + " · G85 槽孔 " + pd.slot_count + " · 网络 " + pd.net_count,
+            ""
+          );
+        } else {
+          addKpiBox("钻孔与网络", "暂无数据", "离线报告不含钻孔统计", "muted");
+        }
+      } else {
+        addKpiBox("板框与工艺", layerNum + " 层板 · " + (rep.variant || "default"), "离线 JSON 模式（不含板级真值统计）", "muted");
+        addKpiBox("器件与贴片", "离线模式", "请通过伴侣服务运行校验以查看完整统计", "muted");
+        addKpiBox("钻孔与网络", "离线模式", "支持画布高亮定位与 AI 提示词复制", "muted");
+      }
+
+      const rmsVal = rep.alignment && rep.alignment.max_residual_mm !== undefined
+        ? Number(rep.alignment.max_residual_mm).toFixed(4) + " mm"
+        : "未提供";
+      const rtVal = (bs && bs.runtime_ms !== undefined && bs.runtime_ms !== null)
+        ? bs.runtime_ms
+        : rep.runtime_ms;
+      const perfSub = (rtVal !== undefined && rtVal !== null && Number.isFinite(Number(rtVal)))
+        ? (layerNum + "L · 耗时 " + Math.round(Number(rtVal)) + " ms")
+        : (layerNum + "L · 变体 " + (rep.variant || "default"));
+      addKpiBox(
+        "配准精度与性能",
+        "残差 " + rmsVal,
+        perfSub,
+        rep.alignment && rep.alignment.passed === false ? "warn" : "ok"
+      );
+
+      const matrix = bs && Array.isArray(bs.checks_matrix) && bs.checks_matrix.length > 0
+        ? bs.checks_matrix
+        : buildFallbackChecksMatrix(rep);
+      const ICONS = { pass: "✓ ", fail: "✕ ", warn: "⚠ ", skipped: "⏭ " };
+      matrix.forEach((item) => {
+        const pill = document.createElement("button");
+        pill.type = "button";
+        const st = String(item.status || "pass");
+        pill.className = "chk-pill " + st + (checkFilter === item.key ? " active" : "");
+        const cntTxt = Number(item.count || 0) > 0 ? (" (" + item.count + ")") : "";
+        pill.textContent = (ICONS[st] || "") + (item.label_zh || item.key) + cntTxt;
+        pill.title = Number(item.count || 0) > 0 ? "点击仅查看此检查项的问题" : "无异常";
+        pill.addEventListener("click", () => {
+          if (checkFilter === item.key) {
+            checkFilter = "";
+          } else if (Number(item.count || 0) > 0) {
+            checkFilter = item.key;
+          } else {
+            checkFilter = "";
+          }
+          render();
+        });
+        signoffChecksEl.appendChild(pill);
+      });
+    }
+
     function render() {
       listEl.textContent = "";
       degradedBannerEl.style.display = "none";
       degradedBannerEl.textContent = "";
-      if (!report) return;
+      if (!report) {
+        renderSignoffCard(null);
+        return;
+      }
+      renderSignoffCard(report);
       const items = (report.findings || []).filter((f) => {
+        if (checkFilter && String(f.check_type || "") !== checkFilter) return false;
         if (sevFilter !== "all" && f.severity !== sevFilter) return false;
         const q = searchFilter.trim().toLowerCase();
         if (!q) return true;
@@ -407,13 +674,24 @@
         " | " + summaryTail;
 
       if (items.length === 0) {
+        if (isPass && !checkFilter) {
+          const box = document.createElement("div");
+          box.className = "pass-banner";
+          const stTitle = document.createElement("strong");
+          stTitle.textContent = fpIncomplete.length > 0
+            ? "基础检查已通过（部分深度检查因缺封装焊盘已跳过）"
+            : "✓ 全链路交叉校验全部通过，未发现制造等价性偏差";
+          const stDesc = document.createElement("div");
+          stDesc.textContent = fpIncomplete.length > 0
+            ? "已运行的外形/贴片/BOM 等基础检查均未发现异常；请在“设计真值路径”选择本地工程目录补全钻孔与铜皮连通域核验。"
+            : "设计真值（.eprj3 / .epcb2）与导出生产包（Gerber / 钻孔 / 阻焊 / 钢网 / BOM / CPL）严格一致，可点击上方「打开双面交互叠图 (report.html)」复核整板铜皮。";
+          box.append(stTitle, stDesc);
+          listEl.appendChild(box);
+          return;
+        }
         const note = document.createElement("div");
         note.className = "meta";
-        note.textContent = isPass
-          ? (fpIncomplete.length > 0
-              ? "已运行的外形/贴片/BOM 等基础检查全部通过；选择本地工程目录后可补全钻孔与铜皮连通检查。"
-              : "全链路交叉校验全部通过，未发现制造偏差。")
-          : "当前筛选条件下暂无匹配的问题。";
+        note.textContent = "当前筛选条件下暂无匹配的问题。";
         listEl.appendChild(note);
         return;
       }
@@ -589,6 +867,7 @@
         lastBridgeReportDir = dirStr;
         bridgeDirInitialized = true;
       }
+      checkFilter = "";
       report = normalizeLocal(raw);
       render();
       setStatus("已加载 " + (report.findings || []).length + " 项结果，点击任意条目可在 PCB 画布高亮定位。");
@@ -677,6 +956,7 @@
         }
 
         const health = await fetchBridgeHealth();
+        setBridgeOnline(Boolean(health && health.ok), false);
         if (health && health.ok && health.report_loaded) {
           const bDir = String(health.report_dir || "");
           const bRev = Number.isFinite(Number(health.report_rev)) ? Number(health.report_rev) : null;
@@ -801,6 +1081,7 @@
         });
         setStatus("已读取 " + names.length + " 个 .evar 装配变体。");
       } catch (err) {
+        if (isBridgeOfflineError(err)) setBridgeOnline(false, true);
         setStatus("读取变体失败: " + String(err));
       }
     });
@@ -826,6 +1107,7 @@
         }, 120000);
         applyReport(res);
       } catch (err) {
+        if (isBridgeOfflineError(err)) setBridgeOnline(false, true);
         setStatus("一键实检失败: " + String(err));
         await syncLastReportFromHost();
       } finally {
@@ -877,6 +1159,7 @@
         }
         applyReport(rep);
       } catch (err) {
+        if (isBridgeOfflineError(err)) setBridgeOnline(false, true);
         setStatus("外部包校验失败: " + String(err));
       } finally {
         btnVerifyExt.disabled = false;
@@ -918,12 +1201,63 @@
             })();
         applyReport(res);
       } catch (err) {
+        if (isBridgeOfflineError(err)) setBridgeOnline(false, true);
         setStatus("同步伴侣服务失败: " + String(err));
       }
     });
 
     document.getElementById("btn-copy-full-ai").addEventListener("click", () => {
       copyText(buildLocalPrompt(null), "已复制完整 AI 修复提示词到剪贴板。");
+    });
+
+    document.getElementById("btn-quick-copy-ai").addEventListener("click", () => {
+      copyText(buildLocalPrompt(null), "已复制完整 AI 诊断提示词到剪贴板。");
+    });
+
+    openReportBtn.addEventListener("click", async () => {
+      if (!report || !report.report_html_available) {
+        setStatus("当前报告不包含交互式 report.html，请通过伴侣服务运行校验。");
+        return;
+      }
+      try {
+        if (hasEdaBus()) {
+          const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.openInteractiveReport", { bridgeUrl });
+          setStatus(res && res.url ? ("已在浏览器打开双面交互叠图：" + res.url) : "已请求打开双面交互叠图。");
+        } else {
+          const targetUrl = bridgeUrl + (report.report_html_url || "/report.html");
+          window.open(targetUrl, "_blank", "noopener");
+          setStatus("已在浏览器打开双面交互叠图：" + targetUrl);
+        }
+      } catch (err) {
+        if (isBridgeOfflineError(err)) setBridgeOnline(false, true);
+        setStatus("打开双面交互叠图失败: " + String(err));
+      }
+    });
+
+    document.getElementById("btn-recheck-bridge").addEventListener("click", async () => {
+      setStatus("正在重新检测本地校验引擎 (127.0.0.1:49635)...");
+      const health = await fetchBridgeHealth();
+      if (health && health.ok) {
+        setBridgeOnline(true, false);
+        setStatus("已检测到本地校验引擎在线 (127.0.0.1:49635)！");
+        await syncLastReportFromHost();
+      } else {
+        setBridgeOnline(false, true);
+        setStatus("仍未检测到本地引擎，请先双击运行 jlc-verify-bridge.exe 并确认已勾选「允许外部交互」。");
+      }
+    });
+
+    document.getElementById("btn-dismiss-guide").addEventListener("click", () => {
+      guideDismissed = true;
+      bridgeGuideCardEl.classList.remove("visible");
+    });
+
+    document.getElementById("btn-copy-release-url").addEventListener("click", () => {
+      copyText(RELEASE_LATEST_URL, "已复制 Releases 下载链接：" + RELEASE_LATEST_URL);
+    });
+
+    document.getElementById("btn-copy-serve-cmd").addEventListener("click", () => {
+      copyText(SERVE_CMD, "已复制启动命令：" + SERVE_CMD);
     });
 
     document.getElementById("btn-toggle-bridge").addEventListener("click", async () => {

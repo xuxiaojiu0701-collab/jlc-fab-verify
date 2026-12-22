@@ -1,11 +1,15 @@
 {
-  "name": "jlc-fab-verify-inspector",
+  "name": "fab-verify-inspector",
   "uuid": "6a6c63666162766572696679696e7370",
-  "displayName": "jlc-fab-verify 制造验证助手",
-  "description": "嘉立创 EDA 只读生产包验证插件：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标）、外部生产包与 .evar 变体核对、真实铜皮证据放大图与 AI MCP 实时画布联动。",
-  "version": "0.2.0",
-  "publisher": "jlc-fab-verify",
+  "displayName": "FabVerify 制造验证助手",
+  "description": "面向嘉立创 EDA 专业版的只读生产包验证助手：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标），每次生成《出厂签收体检单》与 7 维核验灯条，支持一键打开双面交互叠图、外部 .evar 变体核对与 AI MCP 实时联动。",
+  "version": "0.3.0",
+  "publisher": "xuxiaojiu0701",
   "homepage": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify"
+  },
   "bugs": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues",
   "engines": {
     "eda": "^2.2.0"
@@ -23,7 +27,7 @@
     "home": [
       {
         "id": "jlcFabVerifyHomeMenu",
-        "title": "jlc-fab-verify",
+        "title": "FabVerify",
         "menuItems": [
           {
             "id": "jlcFabVerifyOpenPanelHome",
@@ -46,7 +50,7 @@
     "pcb": [
       {
         "id": "jlcFabVerifyPcbMenu",
-        "title": "jlc-fab-verify",
+        "title": "FabVerify",
         "menuItems": [
           {
             "id": "jlcFabVerifyLivePcb",

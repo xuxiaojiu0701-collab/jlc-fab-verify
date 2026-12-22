@@ -441,6 +441,33 @@ globalThis.eda = {{
                     self.assertEqual(resp.status, 200)
                     self.assertIn("text/html", resp.headers.get("Content-Type") or "")
 
+                # /report/findings exposes board_summary and report_html metadata
+                with urllib.request.urlopen(f"http://127.0.0.1:{br_port}/report/findings", timeout=2.0) as resp:
+                    rep_json = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(rep_json.get("report_html_available"))
+                self.assertRegex(str(rep_json.get("report_html_url") or ""), r"^/report\.html(?:\?v=\d+)?$")
+                bs = rep_json.get("board_summary")
+                self.assertIsInstance(bs, dict)
+                self.assertIsInstance(bs.get("checks_matrix"), list)
+                self.assertEqual(len(bs["checks_matrix"]), 7)
+                self.assertIsInstance(bs.get("board_size_mm"), dict)
+                self.assertIsInstance(bs.get("components"), dict)
+                self.assertIsInstance(bs.get("pads_and_drills"), dict)
+
+                # POST /open-report dry_run returns loopback-only URL without opening browser
+                req_open = urllib.request.Request(
+                    f"http://127.0.0.1:{br_port}/open-report",
+                    data=json.dumps({"dry_run": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with urllib.request.urlopen(req_open, timeout=2.0) as resp:
+                    open_res = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(open_res["ok"])
+                self.assertTrue(open_res["dry_run"])
+                self.assertFalse(open_res["opened"])
+                self.assertRegex(open_res["url"], r"^http://127\.0\.0\.1:\d+/report\.html(?:\?v=\d+)?$")
+
                 # /health exposes report_rev & bridge_instance_id
                 self.assertGreaterEqual(int(health.get("report_rev", 0)), 1)
                 self.assertTrue(bool(health.get("bridge_instance_id")))
@@ -513,20 +540,39 @@ globalThis.eda = {{
                         "dist/index.js",
                         "iframe/index.html",
                         "images/logo.png",
+                        "images/demo.gif",
+                        "images/demo-copper-overlay.png",
+                        "images/demo-live-pass.png",
+                        "images/demo-variant-fail.png",
+                        "images/demo-variant-pass.png",
                         "README.md",
+                        "CHANGELOG.md",
                         "locales/en.json",
                         "locales/zh-Hans.json",
                     },
                 )
                 manifest = json.loads(zf.read("extension.json").decode("utf-8"))
-                self.assertEqual(manifest["name"], "jlc-fab-verify-inspector")
+                self.assertEqual(manifest["name"], "fab-verify-inspector")
+                self.assertEqual(manifest["version"], "0.3.0")
+                for field in ("name", "displayName", "publisher"):
+                    self.assertNotIn("jlc", str(manifest.get(field) or "").lower(), f"{field} must not contain 'jlc'")
+                for req_key in ("name", "uuid", "displayName", "description", "version", "license", "repository"):
+                    self.assertTrue(manifest.get(req_key), f"missing {req_key}")
+                changelog_txt = zf.read("CHANGELOG.md").decode("utf-8")
+                self.assertIn("0.3.0", changelog_txt)
                 readme_txt = zf.read("README.md").decode("utf-8")
+                self.assertIn("demo.gif", readme_txt)
+                self.assertIn("demo-copper-overlay.png", readme_txt)
                 self.assertIn("一键导出并校验当前 PCB", readme_txt)
                 self.assertIn("允许外部交互", readme_txt)
                 zh_locale = json.loads(zf.read("locales/zh-Hans.json").decode("utf-8"))
                 self.assertIn("一键导出并校验当前 PCB", zh_locale)
                 png_bytes = zf.read("images/logo.png")
                 self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+                import struct
+                logo_w, logo_h = struct.unpack(">II", png_bytes[16:24])
+                self.assertGreaterEqual(logo_w, 256)
+                self.assertGreaterEqual(logo_h, 256)
 
                 node = shutil.which("node")
                 if node:
@@ -632,6 +678,7 @@ const ext = require({ext_js_path});
   await ext.openVerifyPanel();
   assert.strictEqual(openedFrames.length, 1);
   assert.ok(busServices['jlc_fab_verify.locate']);
+  assert.ok(busServices['jlc_fab_verify.openInteractiveReport']);
 
   const rep1 = await ext.loadFindingsFile(false);
   assert.strictEqual(rep1.source_type, 'verify_findings');
@@ -657,18 +704,28 @@ const ext = require({ext_js_path});
   assert.ok(busPublished.length > topicsBeforeReopen);
   assert.strictEqual(busPublished[busPublished.length - 1][0], 'jlc_fab_verify.reportLoaded');
 
-  // Verify normalizeReportPayload preserves zh_summary, degraded_checks, report_rev, and live_truth_diagnostics
+  // Verify normalizeReportPayload preserves zh_summary, degraded_checks, report_rev, board_summary, report_html_*, and live_truth_diagnostics
   const normBridge = ext.normalizeReportPayload({{
     status: 'pass',
     variant: 'default',
     layer_count: 4,
     report_rev: 7,
+    report_html_available: true,
+    report_html_url: '/report.html?v=7',
+    runtime_ms: 123.4,
+    peak_memory_mb: 88.5,
+    board_summary: {{ layer_count: 4, checks_matrix: [{{ key: 'outline_layers', status: 'pass', count: 0 }}] }},
     zh_summary: '基础检查通过（因缺少封装焊盘，4 项深度检查已跳过）。',
     degraded_checks: [{{ check_name: 'drill', fallback_applied: 'truth_incomplete_footprints' }}],
     live_truth_diagnostics: {{ mode: 'epcb2_only', missing_footprints: 3 }},
     findings: [],
   }});
   assert.strictEqual(normBridge.report_rev, 7);
+  assert.strictEqual(normBridge.report_html_available, true);
+  assert.strictEqual(normBridge.report_html_url, '/report.html?v=7');
+  assert.strictEqual(normBridge.runtime_ms, 123.4);
+  assert.strictEqual(normBridge.peak_memory_mb, 88.5);
+  assert.strictEqual(normBridge.board_summary.layer_count, 4);
   assert.strictEqual(normBridge.zh_summary, '基础检查通过（因缺少封装焊盘，4 项深度检查已跳过）。');
   assert.strictEqual(normBridge.degraded_checks.length, 1);
   assert.strictEqual(normBridge.degraded_checks[0].check_name, 'drill');
@@ -1947,6 +2004,65 @@ const ext = require({ext_js_path});
                     f"STDERR: {proc.stderr.decode('utf-8', errors='replace')}"
                 )
             self.assertTrue(json.loads(proc.stdout.decode("utf-8"))["ok"])
+
+    def test_v030_win_tray_onboarding_card_and_demo_asset(self) -> None:
+        from unittest import mock
+
+        from PIL import Image
+
+        from jlc_fab_verify.win_tray import should_enable_tray
+        from scripts.build_bridge_exe import build_pyinstaller_command
+
+        # 1. should_enable_tray decision matrix on Windows
+        with mock.patch.object(sys, "platform", "win32"):
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("JLC_BRIDGE_NO_TRAY", None)
+                os.environ.pop("CI", None)
+                self.assertTrue(should_enable_tray(invoked_empty_argv=False, tray_flag=True))
+                self.assertFalse(should_enable_tray(invoked_empty_argv=True, tray_flag=False))
+                with mock.patch.object(sys, "frozen", True, create=True):
+                    self.assertTrue(should_enable_tray(invoked_empty_argv=True, tray_flag=None))
+                    self.assertFalse(should_enable_tray(invoked_empty_argv=False, tray_flag=None))
+                with mock.patch.object(sys, "frozen", False, create=True):
+                    self.assertFalse(should_enable_tray(invoked_empty_argv=True, tray_flag=None))
+            with mock.patch.dict(os.environ, {"JLC_BRIDGE_NO_TRAY": "1"}, clear=False):
+                with mock.patch.object(sys, "frozen", True, create=True):
+                    self.assertFalse(should_enable_tray(invoked_empty_argv=True, tray_flag=None))
+
+        # 2. PyInstaller command uses --noconsole, bundles win_tray & .ico asset
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            fake_ico = tmp_root / "jlc-verify-bridge.ico"
+            fake_ico.write_bytes(b"ICO")
+            cmd = build_pyinstaller_command(
+                ROOT_DIR,
+                dist_dir=tmp_root / "dist",
+                build_dir=tmp_root / "build",
+                ico_path=fake_ico,
+            )
+            self.assertIn("--noconsole", cmd)
+            self.assertNotIn("--console", cmd)
+            self.assertIn("jlc_fab_verify.win_tray", cmd)
+            joined = " ".join(cmd)
+            self.assertIn("jlc-verify-bridge.ico", joined)
+
+        # 3. Panel HTML includes bridge offline beginner onboarding card & latest release URL
+        html_text = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('id="bridge-guide-card"', html_text)
+        self.assertIn('id="btn-recheck-bridge"', html_text)
+        self.assertIn("https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest", html_text)
+
+        # 4. Real v0.3.0 demo-live-pass.png is valid PNG and bundled inside .eext
+        demo_pass = EXT_DIR / "images" / "demo-live-pass.png"
+        self.assertTrue(demo_pass.is_file())
+        with Image.open(demo_pass) as im:
+            self.assertGreaterEqual(im.width, 600)
+            self.assertGreaterEqual(im.height, 600)
+        with tempfile.TemporaryDirectory() as tmp:
+            eext_out = Path(tmp) / "test.eext"
+            build_eext_package(EXT_DIR, eext_out)
+            with zipfile.ZipFile(eext_out, "r") as zf:
+                self.assertIn("images/demo-live-pass.png", zf.namelist())
 
 
 if __name__ == "__main__":

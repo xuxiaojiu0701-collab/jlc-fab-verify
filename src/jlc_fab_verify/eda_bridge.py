@@ -21,6 +21,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import webbrowser
 import zipfile
 from collections import Counter
 from functools import partial
@@ -29,13 +30,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Callable
 
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from . import __version__
+from ._resources import resolve_bundled_path
 from .agent_report import build_remediation_playbook, classify_finding_root_cause
 from .explain_zh import build_zh_summary, explain_finding_zh
 from .safety import OutputPathConflictError, UnsafeArchiveError, assert_output_dir_isolated, safe_extract_zip
 from .truth_extractor import TruthExtractionError, _find_epcb2_file, _resolve_project_and_meta, list_project_variants
+from .win_tray import run_server_with_tray, should_enable_tray, show_info_messagebox
 
 MM_TO_MIL = 1.0 / 0.0254
 DEFAULT_GATEWAY_PORTS = tuple(range(49620, 49630))
@@ -317,6 +320,8 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
             "status": "pass" if str(data.get("verdict") or "").upper() == "PASS" else "fail",
             "counts": agent_counts,
             "degraded_checks": [],
+            "runtime_ms": None,
+            "peak_memory_mb": None,
             "zh_summary": build_zh_summary(agent_counts, degraded_checks=[]),
             "findings": findings,
         }
@@ -341,6 +346,8 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
             "status": str(summary.get("status") or ("fail" if findings else "pass")),
             "counts": counts_out,
             "degraded_checks": degraded_checks,
+            "runtime_ms": summary.get("runtime_ms"),
+            "peak_memory_mb": summary.get("peak_memory_mb"),
             "zh_summary": build_zh_summary(counts_out, degraded_checks=degraded_checks),
             "findings": findings,
         }
@@ -487,6 +494,164 @@ def build_ai_fix_prompt(
     return "\n".join(lines)
 
 
+_CHECKS_ORDER_ZH: tuple[tuple[str, str], ...] = (
+    ("outline_layers", "外形与层"),
+    ("drill", "钻孔与槽孔"),
+    ("pad_mask", "阻焊开窗"),
+    ("stencil", "钢网开窗"),
+    ("cpl", "贴片坐标"),
+    ("bom_cpl", "BOM/变体对账"),
+    ("connectivity", "铜皮连通域"),
+)
+
+
+def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> dict[str, Any]:
+    """Build a compact sign-off health summary from report artifacts without altering schema v1.0."""
+    layer_count = int(payload.get("layer_count") or 2)
+    variant = str(payload.get("variant") or "default")
+    degraded_names = {
+        str(dc.get("check_name") or "").strip()
+        for dc in (payload.get("degraded_checks") or [])
+        if isinstance(dc, dict) and dc.get("check_name")
+    }
+    findings = list(payload.get("findings") or [])
+    checks_matrix: list[dict[str, Any]] = []
+    for key, label_zh in _CHECKS_ORDER_ZH:
+        matching = [f for f in findings if str(f.get("check_type") or "") == key]
+        if key in degraded_names:
+            st = "skipped"
+        elif any(str(f.get("severity") or "").lower() in {"fatal", "error"} for f in matching):
+            st = "fail"
+        elif any(str(f.get("severity") or "").lower() == "warn" for f in matching):
+            st = "warn"
+        else:
+            st = "pass"
+        checks_matrix.append(
+            {
+                "key": key,
+                "label_zh": label_zh,
+                "status": st,
+                "count": len(matching),
+            }
+        )
+
+    board_size_mm: dict[str, Any] | None = None
+    jlc_free_proto_eligible: bool | None = None
+    cutout_count: int | None = None
+    components_summary: dict[str, Any] | None = None
+    pads_and_drills: dict[str, Any] | None = None
+    fab_files: dict[str, Any] | None = None
+
+    if report_dir is not None:
+        dt_path = Path(report_dir) / "design_truth.json"
+        if dt_path.is_file():
+            try:
+                dt = json.loads(dt_path.read_text(encoding="utf-8"))
+                if isinstance(dt, dict):
+                    meta = dt.get("meta") if isinstance(dt.get("meta"), dict) else {}
+                    if isinstance(meta.get("layer_count"), int):
+                        layer_count = int(meta["layer_count"])
+                    outline_pts = dt.get("board_outline_mm") or []
+                    if isinstance(outline_pts, list) and len(outline_pts) >= 2:
+                        xs = [float(p[0]) for p in outline_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+                        ys = [float(p[1]) for p in outline_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+                        if xs and ys:
+                            w = max(xs) - min(xs)
+                            h = max(ys) - min(ys)
+                            area_cm2 = (w * h) / 100.0
+                            board_size_mm = {
+                                "width": round(w, 2),
+                                "height": round(h, 2),
+                                "area_cm2": round(area_cm2, 2),
+                            }
+                            jlc_free_proto_eligible = bool(w <= 100.0 and h <= 100.0 and layer_count <= 4)
+                    cutouts = dt.get("cutouts")
+                    cutout_count = len(cutouts) if isinstance(cutouts, list) else 0
+
+                    comps = [c for c in (dt.get("components") or []) if isinstance(c, dict)]
+                    in_bom_comps = [c for c in comps if str(c.get("bom_status") or "") == "in_bom"]
+                    dnp_count = sum(1 for c in comps if str(c.get("bom_status") or "") == "dnp")
+                    non_bom_count = sum(1 for c in comps if str(c.get("bom_status") or "") == "non_bom_mechanical")
+                    top_count = sum(1 for c in in_bom_comps if str(c.get("side") or "") == "top")
+                    bottom_count = sum(1 for c in in_bom_comps if str(c.get("side") or "") == "bottom")
+                    uniq_fps = {str(c.get("footprint_norm") or "").strip() for c in in_bom_comps if c.get("footprint_norm")}
+                    if top_count > 0 and bottom_count > 0:
+                        smt_sides = "双面贴片"
+                    elif top_count > 0:
+                        smt_sides = "仅顶面 (Top)"
+                    elif bottom_count > 0:
+                        smt_sides = "仅底面 (Bottom)"
+                    else:
+                        smt_sides = "无贴片器件"
+                    components_summary = {
+                        "total": len(comps),
+                        "in_bom": len(in_bom_comps),
+                        "dnp": dnp_count,
+                        "non_bom": non_bom_count,
+                        "top": top_count,
+                        "bottom": bottom_count,
+                        "unique_footprints": len(uniq_fps),
+                        "smt_sides": smt_sides,
+                    }
+
+                    pads = [p for p in (dt.get("pads") or []) if isinstance(p, dict)]
+                    vias = dt.get("vias") or []
+                    nets = dt.get("nets") or []
+                    pth_hole_count = sum(
+                        1
+                        for p in pads
+                        if float(p.get("hole_diameter_mm") or 0.0) > 0.0 and bool(p.get("is_plated"))
+                    )
+                    npth_hole_count = sum(
+                        1
+                        for p in pads
+                        if float(p.get("hole_diameter_mm") or 0.0) > 0.0 and not bool(p.get("is_plated"))
+                    )
+                    slot_count = sum(1 for p in pads if float(p.get("slot_length_mm") or 0.0) > 0.0)
+                    pads_and_drills = {
+                        "pad_count": len(pads),
+                        "via_count": len(vias) if isinstance(vias, list) else 0,
+                        "pth_hole_count": pth_hole_count,
+                        "npth_hole_count": npth_hole_count,
+                        "slot_count": slot_count,
+                        "net_count": len(nets) if isinstance(nets, list) else 0,
+                    }
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                pass
+
+        idx_path = Path(report_dir) / "fab_package_index.json"
+        if idx_path.is_file():
+            try:
+                idx = json.loads(idx_path.read_text(encoding="utf-8"))
+                files = idx.get("files") if isinstance(idx, dict) and isinstance(idx.get("files"), dict) else None
+                if files is not None:
+                    inner = files.get("inner_coppers")
+                    fab_files = {
+                        "has_bom": bool(files.get("bom_file")),
+                        "has_cpl": bool(files.get("cpl_file")),
+                        "inner_copper_count": len(inner) if isinstance(inner, list) else 0,
+                        "has_mask": bool(files.get("top_mask") or files.get("bottom_mask")),
+                        "has_paste": bool(files.get("top_paste") or files.get("bottom_paste")),
+                        "has_drill": bool(files.get("drill_pth") or files.get("drill_npth")),
+                    }
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                pass
+
+    return {
+        "layer_count": layer_count,
+        "variant": variant,
+        "runtime_ms": payload.get("runtime_ms"),
+        "peak_memory_mb": payload.get("peak_memory_mb"),
+        "board_size_mm": board_size_mm,
+        "jlc_free_proto_eligible": jlc_free_proto_eligible,
+        "cutout_count": cutout_count,
+        "components": components_summary,
+        "pads_and_drills": pads_and_drills,
+        "fab_files": fab_files,
+        "checks_matrix": checks_matrix,
+    }
+
+
 def _attach_report_metadata(
     payload: dict[str, Any],
     report_dir: Path | None,
@@ -496,7 +661,7 @@ def _attach_report_metadata(
     report_rev: int | None = None,
     live_truth_diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Attach safe crop URLs, alignment metrics, and copyable AI fix prompts to a normalized report."""
+    """Attach safe crop URLs, alignment metrics, sign-off summary, and copyable AI fix prompts."""
     enriched = dict(payload)
     resolved_dir = Path(report_dir).resolve() if report_dir is not None else None
     crops_dir = (resolved_dir / "crops").resolve() if resolved_dir is not None else None
@@ -509,6 +674,15 @@ def _attach_report_metadata(
         enriched["report_rev"] = int(report_rev)
     if live_truth_diagnostics is not None:
         enriched["live_truth_diagnostics"] = live_truth_diagnostics
+
+    report_html_available = bool(resolved_dir is not None and (resolved_dir / "report.html").is_file())
+    enriched["report_html_available"] = report_html_available
+    enriched["report_html_url"] = (
+        (f"/report.html?v={int(report_rev)}" if report_rev is not None else "/report.html")
+        if report_html_available
+        else None
+    )
+    enriched["board_summary"] = _extract_board_summary(resolved_dir, enriched)
 
     updated_findings: list[dict[str, Any]] = []
     for item in payload.get("findings") or []:
@@ -1578,13 +1752,13 @@ def _render_bridge_status_html() -> bytes:
       </div>
     </div>
     <div class="card">
-      <strong>EasyEDA Pro Quick Setup</strong>
+      <strong>EasyEDA Pro 快速上手（Quick Setup）</strong>
       <ol>
-        <li>Open EasyEDA Pro -&gt; <code>高级 (Advanced) -&gt; 扩展管理器 (Extension Manager) -&gt; 导入 (Import)</code> and select <code>jlc-fab-verify-inspector.eext</code>.</li>
-        <li>Open extension <code>配置 (Configure)</code> and enable <code>显示在顶部菜单</code> and <code>允许外部交互</code>.</li>
-        <li>Open any PCB -&gt; top menu <code>jlc-fab-verify</code> -&gt; click <code>一键导出并校验当前 PCB</code> or <code>开启 / 关闭 AI 实时联动 (:49635)</code>.</li>
+        <li>在嘉立创 EDA 专业版扩展广场搜索 <code>FabVerify 制造验证助手</code> 安装，或通过 <code>高级 -&gt; 扩展管理器 -&gt; 导入</code> 选择 <code>jlc-fab-verify-inspector.eext</code>。</li>
+        <li>打开扩展 <code>配置 (Configure)</code>，务必勾选 <code>显示在顶部菜单</code> 与 <code>允许外部交互</code>。</li>
+        <li>打开任意 PCB -&gt; 顶部菜单 <code>FabVerify</code> -&gt; 点击 <code>一键导出并校验当前 PCB</code> 查看《出厂签收体检单》与双面交互叠图。</li>
       </ol>
-      <div style="margin-top:8px;font-size:12px;color:#94a3b8;">100% local loopback (<code>127.0.0.1</code>); keep this window open while verifying in EasyEDA Pro.</div>
+      <div style="margin-top:8px;font-size:12px;color:#94a3b8;">100% 本地回环运行（<code>127.0.0.1</code>），绝不上传工程源码；校验期间请保持此窗口开启。</div>
     </div>
   </div>
   <script>
@@ -2019,13 +2193,44 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         max_bytes = MAX_LIVE_UPLOAD_BODY_BYTES if route == "/verify-live" else MAX_REQUEST_BODY_BYTES
         body = self._read_json_body(
             max_bytes=max_bytes,
-            allow_empty=(route == "/clear"),
+            allow_empty=(route in {"/clear", "/open-report"}),
             allow_multipart=True,
         )
         if body is None:
             return
 
         dry_run = bool(body.get("dry_run", False))
+        if route == "/open-report":
+            with self.bridge_state["cond"]:
+                rep_dir_str = self.bridge_state.get("report_dir")
+                rep_rev = int(self.bridge_state.get("report_rev") or 0)
+            if not rep_dir_str:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"ok": False, "error": "No report.html available for current verification run."},
+                )
+                return
+            report_html_path = (Path(rep_dir_str) / "report.html").resolve()
+            if report_html_path.parent != Path(rep_dir_str).resolve() or not report_html_path.is_file():
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"ok": False, "error": "No report.html available for current verification run."},
+                )
+                return
+            host_addr, bound_port = self.server.server_address[:2]
+            url = f"http://{host_addr}:{bound_port}/report.html" + (f"?v={rep_rev}" if rep_rev > 0 else "")
+            if dry_run:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {"ok": True, "url": url, "opened": False, "dry_run": True},
+                )
+                return
+            opened = bool(webbrowser.open(url))
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "url": url, "opened": opened, "dry_run": False},
+            )
+            return
         if route == "/clear":
             if not dry_run and _is_extension_connected(self.bridge_state):
                 seq = _publish_event(self.bridge_state, "clear", {})
@@ -2493,19 +2698,48 @@ def create_bridge_server(
 
 
 def ensure_extension_logo(logo_path: Path, *, overwrite: bool = False) -> Path:
-    """Create a crisp 128x128 PNG extension icon if missing or overwrite=True."""
+    """Create a crisp 256x256 PNG extension icon if missing or overwrite=True."""
     if logo_path.is_file() and not overwrite:
         return logo_path
     logo_path.parent.mkdir(parents=True, exist_ok=True)
-    size = 128
-    img = Image.new("RGBA", (size, size), (15, 23, 42, 255))
+    scale = 4
+    base = 128
+    size = base * scale
+    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
-    draw.rounded_rectangle([6, 6, 121, 121], radius=20, fill=(30, 41, 59, 255), outline=(56, 189, 248, 255), width=4)
-    draw.rectangle([24, 28, 104, 100], outline=(234, 179, 8, 255), width=3)
-    draw.ellipse([30, 34, 48, 52], fill=(12, 74, 110, 255), outline=(56, 189, 248, 255), width=3)
-    draw.ellipse([80, 34, 98, 52], fill=(12, 74, 110, 255), outline=(56, 189, 248, 255), width=3)
-    draw.line([(46, 68), (58, 82), (86, 52)], fill=(34, 197, 94, 255), width=7)
-    img.save(logo_path, format="PNG")
+    draw.rounded_rectangle(
+        [4 * scale, 4 * scale, 123 * scale, 123 * scale],
+        radius=26 * scale,
+        fill=(11, 21, 40, 255),
+        outline=(56, 189, 248, 220),
+        width=3 * scale,
+    )
+    # Subtle PCB traces
+    trace_color = (14, 116, 144, 180)
+    draw.line([(16 * scale, 38 * scale), (34 * scale, 38 * scale), (42 * scale, 46 * scale)], fill=trace_color, width=3 * scale, joint="curve")
+    draw.line([(112 * scale, 38 * scale), (94 * scale, 38 * scale), (86 * scale, 46 * scale)], fill=trace_color, width=3 * scale, joint="curve")
+    draw.line([(16 * scale, 84 * scale), (32 * scale, 84 * scale), (42 * scale, 74 * scale)], fill=trace_color, width=3 * scale, joint="curve")
+    draw.line([(112 * scale, 84 * scale), (96 * scale, 84 * scale), (86 * scale, 74 * scale)], fill=trace_color, width=3 * scale, joint="curve")
+    # Shield polygon
+    shield = [
+        (64 * scale, 22 * scale),
+        (98 * scale, 36 * scale),
+        (94 * scale, 74 * scale),
+        (64 * scale, 106 * scale),
+        (34 * scale, 74 * scale),
+        (30 * scale, 36 * scale),
+    ]
+    draw.polygon(shield, fill=(15, 35, 62, 255), outline=(56, 189, 248, 255), width=4 * scale)
+    # Smooth joined checkmark polygon
+    draw.line(
+        [(47 * scale, 63 * scale), (59 * scale, 76 * scale), (82 * scale, 50 * scale)],
+        fill=(16, 185, 129, 255),
+        width=9 * scale,
+        joint="curve",
+    )
+    resample = getattr(Image, "Resampling", Image).LANCZOS
+    out_img = img.resize((256, 256), resample=resample)
+    out_img.save(logo_path, format="PNG")
     return logo_path
 
 
@@ -2589,6 +2823,15 @@ def build_eext_package(extension_dir: Path, out_path: Path) -> Path:
         _write_zip_entry(zf, "dist/index.js", entry_src_path.read_bytes())
         _write_zip_entry(zf, "iframe/index.html", iframe_path.read_bytes())
         _write_zip_entry(zf, "images/logo.png", logo_path.read_bytes())
+        images_dir = ext_dir / "images"
+        if images_dir.is_dir():
+            for img_file in sorted(images_dir.iterdir()):
+                if (
+                    img_file.is_file()
+                    and img_file.name != "logo.png"
+                    and img_file.suffix.lower() in {".png", ".gif", ".jpg", ".jpeg", ".webp"}
+                ):
+                    _write_zip_entry(zf, f"images/{img_file.name}", img_file.read_bytes())
         for doc_name in ("README.md", "CHANGELOG.md", "LICENSE"):
             doc_path = ext_dir / doc_name
             if doc_path.is_file():
@@ -2634,6 +2877,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_srv.add_argument("--host", default="127.0.0.1", help="Loopback bind host (default: 127.0.0.1).")
     p_srv.add_argument("--port", type=int, default=DEFAULT_BRIDGE_PORT, help=f"Loopback port (default: {DEFAULT_BRIDGE_PORT}).")
     p_srv.add_argument("--gateway-url", default=None, help="Explicit loopback EasyEDA Run API Gateway URL.")
+    tray_group = p_srv.add_mutually_exclusive_group()
+    tray_group.add_argument(
+        "--tray",
+        dest="tray",
+        action="store_true",
+        default=None,
+        help="Run silently in the Windows system tray (default when double-clicking standalone .exe).",
+    )
+    tray_group.add_argument(
+        "--no-tray",
+        dest="tray",
+        action="store_false",
+        help="Disable Windows system tray mode and stay attached to console.",
+    )
 
     p_ext = sub.add_parser("build-eext", help="Build deterministic EasyEDA Pro .eext extension archive.")
     p_ext.add_argument(
@@ -2661,6 +2918,7 @@ def _resolve_cli_argv(argv: list[str] | None) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI entrypoint for jlc-verify-bridge."""
+    invoked_empty = (len(sys.argv) <= 1) if argv is None else (len(argv) == 0)
     parser = build_parser()
     args = parser.parse_args(_resolve_cli_argv(argv))
 
@@ -2691,17 +2949,33 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "serve":
+            use_tray = should_enable_tray(
+                invoked_empty_argv=invoked_empty,
+                tray_flag=getattr(args, "tray", None),
+            )
             try:
                 srv = create_bridge_server(
                     report_path=args.report,
                     host=args.host,
                     port=args.port,
                     gateway_url=args.gateway_url,
-                    verbose=True,
+                    verbose=not use_tray,
                 )
             except OSError as exc:
                 winerr = getattr(exc, "winerror", None)
                 if exc.errno == errno.EADDRINUSE or winerr in {10048, 10013}:
+                    if use_tray:
+                        running_url = f"http://{args.host}:{args.port}/"
+                        try:
+                            webbrowser.open(running_url)
+                        except Exception:
+                            pass
+                        show_info_messagebox(
+                            "FabVerify 本地引擎",
+                            f"FabVerify 本地引擎已在运行中（{running_url}）。\n"
+                            "可在 Windows 右下角任务栏托盘找到图标，已为您打开状态控制台。",
+                        )
+                        return 0
                     print(
                         json.dumps(
                             {
@@ -2718,11 +2992,39 @@ def main(argv: list[str] | None = None) -> int:
                     return 2
                 raise
             host_addr, bound_port = srv.server_address[:2]
+            status_url = f"http://{host_addr}:{bound_port}/"
+            if use_tray:
+                try:
+                    ico_candidate = resolve_bundled_path("assets/jlc-verify-bridge.ico")
+                    ico_path: Path | None = ico_candidate if ico_candidate.is_file() else None
+                except FileNotFoundError:
+                    ico_path = None
+
+                def _latest_report_html_url() -> str | None:
+                    bstate = getattr(srv, "bridge_state", None)
+                    if not isinstance(bstate, dict):
+                        return None
+                    lock_obj = bstate.get("lock")
+                    if lock_obj is not None:
+                        with lock_obj:
+                            rep_dir_str = bstate.get("report_dir")
+                    else:
+                        rep_dir_str = bstate.get("report_dir")
+                    if rep_dir_str and (Path(str(rep_dir_str)) / "report.html").is_file():
+                        return f"{status_url}report.html"
+                    return None
+
+                return run_server_with_tray(
+                    srv,
+                    status_url=status_url,
+                    report_html_checker=_latest_report_html_url,
+                    ico_path=ico_path,
+                )
             print(
                 "\n".join(
                     [
                         f"[jlc-verify-bridge] v{__version__} listening on http://{host_addr}:{bound_port}",
-                        f"[jlc-verify-bridge] status UI : http://{host_addr}:{bound_port}/",
+                        f"[jlc-verify-bridge] status UI : {status_url}",
                         "[jlc-verify-bridge] EasyEDA Pro: import jlc-fab-verify-inspector.eext & enable '允许外部交互'",
                         "[jlc-verify-bridge] Keep this window open while verifying. Press Ctrl+C to stop.",
                     ]

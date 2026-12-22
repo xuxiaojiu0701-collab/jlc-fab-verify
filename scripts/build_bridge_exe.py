@@ -54,6 +54,7 @@ BRIDGE_HIDDEN_IMPORTS = (
     "jlc_fab_verify.safety",
     "jlc_fab_verify.truth_extractor",
     "jlc_fab_verify.visualizer",
+    "jlc_fab_verify.win_tray",
 )
 
 EXCLUDED_MODULES = (
@@ -127,7 +128,7 @@ def build_pyinstaller_command(
         "--noconfirm",
         "--clean",
         "--onefile",
-        "--console",
+        "--noconsole",
         "--name",
         "jlc-verify-bridge",
         "--distpath",
@@ -152,6 +153,8 @@ def build_pyinstaller_command(
         if not src_file.is_file():
             raise FileNotFoundError(f"Required config asset missing for PyInstaller bundle: {src_file}")
         cmd.extend(["--add-data", f"{src_file}{sep}{dest_dir}"])
+    if ico_path is not None and ico_path.is_file():
+        cmd.extend(["--add-data", f"{ico_path}{sep}assets"])
 
     for mod in BRIDGE_HIDDEN_IMPORTS:
         cmd.extend(["--hidden-import", mod])
@@ -190,9 +193,11 @@ def assemble_release_bundle(
 =================================================================
 
 1. Double-click `{exe_path.name}` (no Python installation required).
-   It starts the read-only local verification bridge on:
+   It runs silently in the Windows system tray (no black console window) and
+   listens on loopback:
      http://127.0.0.1:49635/
-   Keep the console window open while verifying in EasyEDA Pro.
+   Right-click the FabVerify shield tray icon to open the status dashboard,
+   launch report.html, copy the local URL, or exit.
 
 2. Open EasyEDA Pro (>= V2.2.0 / V4.1.70+):
    - Menu: 高级 (Advanced) -> 扩展管理器 (Extension Manager) -> 导入 (Import)
@@ -201,17 +206,18 @@ def assemble_release_bundle(
        [x] 显示在顶部菜单 (Show in Top Menu)
        [x] 允许外部交互 (Allow External Interaction)
 
-3. Open any PCB -> top menu `jlc-fab-verify`:
+3. Open any PCB -> top menu `FabVerify`:
    - 一键导出并校验当前 PCB (One-Click Export & Verify Current PCB)
-   - 打开制造验证面板... (查看铜皮证据图与 AI 修复提示词)
+   - 打开制造验证面板... (查看《出厂签收体检单》、铜皮证据图与 AI 修复提示词)
    - 开启 / 关闭 AI 实时联动 (:49635) (与 AI MCP 实时双向联动高亮)
 
 快速上手（中文）
 ----------------
-1. 双击运行 `{exe_path.name}`（无需安装 Python，自动监听本机回环地址 127.0.0.1:49635）。
+1. 双击运行 `{exe_path.name}`（无需安装 Python，无黑框，自动静默常驻 Windows 右下角系统托盘并监听 127.0.0.1:49635）。
+   右键托盘盾牌图标可打开状态控制台、双面交互叠图 (report.html)、复制地址或退出。
 2. 在嘉立创 EDA 专业版「高级 -> 扩展管理器 -> 导入」安装 `{eext_path.name}`。
 3. 在扩展「配置」中勾选「显示在顶部菜单」与「允许外部交互」。
-4. 打开 PCB -> 顶部菜单 `jlc-fab-verify` -> 点击「一键导出并校验当前 PCB」即可一键实检。
+4. 打开 PCB -> 顶部菜单 `FabVerify` -> 点击「一键导出并校验当前 PCB」即可一键实检。
 
 Security & Privacy
 ------------------

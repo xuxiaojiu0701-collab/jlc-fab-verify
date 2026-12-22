@@ -4,9 +4,10 @@
 ![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro-.eprj3%20V4.1.70%2B-orange)
+[![JLCEDA Marketplace](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%E6%89%A9%E5%B1%95%E5%B9%BF%E5%9C%BA-FabVerify%20%E5%B7%B2%E4%B8%8A%E6%9E%B6-00b894)](https://jlc-ext.com/item/luciferc/fab-verify-inspector)
 ![Track](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%20AI%E7%94%9F%E6%80%81%E7%83%AD%E8%BA%AB%E8%B5%9B-%E5%B7%A5%E5%85%B7%E7%94%9F%E6%80%81%E8%B5%9B%E9%81%93-red)
 
-> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 参赛赛道：工具生态赛道 ｜ 开源协议：MIT License ｜ 完整量化评测报告见 [docs/EVALUATION_REPORT.md](docs/EVALUATION_REPORT.md)
+> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 参赛赛道：工具生态赛道 ｜ 开源协议：MIT License ｜ [嘉立创 EDA 扩展广场（已上架）](https://jlc-ext.com/item/luciferc/fab-verify-inspector) ｜ [完整量化评测报告](docs/EVALUATION_REPORT.md)
 
 `jlc-fab-verify` 是一款面向嘉立创 EDA 专业版（`.eprj3`）的**纯只读、零 GUI 依赖、100% 确定性**跨源生产包一致性核验引擎。它直接以 `.eprj3` 源工程（`.epcb2` / `.esch2` / `.evar`）为设计意图真值，对导出的 Gerber RS-274X、Excellon 钻孔（含 `G85` 槽孔与负片内电层）、钢网开孔、BOM `.xlsx` 与 UTF-16 CPL 进行反向几何提取、反作弊刚体配准与 1-bit 无抗锯齿光栅连通域重建，在打样与 SMT 贴片下单前拦截致命交付错漏，并通过单文件交互式 `report.html`、EasyEDA Pro 原生扩展（`.eext` + `jlc-verify-bridge`）与原生 MCP Server（`jlc-verify-mcp`）打通人工复检与 AI Agent 闭环修复。
 
@@ -43,7 +44,7 @@ flowchart LR
     FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
     ENG --> CLI["CLI 与无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html 工作台"]
-    ENG --> EDA["EasyEDA Pro 三模式联动 (.eext v0.2.0 + jlc-verify-bridge)"]
+    ENG --> EDA["EasyEDA Pro 三模式联动 (.eext v0.3.0 + jlc-verify-bridge)"]
     ENG --> MCP["AI Agent 闭环 (jlc-verify-mcp + --report-format agent + SKILL.md)"]
 ```
 
@@ -71,9 +72,9 @@ flowchart LR
 | ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | ![Board-B Defect Overlay](docs/assets/board_b_defect_overlay.png) | ![Board-B Defect Crop](docs/assets/board_b_defect_crop.png) |
 
 - **交互式离线 `report.html` 工作台**（[html_report.py](src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 双面 SVG 交互视口内嵌对齐的 1-bit Gerber 铜皮叠图、滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐（含 `Copper`）、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端 `.eext` / Gateway 联动跳转。
-- **EasyEDA Pro 客户端三模式联动**（[eda_bridge.py](src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](extensions/easyeda-pro/README.md)）：
-  - **Mode A — 离线只读 JSON 核查**：零本地服务，在 EasyEDA Pro 导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.2.0`），直接载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
-  - **Mode B — 客户端一键实检与 `.evar` 变体校对**：搭配本地免 Python 单文件 `jlc-verify-bridge.exe`（默认 `http://127.0.0.1:49635/` 状态面板），在 EasyEDA Pro 顶部菜单点击 **一键导出并校验当前 PCB** 即刻只读导出 Gerber/BOM/CPL 实检，或在 **打开制造验证面板...** 中选择外部工程/变体压缩包运行全量校验、预览高清铜皮裁剪图并一键 **复制 AI 修复提示词**。
+- **EasyEDA Pro 客户端三模式联动**（[eda_bridge.py](src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](extensions/easyeda-pro/README.md)、[扩展广场直达](https://jlc-ext.com/item/luciferc/fab-verify-inspector)）：
+  - **Mode A — 离线只读 JSON 核查**：零本地服务，在 EasyEDA Pro 扩展广场搜索 **FabVerify 制造验证助手** 或导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.3.0`），直接载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
+  - **Mode B — 客户端一键实检、《出厂签收体检单》与 `.evar` 变体校对**：搭配本地免 Python 单文件 `jlc-verify-bridge.exe`（Windows 双击自动无黑框常驻右下角系统托盘，默认 `http://127.0.0.1:49635/` 状态面板），在 EasyEDA Pro 顶部菜单点击 **FabVerify → 一键导出并校验当前 PCB** 即刻生成《出厂签收体检单》（板框尺寸与免费打样尺寸提示、BOM/CPL/DNP 对账、过孔/槽孔统计、7 维核验灯条）并可一键在浏览器打开双面交互叠图 `report.html`。
   - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` 双向闭环**：AI 编程助手调用 `jlc-verify-mcp` 时自动同步结果到活跃网桥，`locate_finding_in_easyeda` 优先经由已连接的 `.eext` 实时高亮居中画布（离线时回退至 `Run API Gateway` 或确定性只读 JS）。
 
 ---
@@ -170,7 +171,7 @@ PYTHONPATH=src python -m jlc_fab_verify \
 ### 3. EasyEDA Pro 客户端三模式联动与独立发行包
 
 ```bash
-# 1) 构建确定性原生扩展 .eext (v0.2.0) 并在 EasyEDA Pro 扩展管理器导入
+# 1) 构建确定性原生扩展 .eext (v0.3.0) 并在 EasyEDA Pro 扩展管理器导入
 python scripts/build_eext.py
 # 输出：extensions/easyeda-pro/jlc-fab-verify-inspector.eext
 
@@ -287,7 +288,7 @@ jlc-fab-verify/
 │   ├── MCP_AND_SKILL_GUIDE.md                # MCP Server 与多客户端挂载指南
 │   └── PHASE0_SPIKE_GUIDE.md                 # 真实工程导出与技术排雷指南
 ├── examples/                                 # 3 套开源参考板（Board-A / Board-B / Board-C）
-├── extensions/easyeda-pro/                   # EasyEDA Pro 原生 .eext 插件源码与打包产物 (v0.2.0)
+├── extensions/easyeda-pro/                   # EasyEDA Pro 原生 .eext 插件源码与打包产物 (v0.3.0)
 ├── schema/v1.0/                              # Schema v1.0 契约、语义不变量与 golden 样例
 ├── scripts/
 │   ├── bridge_exe_entry.py                   # PyInstaller 单文件网桥入口

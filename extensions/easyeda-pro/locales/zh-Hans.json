@@ -1,8 +1,8 @@
 {
-  "jlc-fab-verify": "jlc-fab-verify",
-  "jlc-fab-verify 制造验证助手": "jlc-fab-verify 制造验证助手",
-  "jlc-fab-verify Inspector": "jlc-fab-verify 制造验证助手",
-  "嘉立创 EDA 只读生产包验证插件：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标）、外部生产包与 .evar 变体核对、真实铜皮证据放大图与 AI MCP 实时画布联动。": "嘉立创 EDA 只读生产包验证插件：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标）、外部生产包与 .evar 变体核对、真实铜皮证据放大图与 AI MCP 实时画布联动。",
+  "FabVerify": "FabVerify",
+  "FabVerify 制造验证助手": "FabVerify 制造验证助手",
+  "FabVerify Inspector": "FabVerify 制造验证助手",
+  "面向嘉立创 EDA 专业版的只读生产包验证助手：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标），每次生成《出厂签收体检单》与 7 维核验灯条，支持一键打开双面交互叠图、外部 .evar 变体核对与 AI MCP 实时联动。": "面向嘉立创 EDA 专业版的只读生产包验证助手：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标），每次生成《出厂签收体检单》与 7 维核验灯条，支持一键打开双面交互叠图、外部 .evar 变体核对与 AI MCP 实时联动。",
   "一键导出并校验当前 PCB": "一键导出并校验当前 PCB",
   "打开制造验证面板...": "打开制造验证面板...",
   "导入校验报告 JSON...": "导入校验报告 JSON...",

@@ -22,6 +22,7 @@ var edaEsbuildExportName = (() => {
   const RPC_GET_BRIDGE_STATE = 'jlc_fab_verify.getBridgeState';
   const RPC_POLL_ONCE = 'jlc_fab_verify.pollBridgeOnce';
   const RPC_FETCH_CROP = 'jlc_fab_verify.fetchCropDataUri';
+  const RPC_OPEN_REPORT = 'jlc_fab_verify.openInteractiveReport';
   const TOPIC_REPORT_LOADED = 'jlc_fab_verify.reportLoaded';
   const TOPIC_BRIDGE_STATE = 'jlc_fab_verify.bridgeState';
   const TOPIC_BRIDGE_EVENT = 'jlc_fab_verify.bridgeEvent';
@@ -176,6 +177,11 @@ var edaEsbuildExportName = (() => {
         layer_count: Number(board.layer_count || 2),
         degraded_checks: Array.isArray(rawJson.degraded_checks) ? rawJson.degraded_checks : [],
         zh_summary: typeof rawJson.zh_summary === 'string' ? rawJson.zh_summary : '',
+        board_summary: rawJson.board_summary && typeof rawJson.board_summary === 'object' ? rawJson.board_summary : null,
+        report_html_available: Boolean(rawJson.report_html_available),
+        report_html_url: typeof rawJson.report_html_url === 'string' ? rawJson.report_html_url : null,
+        runtime_ms: Number.isFinite(Number(rawJson.runtime_ms)) ? Number(rawJson.runtime_ms) : null,
+        peak_memory_mb: Number.isFinite(Number(rawJson.peak_memory_mb)) ? Number(rawJson.peak_memory_mb) : null,
         counts: rawJson.counts || { fatal: 0, error: 0, warn: 0, total: items.length },
         findings: items,
       };
@@ -188,6 +194,12 @@ var edaEsbuildExportName = (() => {
         copy.mil_geometry = f.mil_geometry || findingToMilGeometry(f);
         return copy;
       });
+      const runtimeVal = rawJson.runtime_ms !== undefined && rawJson.runtime_ms !== null
+        ? rawJson.runtime_ms
+        : summary.runtime_ms;
+      const peakMemVal = rawJson.peak_memory_mb !== undefined && rawJson.peak_memory_mb !== null
+        ? rawJson.peak_memory_mb
+        : summary.peak_memory_mb;
       return {
         source_type: rawJson.source_type || 'verify_findings',
         source_mode: rawJson.source_mode || 'static',
@@ -203,6 +215,11 @@ var edaEsbuildExportName = (() => {
           : (Array.isArray(summary.degraded_checks) ? summary.degraded_checks : []),
         zh_summary: typeof rawJson.zh_summary === 'string' ? rawJson.zh_summary : '',
         live_truth_diagnostics: rawJson.live_truth_diagnostics || null,
+        board_summary: rawJson.board_summary && typeof rawJson.board_summary === 'object' ? rawJson.board_summary : null,
+        report_html_available: Boolean(rawJson.report_html_available),
+        report_html_url: typeof rawJson.report_html_url === 'string' ? rawJson.report_html_url : null,
+        runtime_ms: Number.isFinite(Number(runtimeVal)) ? Number(runtimeVal) : null,
+        peak_memory_mb: Number.isFinite(Number(peakMemVal)) ? Number(peakMemVal) : null,
         counts: Object.assign(
           { fatal: 0, error: 0, warn: 0, total: items.length },
           summary.counts_by_severity || rawJson.counts || {}
@@ -239,7 +256,7 @@ var edaEsbuildExportName = (() => {
       res.errors.push('unhighlightAllNets: ' + String(err));
     }
     if (silent !== true) {
-      _toast('jlc-fab-verify：已清除画布校验高亮与指示标记。', 'info', 3);
+      _toast('FabVerify：已清除画布校验高亮与指示标记。', 'info', 3);
     }
     return res;
   }
@@ -359,7 +376,7 @@ var edaEsbuildExportName = (() => {
     }
 
     _toast(
-      'jlc-fab-verify [' + fid + '] ' + checkType + ' @ (' + geom.x_mm + ', ' + geom.y_mm + ') mm',
+      'FabVerify [' + fid + '] ' + checkType + ' @ (' + geom.x_mm + ', ' + geom.y_mm + ') mm',
       'info',
       4
     );
@@ -458,7 +475,7 @@ var edaEsbuildExportName = (() => {
       if (resp.ok === false || status >= 400) {
         if (status >= 500) {
           const err = new Error(
-            '无法连接本地伴侣服务 (' + url + ')，返回空响应 (HTTP ' + status + ')：请先双击运行 jlc-verify-bridge.exe（并保持黑框窗口开启），同时确认扩展配置已勾选「允许外部交互」。'
+            '无法连接本地伴侣服务 (' + url + ')，返回空响应 (HTTP ' + status + ')：请先双击运行 jlc-verify-bridge.exe（双击后自动常驻右下角系统托盘），同时确认扩展配置已勾选「允许外部交互」。'
           );
           err.httpStatus = status;
           err.isEmptyServerError = true;
@@ -491,7 +508,7 @@ var edaEsbuildExportName = (() => {
     if (resp.ok === false || status >= 400) {
       if (status >= 500 && (!text || !text.trim())) {
         const err = new Error(
-          '无法连接本地伴侣服务 (' + url + ')，返回空响应 (HTTP ' + status + ')：请先双击运行 jlc-verify-bridge.exe（并保持黑框窗口开启），同时确认扩展配置已勾选「允许外部交互」。'
+          '无法连接本地伴侣服务 (' + url + ')，返回空响应 (HTTP ' + status + ')：请先双击运行 jlc-verify-bridge.exe（双击后自动常驻右下角系统托盘），同时确认扩展配置已勾选「允许外部交互」。'
         );
         err.httpStatus = status;
         err.isEmptyServerError = true;
@@ -906,7 +923,7 @@ var edaEsbuildExportName = (() => {
       typeof options === 'object' &&
       (options._fromRpc || options.bridgeUrl || options.bridge_url || options.autoOpenPanel === false || options.projectPath || options.project_path)
     );
-    _toast('jlc-fab-verify：正在导出当前 PCB 生产文件并执行本地校验...', 'info', 4);
+    _toast('FabVerify：正在导出当前 PCB 生产文件并执行本地校验...', 'info', 4);
     try {
       const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
       const bundle = await exportLiveBundle(opts);
@@ -920,11 +937,11 @@ var edaEsbuildExportName = (() => {
         (dc) => String((dc && dc.fallback_applied) || '').includes('truth_incomplete_footprints')
       );
       if (normalized.status === 'pass' && hasIncompleteFp) {
-        _toast('jlc-fab-verify：基础检查通过（缺少封装焊盘，部分检查已跳过，请在面板选择工程目录）。', 'warn', 6);
+        _toast('FabVerify：基础检查通过（缺少封装焊盘，部分检查已跳过，请在面板选择工程目录）。', 'warn', 6);
       } else if (normalized.status === 'pass') {
-        _toast('jlc-fab-verify：当前 PCB 一键实检通过（0 项制造偏差）。', 'success', 5);
+        _toast('FabVerify：当前 PCB 一键实检通过（0 项制造偏差）。', 'success', 5);
       } else {
-        _toast('jlc-fab-verify：检出 ' + count + ' 项制造偏差，请在验证面板查看铜皮证据图。', 'warn', 6);
+        _toast('FabVerify：检出 ' + count + ' 项制造偏差，请在验证面板查看铜皮证据图。', 'warn', 6);
       }
       if (opts.autoOpenPanel !== false) {
         await openVerifyPanel();
@@ -932,7 +949,7 @@ var edaEsbuildExportName = (() => {
       return normalized;
     } catch (err) {
       const msg = String(err && err.message ? err.message : err);
-      _toast('jlc-fab-verify 实检失败：' + msg, 'error', 8);
+      _toast('FabVerify 实检失败：' + msg, 'error', 8);
       if (isProgrammatic) {
         throw err;
       }
@@ -975,6 +992,14 @@ var edaEsbuildExportName = (() => {
   async function getBridgeHealth(bridgeUrl) {
     const baseUrl = _normalizeBridgeUrl(bridgeUrl);
     return await _bridgeFetchJson(baseUrl + '/health?probe_gateway=0', { method: 'GET' });
+  }
+
+  async function openInteractiveReport(opts) {
+    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
+    return await _bridgeFetchJson(bridgeUrl + '/open-report', {
+      method: 'POST',
+      body: {},
+    });
   }
 
   async function pollBridgeEventsOnce(bridgeUrl, waitSec, signal) {
@@ -1096,11 +1121,11 @@ var edaEsbuildExportName = (() => {
     try {
       if (bridgeLoopRunning) {
         const state = stopBridgeEventLoop();
-        _toast('jlc-fab-verify：AI 实时联动已关闭。', 'info', 3);
+        _toast('FabVerify：AI 实时联动已关闭。', 'info', 3);
         return state;
       }
       const state = startBridgeEventLoop(bridgeUrl);
-      _toast('jlc-fab-verify：已开启 AI 实时联动（' + activeBridgeUrl + '）。', 'info', 3);
+      _toast('FabVerify：已开启 AI 实时联动（' + activeBridgeUrl + '）。', 'info', 3);
       return state;
     } catch (err) {
       const msg = String(err && err.message ? err.message : err);
@@ -1129,6 +1154,7 @@ var edaEsbuildExportName = (() => {
     eda.sys_MessageBus.rpcService(RPC_SYNC_BRIDGE, async (opts) => syncFromBridge(opts && opts.bridgeUrl));
     eda.sys_MessageBus.rpcService(RPC_GET_BRIDGE_HEALTH, async (opts) => getBridgeHealth(opts && opts.bridgeUrl));
     eda.sys_MessageBus.rpcService(RPC_FETCH_CROP, async (opts) => fetchCropDataUri(opts));
+    eda.sys_MessageBus.rpcService(RPC_OPEN_REPORT, async (opts) => openInteractiveReport(opts));
     eda.sys_MessageBus.rpcService(RPC_TOGGLE_BRIDGE, async (opts) => toggleBridgeLink(opts && opts.bridgeUrl));
     eda.sys_MessageBus.rpcService(RPC_GET_BRIDGE_STATE, async () => getBridgeState());
     eda.sys_MessageBus.rpcService(RPC_POLL_ONCE, async (opts) =>
@@ -1142,11 +1168,11 @@ var edaEsbuildExportName = (() => {
       if (typeof eda !== 'undefined' && eda.sys_IFrame && typeof eda.sys_IFrame.openIFrame === 'function') {
         const opened = await eda.sys_IFrame.openIFrame(
           '/iframe/index.html',
-          620,
-          780,
+          680,
+          820,
           PANEL_ID,
           {
-            title: 'jlc-fab-verify 制造验证面板',
+            title: 'FabVerify 制造验证面板',
             maximizeButton: true,
             minimizeButton: true,
           }
@@ -1182,7 +1208,7 @@ var edaEsbuildExportName = (() => {
       const parsed = JSON.parse(text);
       const normalized = _publishLoadedReport(parsed);
       const count = Array.isArray(normalized.findings) ? normalized.findings.length : 0;
-      _toast('jlc-fab-verify：已导入校验报告（共 ' + count + ' 项问题）。', 'success', 4);
+      _toast('FabVerify：已导入校验报告（共 ' + count + ' 项问题）。', 'success', 4);
       if (autoOpenPanel !== false) {
         await openVerifyPanel();
       }
@@ -1219,6 +1245,7 @@ var edaEsbuildExportName = (() => {
     syncFromBridge,
     getBridgeHealth,
     fetchCropDataUri,
+    openInteractiveReport,
     pollBridgeEventsOnce,
     startBridgeEventLoop,
     stopBridgeEventLoop,
