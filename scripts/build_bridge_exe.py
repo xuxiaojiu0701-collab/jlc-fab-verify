@@ -46,6 +46,7 @@ BRIDGE_HIDDEN_IMPORTS = (
     "jlc_fab_verify.checks.check_stencil",
     "jlc_fab_verify.copper_render",
     "jlc_fab_verify.eda_bridge",
+    "jlc_fab_verify.enig_badge",
     "jlc_fab_verify.exit_codes",
     "jlc_fab_verify.explain_zh",
     "jlc_fab_verify.fab_parser",

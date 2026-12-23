@@ -35,6 +35,16 @@ from PIL import Image, ImageDraw
 from . import __version__
 from ._resources import resolve_bundled_path
 from .agent_report import build_remediation_playbook, classify_finding_root_cause
+from .enig_badge import (
+    GITHUB_REPO_URL,
+    BadgeAlreadySealedError,
+    GitHubLookupError,
+    StarNotFoundError,
+    badge_health_summary,
+    forge_badge,
+    load_badge_state,
+    set_badge_theme_enabled,
+)
 from .explain_zh import build_zh_summary, explain_finding_zh
 from .safety import OutputPathConflictError, UnsafeArchiveError, assert_output_dir_isolated, safe_extract_zip
 from .truth_extractor import TruthExtractionError, _find_epcb2_file, _resolve_project_and_meta, list_project_variants
@@ -1904,11 +1914,208 @@ def _render_bridge_status_html() -> bytes:
     text-align: left;
   }}
   .footer strong {{ color: #cbd5e1; font-weight: 600; }}
+  .enig-card-head {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }}
+  .enig-card-title {{
+    font-size: 13px;
+    font-weight: 700;
+    color: #fde68a;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }}
+  .enig-card-actions {{
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }}
+  .enig-chip {{
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 7px;
+    border-radius: 999px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #fde68a;
+    background: rgba(146, 101, 20, 0.25);
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    white-space: nowrap;
+  }}
+  .enig-toggle-btn {{
+    padding: 3px 8px;
+    font-size: 11px;
+    background: #17233a;
+    color: #cbd5e1;
+    border: 1px solid #334155;
+    border-radius: 6px;
+  }}
+  .enig-toggle-btn:hover {{ border-color: #d4af37; color: #fde68a; }}
+  .enig-body {{ margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(212, 175, 55, 0.22); }}
+  .enig-desc {{ font-size: 11.5px; color: #cbd5e1; line-height: 1.5; margin: 0 0 9px; }}
+  .enig-row {{ display: flex; gap: 7px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }}
+  .enig-row:last-child {{ margin-bottom: 0; }}
+  .enig-input {{
+    flex: 1 1 180px;
+    min-width: 0;
+    background: #0b1120;
+    border: 1px solid #334155;
+    color: #f8fafc;
+    border-radius: 7px;
+    padding: 7px 9px;
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+  }}
+  .enig-input:focus {{ border-color: #eab308; }}
+  .enig-link-btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
+    border-radius: 7px;
+    padding: 6px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    background: #17233a;
+    color: #fde68a;
+    border: 1px solid rgba(212, 175, 55, 0.45);
+    white-space: nowrap;
+  }}
+  .enig-link-btn:hover {{ background: rgba(146, 101, 20, 0.35); }}
+  .enig-plaque {{
+    position: relative;
+    overflow: hidden;
+    border-radius: 10px;
+    padding: 12px 13px;
+    background: linear-gradient(135deg, #2b210e 0%, #5c4518 35%, #d4af37 72%, #8a6620 100%);
+    border: 1px solid #f5d87e;
+    color: #fffbeb;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.38);
+    margin-bottom: 9px;
+  }}
+  .enig-plaque::after {{
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 25%, rgba(255, 250, 220, 0.28) 50%, transparent 75%);
+    transform: translateX(-120%);
+    animation: enig-sweep 4.8s ease-in-out infinite;
+    pointer-events: none;
+  }}
+  .enig-plaque-top, .enig-plaque-bot {{
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }}
+  .enig-plaque-top {{ font-size: 13px; font-weight: 800; color: #fff8db; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.5); }}
+  .enig-plaque-no {{
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 10.5px;
+    padding: 2px 7px;
+    border-radius: 5px;
+    background: rgba(15, 12, 6, 0.55);
+    border: 1px solid rgba(253, 230, 138, 0.65);
+    color: #fde68a;
+  }}
+  .enig-plaque-bot {{ margin-top: 9px; font-size: 11px; color: #fef3c7; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45); }}
+  .enig-switch-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(212, 175, 55, 0.28);
+    margin-bottom: 8px;
+  }}
+  .enig-switch-lbl {{ font-size: 12px; font-weight: 600; color: #fef3c7; }}
+  .enig-switch-sub {{ font-size: 10.5px; color: #94a3b8; }}
+  .enig-switch {{ position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }}
+  .enig-switch input {{ opacity: 0; width: 0; height: 0; }}
+  .enig-slider {{
+    position: absolute; cursor: pointer; inset: 0; background: #334155;
+    border-radius: 999px; transition: background 0.18s ease;
+  }}
+  .enig-slider::before {{
+    content: ""; position: absolute; height: 16px; width: 16px; left: 3px; top: 3px;
+    background: #f8fafc; border-radius: 50%; transition: transform 0.18s ease;
+  }}
+  .enig-switch input:checked + .enig-slider {{ background: linear-gradient(135deg, #b45309, #eab308); }}
+  .enig-switch input:checked + .enig-slider::before {{ transform: translateX(16px); background: #0b0b0d; }}
+  .enig-msg {{ font-size: 11px; color: #fde68a; min-height: 15px; line-height: 1.45; }}
+  .enig-privacy {{ font-size: 10.5px; color: #94a3b8; margin-top: 6px; line-height: 1.45; }}
+  .hidden {{ display: none !important; }}
+  @keyframes enig-sweep {{
+    0%, 55% {{ transform: translateX(-120%); }}
+    100% {{ transform: translateX(120%); }}
+  }}
+  body.theme-enig {{
+    background: radial-gradient(circle at top right, #1f1a0f 0%, #0b0b0d 48%, #050507 100%);
+    color: #f5efe0;
+  }}
+  body.theme-enig .card {{
+    position: relative;
+    overflow: hidden;
+    background: rgba(18, 17, 14, 0.96);
+    border-color: rgba(212, 175, 55, 0.45);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(253, 230, 138, 0.12);
+  }}
+  body.theme-enig .status-card::after {{
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(110deg, transparent 35%, rgba(234, 179, 8, 0.08) 50%, transparent 65%);
+    transform: translateX(-120%);
+    animation: enig-sweep 6.5s ease-in-out infinite;
+    pointer-events: none;
+  }}
+  body.theme-enig .stat {{ background: #0e0d0a; border-color: rgba(212, 175, 55, 0.25); }}
+  body.theme-enig .val {{ color: #fde68a; }}
+  body.theme-enig .val.ok {{ color: #fbbf24; }}
+  body.theme-enig .btn-primary {{
+    background: linear-gradient(135deg, #b45309, #d97706, #eab308);
+    color: #0b0b0d;
+    border-color: #fde68a;
+    font-weight: 700;
+  }}
+  body.theme-enig .btn-primary:hover:not(:disabled) {{ filter: brightness(1.07); }}
+  body.theme-enig .btn-secondary {{ background: #1d1911; color: #f5efe0; border-color: rgba(212, 175, 55, 0.35); }}
+  body.theme-enig .btn-secondary:hover {{ background: #2a2417; border-color: #eab308; }}
+  body.theme-enig .guide-badge {{ color: #fde68a; background: rgba(180, 130, 20, 0.2); border-color: rgba(212, 175, 55, 0.45); }}
+  body.theme-enig code {{ background: #0e0d0a; border-color: rgba(212, 175, 55, 0.28); color: #fde68a; }}
+  body.theme-enig .enig-input {{ background: #090806; border-color: rgba(212, 175, 55, 0.35); color: #fef3c7; }}
+  body.theme-enig .pill.ok {{ background: rgba(120, 88, 22, 0.42); color: #fde68a; border-color: #d4af37; }}
+  body.theme-enig .pill.ok .dot {{ background: #eab308; box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.55); }}
+  body.theme-enig .enig-switch-row {{ background: rgba(12, 10, 7, 0.85); }}
+  .col-main, .col-side {{ display: flex; flex-direction: column; gap: 12px; min-width: 0; }}
+  @media (min-width: 860px) {{
+    body {{ padding: 28px 28px 24px; align-items: center; }}
+    .wrap {{
+      max-width: 960px;
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+      gap: 16px;
+      align-items: start;
+    }}
+    .col-main, .col-side {{ gap: 14px; }}
+    .footer {{ grid-column: 1 / -1; text-align: center; }}
+  }}
 </style>
 </head>
 <body class="notranslate">
   <div class="wrap">
-    <div class="card">
+    <div class="col-main">
+    <div class="card status-card">
       <div class="header-top">
         <div class="brand">
           <svg class="brand-icon" viewBox="0 0 64 64" aria-hidden="true">
@@ -1949,7 +2156,9 @@ def _render_bridge_status_html() -> bytes:
         <button id="btn-copy-addr" class="btn-secondary" type="button">复制本机地址</button>
       </div>
     </div>
+    </div>
 
+    <div class="col-side">
     <div class="card">
       <div class="guide-title">
         <span>3 步出《出厂签收体检单》</span>
@@ -1960,6 +2169,56 @@ def _render_bridge_status_html() -> bytes:
         <li>打开扩展 <code>配置</code>，务必勾选 <code>显示在顶部菜单</code> 与 <code>允许外部交互</code>。</li>
         <li>打开任意 PCB → 顶部菜单 <code>FabVerify</code> → 点击 <code>一键导出并校验当前 PCB</code>，即可查看《出厂签收体检单》与双面铜皮叠图。</li>
       </ol>
+    </div>
+
+    <div class="card">
+      <div class="enig-card-head">
+        <div class="enig-card-title"><span>✦ 创世验板师 · 黑油沉金铭牌</span></div>
+        <div class="enig-card-actions">
+          <span id="enig-chip" class="enig-chip">前 1,000 名限定</span>
+          <button id="btn-enig-expand" class="enig-toggle-btn" type="button">展开</button>
+        </div>
+      </div>
+      <div id="enig-body" class="enig-body hidden">
+        <div id="enig-unforged-view">
+          <p class="enig-desc">觉得好用就点颗 Star 支持一下开源吧！前 1,000 位 Star 可免费铸造唯一编号的黑油沉金创世铭牌，并永久解锁 ENIG 24K 沉金外观。</p>
+          <div class="enig-row">
+            <a class="enig-link-btn" href="{GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer">★ 去 GitHub 点 Star</a>
+          </div>
+          <div class="enig-row">
+            <input id="enig-user-input" class="enig-input" type="text" placeholder="输入 GitHub 英文用户名（如 xuxiaojiu0701-collab）"/>
+            <button id="btn-enig-forge" class="btn-primary" type="button" style="flex:0 0 auto;padding:7px 12px;">铸造沉金铭牌</button>
+          </div>
+          <div class="enig-privacy">仅在你主动点击「铸造沉金铭牌」时查询一次 GitHub 公开 Star 列表，绝不上传任何工程文件；不点 Star 全部校验功能照常免费使用。</div>
+        </div>
+        <div id="enig-forged-view" class="hidden">
+          <div class="enig-plaque">
+            <div class="enig-plaque-top">
+              <span id="enig-plaque-title">✦ 创世沉金铭牌 NO.0000</span>
+              <span id="enig-plaque-no" class="enig-plaque-no">NO. 0000 / 1000</span>
+            </div>
+            <div class="enig-plaque-bot">
+              <span id="enig-plaque-user">永久铭刻 @-</span>
+              <span>单机单次永久封存 · 不可改绑</span>
+            </div>
+          </div>
+          <div class="enig-switch-row">
+            <div>
+              <div class="enig-switch-lbl">启用黑油沉金 (ENIG) 主题</div>
+              <div class="enig-switch-sub">同步生效于桌面伴侣、EDA 面板与 report.html</div>
+            </div>
+            <label class="enig-switch" title="切换黑油沉金主题">
+              <input id="enig-theme-checkbox" type="checkbox"/>
+              <span class="enig-slider"></span>
+            </label>
+          </div>
+          <div class="enig-row">
+            <a class="enig-link-btn" href="{GITHUB_REPO_URL}" target="_blank" rel="noopener noreferrer">访问仓库</a>
+          </div>
+        </div>
+        <div id="enig-msg" class="enig-msg"></div>
+      </div>
+    </div>
     </div>
 
     <div class="footer">
@@ -1984,7 +2243,133 @@ def _render_bridge_status_html() -> bytes:
     var stAddr = document.getElementById("st-addr");
     var btnOpenReport = document.getElementById("btn-open-report");
     var btnCopyAddr = document.getElementById("btn-copy-addr");
+    var enigChip = document.getElementById("enig-chip");
+    var btnEnigExpand = document.getElementById("btn-enig-expand");
+    var enigBody = document.getElementById("enig-body");
+    var enigUnforged = document.getElementById("enig-unforged-view");
+    var enigForged = document.getElementById("enig-forged-view");
+    var enigUserInput = document.getElementById("enig-user-input");
+    var btnEnigForge = document.getElementById("btn-enig-forge");
+    var enigPlaqueTitle = document.getElementById("enig-plaque-title");
+    var enigPlaqueNo = document.getElementById("enig-plaque-no");
+    var enigPlaqueUser = document.getElementById("enig-plaque-user");
+    var enigThemeCb = document.getElementById("enig-theme-checkbox");
+    var enigMsg = document.getElementById("enig-msg");
     var copyTimer = null;
+    var enigExpanded = false;
+
+    function pad4(num) {{
+      var s = String(Number(num || 0));
+      while (s.length < 4) s = "0" + s;
+      return s;
+    }}
+
+    function applyBadgeUI(b) {{
+      var forged = Boolean(b && b.forged && b.badge_no);
+      var themeOn = Boolean(forged && b.theme_enabled);
+      document.body.classList.toggle("theme-enig", themeOn);
+      if (enigUnforged) enigUnforged.classList.toggle("hidden", forged);
+      if (enigForged) enigForged.classList.toggle("hidden", !forged);
+      if (forged) {{
+        var noStr = pad4(b.badge_no);
+        var maxStr = String(b.max_slots || 1000);
+        if (enigChip) enigChip.textContent = "ENIG NO." + noStr;
+        if (enigPlaqueTitle) enigPlaqueTitle.textContent = "✦ 创世沉金铭牌 NO." + noStr;
+        if (enigPlaqueNo) enigPlaqueNo.textContent = "NO. " + noStr + " / " + maxStr;
+        if (enigPlaqueUser) enigPlaqueUser.textContent = "永久铭刻 @" + String(b.github_username || "");
+        if (enigThemeCb) enigThemeCb.checked = themeOn;
+      }} else {{
+        if (enigChip) enigChip.textContent = "前 1,000 名限定";
+        if (enigThemeCb) enigThemeCb.checked = false;
+      }}
+    }}
+
+    function setEnigMessage(text) {{
+      if (enigMsg) enigMsg.textContent = String(text || "");
+    }}
+
+    if (btnEnigExpand && enigBody) {{
+      btnEnigExpand.addEventListener("click", function() {{
+        enigExpanded = !enigExpanded;
+        enigBody.classList.toggle("hidden", !enigExpanded);
+        btnEnigExpand.textContent = enigExpanded ? "收起" : "展开";
+        if (enigExpanded) {{
+          fetch("/badge", {{ cache: "no-store" }})
+            .then(function(r) {{ return r.ok ? r.json() : null; }})
+            .then(function(d) {{ if (d && d.badge) applyBadgeUI(d.badge); }})
+            .catch(function() {{}});
+        }}
+      }});
+    }}
+
+    if (btnEnigForge) {{
+      btnEnigForge.addEventListener("click", function() {{
+        var username = enigUserInput ? enigUserInput.value.trim() : "";
+        if (!username) {{
+          setEnigMessage("请输入已点 Star 的 GitHub 用户名。");
+          return;
+        }}
+        btnEnigForge.disabled = true;
+        btnEnigForge.textContent = "查询中...";
+        setEnigMessage("正在核验 GitHub Star 顺位...");
+        fetch("/badge/forge", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ github_username: username }})
+        }})
+          .then(function(resp) {{
+            return resp.json().then(function(data) {{ return {{ ok: resp.ok, status: resp.status, data: data }}; }});
+          }})
+          .then(function(res) {{
+            if (res.ok && res.data && res.data.badge) {{
+              applyBadgeUI(res.data.badge);
+              var noStr = pad4(res.data.badge.badge_no);
+              setEnigMessage(
+                res.data.already_sealed
+                  ? ("本机已永久封存铭牌 NO." + noStr + "。")
+                  : ("铸造完成，你的永久沉金铭牌编号为 NO." + noStr + "！")
+              );
+            }} else {{
+              if (res.data && res.data.badge) applyBadgeUI(res.data.badge);
+              setEnigMessage((res.data && res.data.error) || ("铸造失败 (HTTP " + res.status + ")"));
+            }}
+          }})
+          .catch(function() {{
+            setEnigMessage("请求失败，请确认网络畅通后重试。");
+          }})
+          .finally(function() {{
+            btnEnigForge.disabled = false;
+            btnEnigForge.textContent = "铸造沉金铭牌";
+          }});
+      }});
+    }}
+
+    if (enigThemeCb) {{
+      enigThemeCb.addEventListener("change", function() {{
+        var desired = Boolean(enigThemeCb.checked);
+        fetch("/badge/theme", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ enabled: desired }})
+        }})
+          .then(function(resp) {{
+            return resp.json().then(function(data) {{ return {{ ok: resp.ok, data: data }}; }});
+          }})
+          .then(function(res) {{
+            if (res.ok && res.data && res.data.badge) {{
+              applyBadgeUI(res.data.badge);
+              setEnigMessage(desired ? "已启用黑油沉金 (ENIG) 主题。" : "已切回经典深蓝主题。");
+            }} else {{
+              enigThemeCb.checked = !desired;
+              setEnigMessage((res.data && res.data.error) || "主题切换失败。");
+            }}
+          }})
+          .catch(function() {{
+            enigThemeCb.checked = !desired;
+            setEnigMessage("主题切换请求失败。");
+          }});
+      }});
+    }}
 
     if (stAddr) {{
       stAddr.textContent = window.location.host || "127.0.0.1:49635";
@@ -2047,6 +2432,9 @@ def _render_bridge_status_html() -> bytes:
         var resp = await fetch("/health?probe_gateway=0", {{ cache: "no-store" }});
         if (!resp.ok) throw new Error("HTTP " + resp.status);
         var data = await resp.json();
+        if (data && data.enig_badge) {{
+          applyBadgeUI(data.enig_badge);
+        }}
         stService.textContent = "运行中 · v" + String(data.version || "{__version__}");
         stService.className = "val ok";
 
@@ -2308,7 +2696,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         if (
             origin is not None
             and (
-                route in {"/report/findings", "/events", "/report.html", "/report"}
+                route in {"/report/findings", "/events", "/report.html", "/report", "/badge"}
                 or route.startswith("/report/crops/")
             )
             and _allowed_cors_origin(origin, route=route) is None
@@ -2382,7 +2770,18 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     "eda_seen": eda_seen,
                     "event_seq": event_seq,
                     "last_run_mode": last_mode,
+                    "enig_badge": badge_health_summary(self.bridge_state.get("badge_path")),
                     "gateway": gateway_info,
+                },
+            )
+            return
+
+        if route == "/badge":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "badge": load_badge_state(self.bridge_state.get("badge_path")),
                 },
             )
             return
@@ -2512,6 +2911,62 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             return
 
         dry_run = bool(body.get("dry_run", False))
+        if route == "/badge/forge":
+            try:
+                state, already_sealed = forge_badge(
+                    body.get("github_username"),
+                    badge_path=self.bridge_state.get("badge_path"),
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            except BadgeAlreadySealedError as exc:
+                self._send_json(
+                    HTTPStatus.CONFLICT,
+                    {
+                        "ok": False,
+                        "code": "ALREADY_SEALED",
+                        "error": str(exc),
+                        "badge": exc.existing_badge,
+                    },
+                )
+                return
+            except StarNotFoundError as exc:
+                self._send_json(
+                    HTTPStatus.NOT_FOUND,
+                    {"ok": False, "code": "STAR_NOT_FOUND", "error": str(exc)},
+                )
+                return
+            except GitHubLookupError as exc:
+                self._send_json(
+                    exc.status_code,
+                    {"ok": False, "code": "GITHUB_LOOKUP_ERROR", "error": str(exc)},
+                )
+                return
+            self._send_json(
+                HTTPStatus.OK,
+                {"ok": True, "already_sealed": already_sealed, "badge": state},
+            )
+            return
+
+        if route == "/badge/theme":
+            if "enabled" not in body or not isinstance(body.get("enabled"), bool):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Field 'enabled' (boolean) is required."},
+                )
+                return
+            try:
+                state = set_badge_theme_enabled(
+                    bool(body.get("enabled")),
+                    badge_path=self.bridge_state.get("badge_path"),
+                )
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "badge": state})
+            return
+
         if route == "/open-report":
             with self.bridge_state["cond"]:
                 rep_dir_str = self.bridge_state.get("report_dir")
@@ -2967,6 +3422,7 @@ def create_bridge_server(
     port: int = DEFAULT_BRIDGE_PORT,
     gateway_url: str | None = None,
     verbose: bool = False,
+    badge_path: Path | None = None,
 ) -> ThreadingHTTPServer:
     """Create a loopback-only companion HTTP server for report.html / MCP / .eext <-> EasyEDA Pro."""
     safe_host = _validate_loopback_host(host)
@@ -3004,6 +3460,7 @@ def create_bridge_server(
         "acks": {},
         "last_extension_poll_ts": 0.0,
         "last_eda_request_ts": 0.0,
+        "badge_path": Path(badge_path) if badge_path is not None else None,
         "temp_dirs": [],
     }
     handler_cls = partial(_BridgeHTTPHandler, bridge_state=bridge_state)

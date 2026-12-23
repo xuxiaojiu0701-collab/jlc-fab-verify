@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -47,12 +48,47 @@ def find_app_mode_browser() -> str | None:
     return None
 
 
+def reset_app_window_placement(profile_dir: Path | None) -> bool:
+    """Clear remembered Chromium/Edge maximized/bounds placement so --window-size is respected."""
+    if profile_dir is None:
+        return False
+    prefs_path = Path(profile_dir) / "Default" / "Preferences"
+    if not prefs_path.is_file():
+        return False
+    try:
+        prefs = json.loads(prefs_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return False
+    if not isinstance(prefs, dict):
+        return False
+
+    changed = False
+    browser_sec = prefs.get("browser")
+    if isinstance(browser_sec, dict):
+        for key in ("window_placement", "app_window_placement"):
+            if key in browser_sec:
+                browser_sec.pop(key, None)
+                changed = True
+    profile_sec = prefs.get("profile")
+    if isinstance(profile_sec, dict) and "window_placement" in profile_sec:
+        profile_sec.pop("window_placement", None)
+        changed = True
+
+    if not changed:
+        return False
+    try:
+        prefs_path.write_text(json.dumps(prefs, ensure_ascii=False), encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
 def build_app_window_command(
     browser_exe: str,
     url: str,
     *,
-    width: int = 480,
-    height: int = 680,
+    width: int = 500,
+    height: int = 720,
     profile_dir: Path | None = None,
 ) -> list[str]:
     """Build Chromium --app command flags for a compact chromeless desktop window."""
@@ -72,8 +108,8 @@ def build_app_window_command(
 def open_desktop_window(
     url: str,
     *,
-    width: int = 480,
-    height: int = 680,
+    width: int = 500,
+    height: int = 720,
     fallback_browser: bool = True,
 ) -> bool:
     """Open a loopback HTTP URL in a standalone chromeless desktop mini-window."""
@@ -91,6 +127,7 @@ def open_desktop_window(
                 profile_dir.mkdir(parents=True, exist_ok=True)
             except OSError:
                 profile_dir = None  # type: ignore[assignment]
+            reset_app_window_placement(profile_dir)
             cmd = build_app_window_command(
                 browser_exe,
                 url,

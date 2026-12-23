@@ -553,13 +553,13 @@ globalThis.eda = {{
                 )
                 manifest = json.loads(zf.read("extension.json").decode("utf-8"))
                 self.assertEqual(manifest["name"], "fab-verify-inspector")
-                self.assertEqual(manifest["version"], "0.3.0")
+                self.assertEqual(manifest["version"], "0.3.1")
                 for field in ("name", "displayName", "publisher"):
                     self.assertNotIn("jlc", str(manifest.get(field) or "").lower(), f"{field} must not contain 'jlc'")
                 for req_key in ("name", "uuid", "displayName", "description", "version", "license", "repository"):
                     self.assertTrue(manifest.get(req_key), f"missing {req_key}")
                 changelog_txt = zf.read("CHANGELOG.md").decode("utf-8")
-                self.assertIn("0.3.0", changelog_txt)
+                self.assertIn("0.3.1", changelog_txt)
                 readme_txt = zf.read("README.md").decode("utf-8")
                 self.assertIn("demo.gif", readme_txt)
                 self.assertIn("demo-copper-overlay.png", readme_txt)
@@ -2068,11 +2068,44 @@ const ext = require({ext_js_path});
         from unittest import mock
 
         from jlc_fab_verify.eda_bridge import _render_bridge_status_html
-        from jlc_fab_verify.win_tray import build_app_window_command, open_desktop_window
+        from jlc_fab_verify.win_tray import (
+            build_app_window_command,
+            open_desktop_window,
+            reset_app_window_placement,
+        )
 
-        # 1. App-window command flags
+        # 1. App-window command flags & placement reset
         with tempfile.TemporaryDirectory() as tmp:
             profile_dir = Path(tmp) / "profile"
+            self.assertFalse(reset_app_window_placement(None))
+            self.assertFalse(reset_app_window_placement(profile_dir))
+            prefs_path = profile_dir / "Default" / "Preferences"
+            prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            prefs_path.write_text(
+                json.dumps(
+                    {
+                        "browser": {
+                            "window_placement": {"maximized": True, "left": 0, "top": 0, "right": 1920, "bottom": 1080},
+                            "app_window_placement": {"maximized": True},
+                            "has_seen_welcome_page": True,
+                        },
+                        "profile": {
+                            "window_placement": {"maximized": True},
+                            "name": "Default",
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            self.assertTrue(reset_app_window_placement(profile_dir))
+            cleaned = json.loads(prefs_path.read_text(encoding="utf-8"))
+            self.assertNotIn("window_placement", cleaned["browser"])
+            self.assertNotIn("app_window_placement", cleaned["browser"])
+            self.assertTrue(cleaned["browser"]["has_seen_welcome_page"])
+            self.assertNotIn("window_placement", cleaned["profile"])
+            self.assertEqual(cleaned["profile"]["name"], "Default")
+            self.assertFalse(reset_app_window_placement(profile_dir))
+
             cmd = build_app_window_command(
                 r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
                 "http://127.0.0.1:49635/",
@@ -2130,6 +2163,11 @@ const ext = require({ext_js_path});
         self.assertIn("引擎已就绪 · 待命", html_text)
         self.assertIn("已联通嘉立创 EDA", html_text)
         self.assertIn("已连接 · AI 实时联动中", html_text)
+        self.assertIn("@media (min-width: 860px)", html_text)
+        self.assertIn("col-main", html_text)
+        self.assertIn("col-side", html_text)
+        self.assertIn("v0.3.1", html_text)
+        self.assertIn("输入 GitHub 英文用户名（如 xuxiaojiu0701-collab）", html_text)
         self.assertNotIn("等待嘉立创 EDA 连接", html_text)
         for old_label in ("Bridge Service", "Report Loaded", "Waiting for EasyEDA Pro", "Quick Setup"):
             self.assertNotIn(old_label, html_text)
@@ -2166,6 +2204,309 @@ const ext = require({ext_js_path});
             srv.shutdown()
             srv.server_close()
             th.join(timeout=2.0)
+
+    def test_v031_enig_genesis_badge_theme_and_report_integration(self) -> None:
+        from unittest import mock
+
+        from jlc_fab_verify import enig_badge
+        from jlc_fab_verify.eda_bridge import _render_bridge_status_html
+
+        # 1. Username normalization & validation
+        self.assertEqual(enig_badge.normalize_github_username("  @xuxiaojiu0701-collab "), "xuxiaojiu0701-collab")
+        for bad_name in ("", "   ", "@", "bad name", "alice/bob", "-leading", "trailing-"):
+            with self.assertRaises(ValueError):
+                enig_badge.normalize_github_username(bad_name)
+
+        # 2. Multi-page unauthenticated /users/{user}/starred + /repos/{repo} lookup (mocked, zero real network)
+        page1 = [
+            {"starred_at": f"2026-12-20T00:{i:02d}:00Z", "repo": {"full_name": f"other/repo-{i}"}}
+            for i in range(1, 101)
+        ]
+        page2 = [
+            {"starred_at": "2026-12-21T01:00:00Z", "repo": {"full_name": "other/extra"}},
+            {"starred_at": "2026-12-21T01:05:00Z", "repo": {"full_name": "xuxiaojiu0701-collab/jlc-fab-verify"}},
+        ]
+        seen_urls: list[str] = []
+
+        class _FakeResp:
+            def __init__(self, payload_obj: object) -> None:
+                self._raw = json.dumps(payload_obj).encode("utf-8")
+
+            def read(self) -> bytes:
+                return self._raw
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> bool:
+                return False
+
+        def _fake_opener(req: urllib.request.Request, timeout: float = 8.0) -> _FakeResp:
+            seen_urls.append(req.full_url)
+            if "/users/alice/starred" in req.full_url:
+                if req.full_url.endswith("&page=1"):
+                    return _FakeResp(page1)
+                if req.full_url.endswith("&page=2"):
+                    return _FakeResp(page2)
+                return _FakeResp([])
+            if "/users/nobody-here/starred" in req.full_url:
+                return _FakeResp([])
+            if "/users/missing-user/starred" in req.full_url:
+                raise urllib.error.HTTPError(req.full_url, 404, "not found", hdrs=None, fp=None)
+            if req.full_url.endswith("/repos/xuxiaojiu0701-collab/jlc-fab-verify"):
+                return _FakeResp({"stargazers_count": 42})
+            return _FakeResp([])
+
+        rank, login, starred_at = enig_badge.lookup_github_stargazer("alice", opener=_fake_opener)
+        self.assertEqual((rank, login, starred_at), (42, "alice", "2026-12-21T01:05:00Z"))
+        self.assertEqual(len(seen_urls), 3)
+
+        with self.assertRaises(enig_badge.StarNotFoundError):
+            enig_badge.lookup_github_stargazer("nobody-here", opener=_fake_opener)
+
+        with self.assertRaises(enig_badge.StarNotFoundError):
+            enig_badge.lookup_github_stargazer("missing-user", opener=_fake_opener)
+
+        def _rate_limited_opener(req: urllib.request.Request, timeout: float = 8.0) -> _FakeResp:
+            raise urllib.error.HTTPError(req.full_url, 403, "rate limit", hdrs=None, fp=None)
+
+        with self.assertRaises(enig_badge.GitHubLookupError) as cm_rl:
+            enig_badge.lookup_github_stargazer("alice", opener=_rate_limited_opener)
+        self.assertEqual(cm_rl.exception.status_code, 503)
+
+        # 3. Cache hit avoids duplicate network requests (2 calls total: starred + repo)
+        enig_badge.clear_stargazer_cache()
+        calls_cached = {"n": 0}
+
+        def _counting_urlopen(req: urllib.request.Request, timeout: float = 8.0) -> _FakeResp:
+            calls_cached["n"] += 1
+            if "/repos/" in req.full_url:
+                return _FakeResp({"stargazers_count": 1})
+            return _FakeResp(page2)
+
+        with mock.patch("jlc_fab_verify.enig_badge.urllib.request.urlopen", side_effect=_counting_urlopen):
+            r1 = enig_badge.lookup_github_stargazer("alice")
+            r2 = enig_badge.lookup_github_stargazer("ALICE")
+        self.assertEqual(r1[0], 1)
+        self.assertEqual(r2[0], 1)
+        self.assertEqual(calls_cached["n"], 2)
+        enig_badge.clear_stargazer_cache()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            tmp_badge = base / "enig_badge.json"
+
+            # 4. Single-machine permanent seal & theme toggle
+            with self.assertRaises(ValueError):
+                enig_badge.set_badge_theme_enabled(True, badge_path=tmp_badge)
+
+            st, already = enig_badge.forge_badge(
+                "@alice",
+                badge_path=tmp_badge,
+                lookup_fn=lambda _u: (2, "Alice", "2026-12-23T01:00:00Z"),
+            )
+            self.assertFalse(already)
+            self.assertTrue(st["forged"])
+            self.assertTrue(st["sealed"])
+            self.assertTrue(st["theme_enabled"])
+            self.assertEqual(st["badge_no"], 2)
+            self.assertEqual(st["github_username"], "Alice")
+
+            st_again, already2 = enig_badge.forge_badge(
+                "alice",
+                badge_path=tmp_badge,
+                lookup_fn=lambda _u: (_ for _ in ()).throw(AssertionError("should not re-lookup")),
+            )
+            self.assertTrue(already2)
+            self.assertEqual(st_again["badge_no"], 2)
+
+            with self.assertRaises(enig_badge.BadgeAlreadySealedError):
+                enig_badge.forge_badge(
+                    "bob",
+                    badge_path=tmp_badge,
+                    lookup_fn=lambda _u: (3, "bob", "2026-12-23T02:00:00Z"),
+                )
+
+            st_off = enig_badge.set_badge_theme_enabled(False, badge_path=tmp_badge)
+            self.assertFalse(st_off["theme_enabled"])
+            st_on = enig_badge.set_badge_theme_enabled(True, badge_path=tmp_badge)
+            self.assertTrue(st_on["theme_enabled"])
+
+            # 5. Bridge HTTP endpoints + CORS guards + Node.js extension RPC wrappers
+            http_badge = base / "http_badge.json"
+            srv = create_bridge_server(host="127.0.0.1", port=0, badge_path=http_badge)
+            br_url = f"http://127.0.0.1:{srv.server_port}"
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                def _req(path: str, method: str = "GET", body: dict | None = None, origin: str | None = None) -> tuple[int, dict]:
+                    data = json.dumps(body).encode("utf-8") if body is not None else None
+                    headers = {"Accept": "application/json"}
+                    if data is not None:
+                        headers["Content-Type"] = "application/json"
+                    if origin is not None:
+                        headers["Origin"] = origin
+                    r = urllib.request.Request(f"{br_url}{path}", data=data, headers=headers, method=method)
+                    try:
+                        with urllib.request.urlopen(r, timeout=5.0) as resp:
+                            return int(resp.status), json.loads(resp.read().decode("utf-8"))
+                    except urllib.error.HTTPError as err:
+                        return int(err.code), json.loads(err.read().decode("utf-8"))
+
+                st_code, h0 = _req("/health?probe_gateway=0")
+                self.assertEqual(st_code, 200)
+                self.assertFalse(h0["enig_badge"]["forged"])
+
+                st_code, b0 = _req("/badge")
+                self.assertEqual(st_code, 200)
+                self.assertFalse(b0["badge"]["forged"])
+
+                st_code, _ = _req("/badge/theme", method="POST", body={"enabled": True})
+                self.assertEqual(st_code, 400)
+
+                for bad_origin in ("null", "https://evil.example"):
+                    st_g, _ = _req("/badge", origin=bad_origin)
+                    self.assertEqual(st_g, 403)
+                    st_p, _ = _req("/badge/forge", method="POST", body={"github_username": "alice"}, origin=bad_origin)
+                    self.assertEqual(st_p, 403)
+
+                with mock.patch(
+                    "jlc_fab_verify.enig_badge.lookup_github_stargazer",
+                    return_value=(7, "Alice", "2026-12-23T01:00:00Z"),
+                ):
+                    st_f, forged = _req("/badge/forge", method="POST", body={"github_username": "alice"})
+                self.assertEqual(st_f, 200)
+                self.assertFalse(forged["already_sealed"])
+                self.assertEqual(forged["badge"]["badge_no"], 7)
+                self.assertTrue(forged["badge"]["theme_enabled"])
+
+                st_c, conflict = _req("/badge/forge", method="POST", body={"github_username": "bob"})
+                self.assertEqual(st_c, 409)
+                self.assertEqual(conflict["code"], "ALREADY_SEALED")
+
+                st_t0, t0 = _req("/badge/theme", method="POST", body={"enabled": False})
+                self.assertEqual(st_t0, 200)
+                self.assertFalse(t0["badge"]["theme_enabled"])
+                self.assertFalse(_req("/health?probe_gateway=0")[1]["enig_badge"]["theme_enabled"])
+
+                st_t1, t1 = _req("/badge/theme", method="POST", body={"enabled": True})
+                self.assertEqual(st_t1, 200)
+                self.assertTrue(t1["badge"]["theme_enabled"])
+
+                # Node.js runtime invocation of getEnigBadge / forgeEnigBadge / setEnigTheme
+                node = shutil.which("node")
+                if node:
+                    ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
+                    node_code = f"""
+const assert = require('assert');
+globalThis.eda = {{
+  sys_MessageBus: {{ rpcService: () => {{}}, publish: () => {{}} }},
+  sys_Message: {{ showToastMessage: () => {{}} }},
+}};
+const ext = require({ext_js_path});
+(async () => {{
+  const g = await ext.getEnigBadge({{ bridgeUrl: {json.dumps(br_url)} }});
+  assert.strictEqual(g.ok, true);
+  assert.strictEqual(g.badge.badge_no, 7);
+  const f = await ext.forgeEnigBadge({{ bridgeUrl: {json.dumps(br_url)}, githubUsername: 'alice' }});
+  assert.strictEqual(f.ok, true);
+  assert.strictEqual(f.already_sealed, true);
+  const t = await ext.setEnigTheme({{ bridgeUrl: {json.dumps(br_url)}, enabled: false }});
+  assert.strictEqual(t.ok, true);
+  assert.strictEqual(t.badge.theme_enabled, false);
+  const t2 = await ext.setEnigTheme({{ bridgeUrl: {json.dumps(br_url)}, enabled: true }});
+  assert.strictEqual(t2.badge.theme_enabled, true);
+  console.log(JSON.stringify({{ ok: true }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+                    proc = subprocess.run([node, "-e", node_code], capture_output=True, check=False)
+                    if proc.returncode != 0:
+                        raise AssertionError(
+                            f"Node ENIG RPC test failed:\n"
+                            f"STDOUT: {proc.stdout.decode('utf-8', errors='replace')}\n"
+                            f"STDERR: {proc.stderr.decode('utf-8', errors='replace')}"
+                        )
+                    self.assertTrue(json.loads(proc.stdout.decode("utf-8"))["ok"])
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2.0)
+
+            # 6. report.html ENIG gold badge & theme integration (active vs absent)
+            synth_truth = {
+                "meta": {"project_id": "enig_test", "layer_count": 2},
+                "board_outline_mm": [[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]],
+                "cutouts": [],
+                "pads": [],
+                "vias": [],
+            }
+            synth_fab = {
+                "alignment": {
+                    "passed": True,
+                    "dx_mm": 0.0,
+                    "dy_mm": 0.0,
+                    "rotation_deg": 0.0,
+                    "scale_factor": 1.0,
+                    "max_residual_mm": 0.0,
+                }
+            }
+            synth_vf = {
+                "schema_version": "1.0",
+                "tool_version": "0.1.0",
+                "truth_mode": "direct",
+                "variant": "default",
+                "layer_count": 2,
+                "coverage": ["outline_layers"],
+                "limitations": ["test"],
+                "summary": {
+                    "status": "pass",
+                    "counts_by_severity": {"fatal": 0, "error": 0, "warn": 0},
+                    "runtime_ms": 1.0,
+                    "peak_memory_mb": 10.0,
+                    "threshold_used": {
+                        "pad_mask_mm": 0.05,
+                        "stencil_mm": 0.05,
+                        "drill_mm": 0.05,
+                        "cpl_mm": 0.1,
+                        "cpl_deg": 5.0,
+                    },
+                    "degraded_checks": [],
+                },
+                "findings": [],
+            }
+
+            absent_path = base / "nonexistent_badge.json"
+            with mock.patch.dict(os.environ, {"FABVERIFY_BADGE_PATH": str(absent_path)}, clear=False):
+                out_plain = base / "plain.html"
+                write_interactive_html_report(out_plain, synth_truth, synth_fab, synth_vf, overlay_format="none")
+                plain_html = out_plain.read_text(encoding="utf-8")
+                self.assertNotIn('class="theme-enig"', plain_html)
+                self.assertNotIn("ENIG NO.", plain_html)
+
+            with mock.patch.dict(os.environ, {"FABVERIFY_BADGE_PATH": str(http_badge)}, clear=False):
+                out_enig = base / "enig.html"
+                write_interactive_html_report(out_enig, synth_truth, synth_fab, synth_vf, overlay_format="none")
+                enig_html = out_enig.read_text(encoding="utf-8")
+                self.assertIn('<body class="theme-enig">', enig_html)
+                self.assertIn("ENIG NO.0007 · @Alice", enig_html)
+
+        # 7. Dashboard & iframe ENIG elements, zero innerHTML, valid JS syntax
+        dash_html = _render_bridge_status_html().decode("utf-8")
+        self.assertIn("theme-enig", dash_html)
+        self.assertIn("btn-enig-forge", dash_html)
+        dash_js = _extract_last_inline_script(dash_html)
+        self.assertNotIn("innerHTML", dash_js)
+        _check_js_syntax(dash_js)
+
+        iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+        self.assertIn("v0.3.1", iframe_html)
+        self.assertIn("btn-enig-badge", iframe_html)
+        self.assertIn("enig-modal", iframe_html)
+        self.assertIn("btn-export-badge-png", iframe_html)
+        self.assertIn("theme-enig", iframe_html)
+        iframe_js = _extract_last_inline_script(iframe_html)
+        self.assertNotIn("innerHTML", iframe_js)
+        _check_js_syntax(iframe_js)
 
 
 if __name__ == "__main__":

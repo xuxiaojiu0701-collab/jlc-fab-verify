@@ -23,6 +23,9 @@ var edaEsbuildExportName = (() => {
   const RPC_POLL_ONCE = 'jlc_fab_verify.pollBridgeOnce';
   const RPC_FETCH_CROP = 'jlc_fab_verify.fetchCropDataUri';
   const RPC_OPEN_REPORT = 'jlc_fab_verify.openInteractiveReport';
+  const RPC_GET_BADGE = 'jlc_fab_verify.getEnigBadge';
+  const RPC_FORGE_BADGE = 'jlc_fab_verify.forgeEnigBadge';
+  const RPC_SET_BADGE_THEME = 'jlc_fab_verify.setEnigTheme';
   const TOPIC_REPORT_LOADED = 'jlc_fab_verify.reportLoaded';
   const TOPIC_BRIDGE_STATE = 'jlc_fab_verify.bridgeState';
   const TOPIC_BRIDGE_EVENT = 'jlc_fab_verify.bridgeEvent';
@@ -1002,6 +1005,30 @@ var edaEsbuildExportName = (() => {
     });
   }
 
+  async function getEnigBadge(opts) {
+    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
+    return await _bridgeFetchJson(bridgeUrl + '/badge', {
+      method: 'GET',
+    });
+  }
+
+  async function forgeEnigBadge(opts) {
+    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
+    const username = opts && (opts.githubUsername || opts.github_username || '');
+    return await _bridgeFetchJson(bridgeUrl + '/badge/forge', {
+      method: 'POST',
+      body: { github_username: String(username || '') },
+    });
+  }
+
+  async function setEnigTheme(opts) {
+    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
+    return await _bridgeFetchJson(bridgeUrl + '/badge/theme', {
+      method: 'POST',
+      body: { enabled: Boolean(opts && opts.enabled) },
+    });
+  }
+
   async function pollBridgeEventsOnce(bridgeUrl, waitSec, signal) {
     if (signal && signal.aborted) {
       return { ok: false, aborted: true, seq: bridgeEventSeq, handledCount: 0 };
@@ -1155,6 +1182,9 @@ var edaEsbuildExportName = (() => {
     eda.sys_MessageBus.rpcService(RPC_GET_BRIDGE_HEALTH, async (opts) => getBridgeHealth(opts && opts.bridgeUrl));
     eda.sys_MessageBus.rpcService(RPC_FETCH_CROP, async (opts) => fetchCropDataUri(opts));
     eda.sys_MessageBus.rpcService(RPC_OPEN_REPORT, async (opts) => openInteractiveReport(opts));
+    eda.sys_MessageBus.rpcService(RPC_GET_BADGE, async (opts) => getEnigBadge(opts));
+    eda.sys_MessageBus.rpcService(RPC_FORGE_BADGE, async (opts) => forgeEnigBadge(opts));
+    eda.sys_MessageBus.rpcService(RPC_SET_BADGE_THEME, async (opts) => setEnigTheme(opts));
     eda.sys_MessageBus.rpcService(RPC_TOGGLE_BRIDGE, async (opts) => toggleBridgeLink(opts && opts.bridgeUrl));
     eda.sys_MessageBus.rpcService(RPC_GET_BRIDGE_STATE, async () => getBridgeState());
     eda.sys_MessageBus.rpcService(RPC_POLL_ONCE, async (opts) =>
@@ -1246,6 +1276,9 @@ var edaEsbuildExportName = (() => {
     getBridgeHealth,
     fetchCropDataUri,
     openInteractiveReport,
+    getEnigBadge,
+    forgeEnigBadge,
+    setEnigTheme,
     pollBridgeEventsOnce,
     startBridgeEventLoop,
     stopBridgeEventLoop,

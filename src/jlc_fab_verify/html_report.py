@@ -11,6 +11,7 @@ from typing import Any
 from .aligner import transform_point
 from .copper_render import COPPER_LAYER_COLORS, DEFAULT_COPPER_COLOR, render_copper_layer_data_uri
 from .eda_bridge import build_locate_script, finding_to_mil_geometry, normalize_findings_payload
+from .enig_badge import load_badge_state
 
 BG_COLOR = "#0b1120"
 PANEL_COLOR = "#1e293b"
@@ -371,6 +372,23 @@ def write_interactive_html_report(
     badge_cls = "badge-pass" if is_pass else "badge-fail"
     align_badge_cls = "pill-ok" if align["passed"] else "pill-bad"
 
+    try:
+        badge_state = load_badge_state()
+    except Exception:
+        badge_state = None
+    enig_active = bool(
+        badge_state
+        and badge_state.get("forged")
+        and badge_state.get("theme_enabled")
+        and badge_state.get("badge_no")
+    )
+    body_cls_attr = ' class="theme-enig"' if enig_active else ""
+    enig_pill_html = ""
+    if enig_active and badge_state is not None:
+        enig_no = int(badge_state["badge_no"])
+        enig_user = html.escape(str(badge_state.get("github_username") or ""))
+        enig_pill_html = f'<span class="pill pill-enig">✦ ENIG NO.{enig_no:04d} · @{enig_user}</span>'
+
     doc = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -452,14 +470,40 @@ def write_interactive_html_report(
   .lightbox.open {{ display:flex; }}
   .lightbox img {{ max-width:92vw; max-height:88vh; border-radius:8px; border:2px solid var(--accent); }}
   .hidden {{ display:none !important; }}
+  .pill-enig {{
+    background: linear-gradient(135deg, rgba(120, 88, 22, 0.38), rgba(212, 175, 55, 0.22));
+    color: #fde68a;
+    border-color: rgba(212, 175, 55, 0.65);
+    letter-spacing: 0.3px;
+  }}
+  body.theme-enig {{
+    --bg: #08080a;
+    --panel: #12110e;
+    --panel2: #1a1711;
+    --border: #5c491e;
+    --text: #f5efe0;
+    --muted: #b8aa8a;
+    --accent: #eab308;
+    background: radial-gradient(circle at top right, #1f1a0f 0%, #08080a 52%, #050507 100%);
+  }}
+  body.theme-enig .topbar {{ border-bottom-color: rgba(212, 175, 55, 0.45); }}
+  body.theme-enig .toolbar-bar, body.theme-enig .details-strip, body.theme-enig .coord-bar, body.theme-enig th {{ background: #0d0c09; }}
+  body.theme-enig .inspector {{ background: #100e0b; }}
+  body.theme-enig .btn.active {{ background: #854d0e; border-color: #eab308; color: #fef3c7; }}
+  body.theme-enig .btn-primary {{ background: linear-gradient(135deg, #b45309, #d97706, #eab308); border-color: #fde68a; color: #0b0b0d; font-weight: 700; }}
+  body.theme-enig .btn-primary:hover {{ filter: brightness(1.06); }}
+  body.theme-enig tr.finding-row.selected {{ background: #261e0f; outline: 1px solid #eab308; }}
+  body.theme-enig tr.finding-row:hover {{ background: #1f190d; }}
+  body.theme-enig .card {{ box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }}
 </style>
 </head>
-<body>
+<body{body_cls_attr}>
   <div class="topbar">
     <div>
       <div class="title-row">
         <h1>jlc-fab-verify — {html.escape(project_id)}</h1>
         <span class="pill {align_badge_cls}">align: {align['max_residual_mm']} mm / scale={align['scale_factor']}</span>
+        {enig_pill_html}
       </div>
       <div class="meta-line">
         tool_version={html.escape(str(verify_findings['tool_version']))} | mode={html.escape(str(verify_findings['truth_mode']))} |

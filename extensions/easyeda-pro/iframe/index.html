@@ -96,15 +96,120 @@
   .guide-inline-actions { display:inline-flex; align-items:center; gap:5px; flex-wrap:wrap; margin-left:6px; vertical-align:middle; }
   .guide-code { background:#0f172a; border:1px solid #334155; color:#7dd3fc; padding:1px 5px; border-radius:4px; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:10px; }
   a.btn { text-decoration:none; display:inline-flex; align-items:center; }
+  .enig-trigger { border-color:rgba(212,175,55,0.5); color:#fde68a; background:rgba(120,88,22,0.22); }
+  .enig-trigger:hover { border-color:#eab308; background:rgba(180,130,20,0.34); }
+  .enig-trigger.forged { background:linear-gradient(135deg,#3d2e11,#8a6620); color:#fff8db; border-color:#f5d87e; font-weight:700; }
+  .enig-modal-card {
+    width:min(460px,94vw);
+    background:linear-gradient(160deg,#15120c 0%,#0e1422 100%);
+    border:1px solid rgba(212,175,55,0.55);
+    border-radius:12px;
+    padding:14px 16px;
+    box-shadow:0 18px 42px rgba(0,0,0,0.65);
+    color:#f5efe0;
+  }
+  .enig-modal-head { display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px; }
+  .enig-modal-title { font-size:14px; font-weight:700; color:#fde68a; }
+  .enig-modal-sub { font-size:11px; color:#cbd5e1; line-height:1.5; margin:0 0 10px; }
+  .enig-plaque {
+    position:relative;
+    overflow:hidden;
+    border-radius:10px;
+    padding:14px 15px;
+    background:linear-gradient(135deg,#2b210e 0%,#5c4518 35%,#d4af37 72%,#8a6620 100%);
+    border:1px solid #f5d87e;
+    color:#fffbeb;
+    box-shadow:0 8px 22px rgba(0,0,0,0.45);
+    margin-bottom:10px;
+  }
+  .enig-plaque::before {
+    content:"";
+    position:absolute;
+    left:12px; right:12px; bottom:0; height:4px;
+    background:repeating-linear-gradient(90deg,rgba(255,245,196,0.6) 0 8px,transparent 8px 14px);
+    opacity:0.65;
+  }
+  .enig-plaque::after {
+    content:"";
+    position:absolute;
+    inset:0;
+    background:linear-gradient(110deg,transparent 25%,rgba(255,250,220,0.28) 50%,transparent 75%);
+    transform:translateX(-120%);
+    animation:enig-sweep 4.8s ease-in-out infinite;
+    pointer-events:none;
+  }
+  .enig-plaque-top, .enig-plaque-bot { position:relative; z-index:1; display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .enig-plaque-top { font-size:14px; font-weight:800; color:#fff8db; text-shadow:0 1px 2px rgba(0,0,0,0.5); }
+  .enig-plaque-no { font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; font-size:11px; padding:2px 8px; border-radius:5px; background:rgba(15,12,6,0.58); border:1px solid rgba(253,230,138,0.65); color:#fde68a; }
+  .enig-plaque-bot { margin-top:12px; padding-bottom:4px; font-size:11px; color:#fef3c7; text-shadow:0 1px 2px rgba(0,0,0,0.45); }
+  .enig-sealed-note { font-size:11px; color:#fde68a; margin:0 0 8px; font-weight:600; }
+  .enig-switch-row {
+    display:flex; align-items:center; justify-content:space-between; gap:10px;
+    padding:9px 10px; border-radius:8px; background:rgba(12,10,7,0.72);
+    border:1px solid rgba(212,175,55,0.35); margin-bottom:10px;
+  }
+  .enig-switch-lbl { font-size:12px; font-weight:700; color:#fef3c7; }
+  .enig-switch-sub { font-size:10px; color:#b8aa8a; line-height:1.4; margin-top:2px; }
+  .enig-switch { position:relative; display:inline-block; width:40px; height:22px; flex-shrink:0; }
+  .enig-switch input { opacity:0; width:0; height:0; }
+  .enig-slider { position:absolute; cursor:pointer; inset:0; background:#334155; border-radius:999px; transition:background 0.18s ease; }
+  .enig-slider::before { content:""; position:absolute; height:16px; width:16px; left:3px; top:3px; background:#f8fafc; border-radius:50%; transition:transform 0.18s ease; }
+  .enig-switch input:checked + .enig-slider { background:linear-gradient(135deg,#b45309,#eab308); }
+  .enig-switch input:checked + .enig-slider::before { transform:translateX(18px); background:#0b0b0d; }
+  .enig-privacy { font-size:10px; color:#94a3b8; line-height:1.45; margin-top:6px; }
+  .enig-modal-status { margin-top:8px; font-size:11px; color:#fde68a; min-height:16px; line-height:1.45; word-break:break-word; }
+  .pass-enig-hint { margin-top:6px; padding-top:6px; border-top:1px solid rgba(16,185,129,0.28); }
+  .pass-enig-link { background:none; border:none; padding:0; color:#fde68a; font-size:11px; font-weight:600; cursor:pointer; text-decoration:underline; text-underline-offset:2px; }
+  .pass-enig-link:hover { color:#fff8db; }
+  .hidden { display:none !important; }
+  @keyframes enig-sweep {
+    0%, 55% { transform:translateX(-120%); }
+    100% { transform:translateX(120%); }
+  }
+  body.theme-enig { background:#08080a; color:#f5efe0; }
+  body.theme-enig .head, body.theme-enig .signoff-card {
+    position:relative;
+    overflow:hidden;
+    background:linear-gradient(135deg,#14110b 0%,#12100d 100%);
+    border-color:rgba(212,175,55,0.48);
+  }
+  body.theme-enig .head::after {
+    content:"";
+    position:absolute;
+    inset:0;
+    background:linear-gradient(110deg,transparent 35%,rgba(234,179,8,0.09) 50%,transparent 65%);
+    transform:translateX(-120%);
+    animation:enig-sweep 6.8s ease-in-out infinite;
+    pointer-events:none;
+  }
+  body.theme-enig .ver { color:#fde68a; background:rgba(146,101,20,0.38); border:1px solid rgba(212,175,55,0.48); }
+  body.theme-enig .pane, body.theme-enig .card { background:#12110e; border-color:rgba(212,175,55,0.34); }
+  body.theme-enig .card:hover { background:#1a160f; border-color:#eab308; }
+  body.theme-enig .tab-btn { background:#100f0c; border-color:rgba(212,175,55,0.28); color:#b8aa8a; }
+  body.theme-enig .tab-btn.active { background:#241c0d; color:#fde68a; border-color:#eab308; }
+  body.theme-enig .kpi-box { background:#0a0907; border-color:rgba(212,175,55,0.26); }
+  body.theme-enig .kpi-val { color:#fff8db; }
+  body.theme-enig .kpi-sub { color:#fde68a; }
+  body.theme-enig .btn { background:#1a1711; border-color:rgba(212,175,55,0.32); color:#f5efe0; }
+  body.theme-enig .btn:hover { border-color:#eab308; }
+  body.theme-enig .btn.primary, body.theme-enig .btn.active { background:linear-gradient(135deg,#b45309,#d97706,#eab308); border-color:#fde68a; color:#0b0b0d; font-weight:700; }
+  body.theme-enig .btn.accent { background:linear-gradient(90deg,#92400e,#d97706,#eab308); border-color:#fde68a; color:#0b0b0d; font-weight:700; }
+  body.theme-enig .input, body.theme-enig .select { background:#090806; border-color:rgba(212,175,55,0.32); color:#fef3c7; }
+  body.theme-enig .status { color:#fde68a; }
+  body.theme-enig .zh-lbl { color:#fde68a; }
+  body.theme-enig .signoff-title { color:#fde68a; }
+  body.theme-enig .tech-details summary { color:#eab308; }
+  body.theme-enig .badge.link-on { background:linear-gradient(135deg,#854d0e,#eab308); color:#0b0b0d; }
 </style>
 </head>
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.3.0</span></div>
+      <div class="title">FabVerify <span class="ver">v0.3.1</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
+      <button id="btn-enig-badge" class="btn sm enig-trigger" type="button" title="前 1,000 位 GitHub Star 免费铸造黑油沉金创世铭牌">✦ 沉金铭牌</button>
       <span id="bridge-badge" class="badge link-off">联动: 未开启</span>
       <button id="btn-toggle-bridge" class="btn sm" type="button">连接 AI 联动</button>
       <span id="status-badge" class="badge">暂无报告</span>
@@ -211,12 +316,66 @@
     <img id="crop-modal-img" alt="铜皮光栅证据放大图"/>
   </div>
 
+  <div id="enig-modal" class="modal" role="dialog" aria-label="创世黑油沉金铭牌">
+    <div class="enig-modal-card">
+      <div class="enig-modal-head">
+        <div class="enig-modal-title">✦ 求颗 Star · 1K 创世黑油沉金铭牌</div>
+        <button id="btn-enig-close" class="btn sm" type="button" aria-label="关闭">×</button>
+      </div>
+      <p class="enig-modal-sub">用了这么久，觉得好用就点颗 Star 支持一下开源吧 · 前 1,000 颗 Star 免费铸造唯一编号的 ENIG 黑油沉金铭牌，并永久解锁黑油沉金外观留作纪念。</p>
+
+      <div id="enig-unforged-view">
+        <div class="row">
+          <a class="btn sm primary" href="https://github.com/xuxiaojiu0701-collab/jlc-fab-verify" target="_blank" rel="noopener noreferrer">★ 前往 GitHub 点 Star</a>
+          <button id="btn-copy-repo-url" class="btn sm" type="button">复制仓库链接</button>
+        </div>
+        <div class="row">
+          <input id="enig-username-input" class="input" type="text" placeholder="输入已点 Star 的 GitHub 用户名（如 xuxiaojiu0701-collab）"/>
+          <button id="btn-forge-badge" class="btn sm primary" type="button">铸造铭牌</button>
+        </div>
+        <div class="enig-privacy">仅在你主动点击「铸造铭牌」时查询一次 GitHub 公开 Star 列表，绝不上传任何 PCB / 工程数据；不点 Star 全部校验功能照常 100% 免费使用。</div>
+      </div>
+
+      <div id="enig-forged-view" class="hidden">
+        <div class="enig-plaque">
+          <div class="enig-plaque-top">
+            <span id="enig-plaque-title">✦ 创世沉金铭牌 NO.0000</span>
+            <span id="enig-plaque-no" class="enig-plaque-no">NO. 0000 / 1000</span>
+          </div>
+          <div class="enig-plaque-bot">
+            <span id="enig-plaque-user">永久铭刻 @-</span>
+            <span>单机单次永久封存 · 不可改绑</span>
+          </div>
+        </div>
+        <div id="enig-sealed-note" class="enig-sealed-note">沉金铭牌已永久封存 · 黑油沉金 (ENIG) 外观已解锁</div>
+        <div class="enig-switch-row">
+          <div>
+            <div class="enig-switch-lbl">启用黑油沉金 (ENIG) 主题</div>
+            <div class="enig-switch-sub">叠加 24K 沉金微边框、哑光黑油阻焊底色与 GPU 流光扫掠，同步生效于面板、桌面伴侣与 report.html</div>
+          </div>
+          <label class="enig-switch" title="切换黑油沉金主题">
+            <input id="enig-theme-toggle" type="checkbox"/>
+            <span class="enig-slider"></span>
+          </label>
+        </div>
+        <div class="row" style="margin-bottom:0;">
+          <button id="btn-export-badge-png" class="btn sm primary" type="button">下载铭牌纪念图 (.png)</button>
+          <a class="btn sm" href="https://github.com/xuxiaojiu0701-collab/jlc-fab-verify" target="_blank" rel="noopener noreferrer">访问仓库</a>
+        </div>
+      </div>
+
+      <div id="enig-modal-status" class="enig-modal-status"></div>
+    </div>
+  </div>
+
   <script>
   (function() {
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
+    const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const SERVE_CMD = "jlc-verify-bridge serve --port 49635";
+    let enigBadge = null;
     let bridgeUrl = DEFAULT_BRIDGE;
     let report = null;
     let sevFilter = "all";
@@ -272,6 +431,233 @@
     const toggleBridgeBtn = document.getElementById("btn-toggle-bridge");
     const cropModal = document.getElementById("crop-modal");
     const cropModalImg = document.getElementById("crop-modal-img");
+    const btnEnigBadge = document.getElementById("btn-enig-badge");
+    const enigModal = document.getElementById("enig-modal");
+    const btnEnigClose = document.getElementById("btn-enig-close");
+    const enigUnforgedView = document.getElementById("enig-unforged-view");
+    const enigForgedView = document.getElementById("enig-forged-view");
+    const enigUsernameInput = document.getElementById("enig-username-input");
+    const btnForgeBadge = document.getElementById("btn-forge-badge");
+    const btnCopyRepoUrl = document.getElementById("btn-copy-repo-url");
+    const enigPlaqueTitle = document.getElementById("enig-plaque-title");
+    const enigPlaqueNo = document.getElementById("enig-plaque-no");
+    const enigPlaqueUser = document.getElementById("enig-plaque-user");
+    const enigSealedNote = document.getElementById("enig-sealed-note");
+    const enigThemeToggle = document.getElementById("enig-theme-toggle");
+    const btnExportBadgePng = document.getElementById("btn-export-badge-png");
+    const enigModalStatus = document.getElementById("enig-modal-status");
+
+    function pad4(num) {
+      let s = String(Number(num || 0));
+      while (s.length < 4) s = "0" + s;
+      return s;
+    }
+
+    function setEnigModalStatus(msg) {
+      if (enigModalStatus) enigModalStatus.textContent = String(msg || "");
+    }
+
+    function applyEnigBadgeState(b) {
+      enigBadge = b && typeof b === "object" ? b : null;
+      const forged = Boolean(enigBadge && enigBadge.forged && enigBadge.badge_no);
+      const themeOn = Boolean(forged && enigBadge.theme_enabled);
+      document.body.classList.toggle("theme-enig", themeOn);
+      if (enigUnforgedView) enigUnforgedView.classList.toggle("hidden", forged);
+      if (enigForgedView) enigForgedView.classList.toggle("hidden", !forged);
+      if (forged) {
+        const noStr = pad4(enigBadge.badge_no);
+        const maxStr = String(enigBadge.max_slots || 1000);
+        const uname = String(enigBadge.github_username || "");
+        if (btnEnigBadge) {
+          btnEnigBadge.textContent = "✦ NO." + noStr;
+          btnEnigBadge.classList.add("forged");
+        }
+        if (enigPlaqueTitle) enigPlaqueTitle.textContent = "✦ 创世沉金铭牌 NO." + noStr;
+        if (enigPlaqueNo) enigPlaqueNo.textContent = "NO. " + noStr + " / " + maxStr;
+        if (enigPlaqueUser) enigPlaqueUser.textContent = "永久铭刻 @" + uname;
+        if (enigSealedNote) enigSealedNote.textContent = "沉金铭牌 NO." + noStr + " 已永久封存 · 黑油沉金 (ENIG) 外观已解锁";
+        if (enigThemeToggle) enigThemeToggle.checked = themeOn;
+      } else {
+        if (btnEnigBadge) {
+          btnEnigBadge.textContent = "✦ 沉金铭牌";
+          btnEnigBadge.classList.remove("forged");
+        }
+        if (enigThemeToggle) enigThemeToggle.checked = false;
+      }
+    }
+
+    async function fetchEnigBadge() {
+      try {
+        const resp = await fetch(bridgeUrl + "/badge", { cache: "no-store" });
+        if (resp && resp.ok) {
+          return await resp.json();
+        }
+      } catch (_err) {
+        // Fallback to host RPC
+      }
+      if (hasEdaBus()) {
+        try {
+          return await eda.sys_MessageBus.rpcCall("jlc_fab_verify.getEnigBadge", { bridgeUrl });
+        } catch (_err2) {
+          // Ignore when offline
+        }
+      }
+      return null;
+    }
+
+    async function callForgeEnigBadge(username) {
+      try {
+        const resp = await fetch(bridgeUrl + "/badge/forge", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-JLC-Fab-Verify": "1" },
+          body: JSON.stringify({ github_username: username }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok) return data;
+        const err = new Error(data.error || ("HTTP " + resp.status));
+        err.badge = data.badge || null;
+        throw err;
+      } catch (fetchErr) {
+        if (fetchErr && fetchErr.badge) throw fetchErr;
+        if (hasEdaBus() && /Failed to fetch|NetworkError|TypeError/i.test(String(fetchErr))) {
+          return await eda.sys_MessageBus.rpcCall("jlc_fab_verify.forgeEnigBadge", {
+            bridgeUrl,
+            githubUsername: username,
+          }, 30000);
+        }
+        throw fetchErr;
+      }
+    }
+
+    async function callSetEnigTheme(enabled) {
+      try {
+        const resp = await fetch(bridgeUrl + "/badge/theme", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-JLC-Fab-Verify": "1" },
+          body: JSON.stringify({ enabled: Boolean(enabled) }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (resp.ok) return data;
+        throw new Error(data.error || ("HTTP " + resp.status));
+      } catch (fetchErr) {
+        if (hasEdaBus() && /Failed to fetch|NetworkError|TypeError/i.test(String(fetchErr))) {
+          return await eda.sys_MessageBus.rpcCall("jlc_fab_verify.setEnigTheme", {
+            bridgeUrl,
+            enabled: Boolean(enabled),
+          }, 15000);
+        }
+        throw fetchErr;
+      }
+    }
+
+    async function openEnigModal() {
+      if (!enigModal) return;
+      enigModal.classList.add("open");
+      setEnigModalStatus("");
+      const data = await fetchEnigBadge();
+      if (data && data.badge) {
+        applyEnigBadgeState(data.badge);
+      } else if (bridgeOnline === false) {
+        setEnigModalStatus("请先启动本地校验引擎 (jlc-verify-bridge.exe) 后再铸造铭牌。");
+      }
+    }
+
+    function exportBadgePng() {
+      if (!enigBadge || !enigBadge.forged || !enigBadge.badge_no) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = 880;
+      canvas.height = 440;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+
+      // Matte-black PCB soldermask backdrop
+      const bg = ctx.createLinearGradient(0, 0, 880, 440);
+      bg.addColorStop(0, "#12100a");
+      bg.addColorStop(0.5, "#09090b");
+      bg.addColorStop(1, "#18140b");
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, 880, 440);
+
+      // Subtle copper trace lines
+      ctx.strokeStyle = "rgba(212,175,55,0.16)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, 90); ctx.lineTo(130, 90); ctx.lineTo(175, 135);
+      ctx.moveTo(880, 90); ctx.lineTo(750, 90); ctx.lineTo(705, 135);
+      ctx.moveTo(0, 340); ctx.lineTo(120, 340); ctx.lineTo(165, 295);
+      ctx.moveTo(880, 340); ctx.lineTo(760, 340); ctx.lineTo(715, 295);
+      ctx.stroke();
+
+      // Brushed 24K ENIG gold plaque body
+      const px = 48, py = 48, pw = 784, ph = 344, pr = 24;
+      const gold = ctx.createLinearGradient(px, py, px + pw, py + ph);
+      gold.addColorStop(0, "#2b210e");
+      gold.addColorStop(0.32, "#6a4f1b");
+      gold.addColorStop(0.68, "#d8b441");
+      gold.addColorStop(1, "#7d5d1d");
+      ctx.beginPath();
+      ctx.moveTo(px + pr, py);
+      ctx.lineTo(px + pw - pr, py);
+      ctx.quadraticCurveTo(px + pw, py, px + pw, py + pr);
+      ctx.lineTo(px + pw, py + ph - pr);
+      ctx.quadraticCurveTo(px + pw, py + ph, px + pw - pr, py + ph);
+      ctx.lineTo(px + pr, py + ph);
+      ctx.quadraticCurveTo(px, py + ph, px, py + ph - pr);
+      ctx.lineTo(px, py + pr);
+      ctx.quadraticCurveTo(px, py, px + pr, py);
+      ctx.closePath();
+      ctx.fillStyle = gold;
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = "#f7e08a";
+      ctx.stroke();
+
+      // Gold-finger decorative strip
+      ctx.fillStyle = "rgba(255,245,196,0.52)";
+      for (let x = 92; x < 790; x += 28) {
+        ctx.fillRect(x, py + ph - 20, 14, 18);
+      }
+
+      const noStr = pad4(enigBadge.badge_no);
+      const maxStr = String(enigBadge.max_slots || 1000);
+      const uname = String(enigBadge.github_username || "");
+      const dateStr = String(enigBadge.forged_at || "").slice(0, 10) || "2026-12-23";
+
+      ctx.fillStyle = "#fff8db";
+      ctx.font = "bold 28px 'Microsoft YaHei','Segoe UI',sans-serif";
+      ctx.fillText("FabVerify 制造验证助手", 92, 118);
+
+      ctx.font = "bold 46px 'Microsoft YaHei','Segoe UI',sans-serif";
+      ctx.fillText("✦ 创世沉金铭牌 NO." + noStr, 92, 198);
+
+      // Right slot badge
+      ctx.fillStyle = "rgba(15,12,6,0.62)";
+      ctx.fillRect(588, 86, 200, 48);
+      ctx.strokeStyle = "#fde68a";
+      ctx.lineWidth = 2;
+      ctx.strokeRect(588, 86, 200, 48);
+      ctx.fillStyle = "#fde68a";
+      ctx.font = "bold 22px Consolas,monospace";
+      ctx.fillText("NO. " + noStr + " / " + maxStr, 608, 118);
+
+      ctx.fillStyle = "#fef3c7";
+      ctx.font = "bold 28px Consolas,'Segoe UI',monospace";
+      ctx.fillText("永久铭刻 @" + uname, 92, 268);
+
+      ctx.fillStyle = "rgba(254,243,199,0.88)";
+      ctx.font = "18px 'Microsoft YaHei','Segoe UI',sans-serif";
+      ctx.fillText("ENIG-1K · 单机单次永久封存 · " + dateStr, 92, 318);
+      ctx.fillText("github.com/xuxiaojiu0701-collab/jlc-fab-verify", 460, 318);
+
+      const url = canvas.toDataURL("image/png");
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "FabVerify-ENIG-NO" + noStr + ".png";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setEnigModalStatus("已导出铭牌纪念图：FabVerify-ENIG-NO" + noStr + ".png");
+    }
 
     function hasEdaBus() {
       return typeof eda !== "undefined" && eda.sys_MessageBus && typeof eda.sys_MessageBus.rpcCall === "function";
@@ -686,6 +1072,17 @@
             ? "已运行的外形/贴片/BOM 等基础检查均未发现异常；请在“设计真值路径”选择本地工程目录补全钻孔与铜皮连通域核验。"
             : "设计真值（.eprj3 / .epcb2）与导出生产包（Gerber / 钻孔 / 阻焊 / 钢网 / BOM / CPL）严格一致，可点击上方「打开双面交互叠图 (report.html)」复核整板铜皮。";
           box.append(stTitle, stDesc);
+          if (fpIncomplete.length === 0 && !(enigBadge && enigBadge.forged)) {
+            const hintRow = document.createElement("div");
+            hintRow.className = "pass-enig-hint";
+            const hintBtn = document.createElement("button");
+            hintBtn.type = "button";
+            hintBtn.className = "pass-enig-link";
+            hintBtn.textContent = "觉得好用？点颗 Star 免费铸造「黑油沉金创世铭牌」解锁 ENIG 24K 皮肤 →";
+            hintBtn.addEventListener("click", () => { openEnigModal(); });
+            hintRow.appendChild(hintBtn);
+            box.appendChild(hintRow);
+          }
           listEl.appendChild(box);
           return;
         }
@@ -957,6 +1354,9 @@
 
         const health = await fetchBridgeHealth();
         setBridgeOnline(Boolean(health && health.ok), false);
+        if (health && health.ok && health.enig_badge) {
+          applyEnigBadgeState(health.enig_badge);
+        }
         if (health && health.ok && health.report_loaded) {
           const bDir = String(health.report_dir || "");
           const bRev = Number.isFinite(Number(health.report_rev)) ? Number(health.report_rev) : null;
@@ -1004,6 +1404,67 @@
     });
 
     cropModal.addEventListener("click", () => cropModal.classList.remove("open"));
+    if (btnEnigBadge) btnEnigBadge.addEventListener("click", () => { openEnigModal(); });
+    if (btnEnigClose) btnEnigClose.addEventListener("click", () => { enigModal.classList.remove("open"); });
+    if (enigModal) {
+      enigModal.addEventListener("click", (ev) => {
+        if (ev.target === enigModal) enigModal.classList.remove("open");
+      });
+    }
+    if (btnCopyRepoUrl) {
+      btnCopyRepoUrl.addEventListener("click", () => {
+        copyText(GITHUB_REPO_URL, "已复制仓库链接：" + GITHUB_REPO_URL);
+        setEnigModalStatus("已复制仓库链接，在浏览器打开后点击右上角 ★ Star 即可。");
+      });
+    }
+    if (btnForgeBadge) {
+      btnForgeBadge.addEventListener("click", async () => {
+        const username = enigUsernameInput ? enigUsernameInput.value.trim() : "";
+        if (!username) {
+          setEnigModalStatus("请先输入已点 Star 的 GitHub 用户名。");
+          return;
+        }
+        btnForgeBadge.disabled = true;
+        btnForgeBadge.textContent = "核验中...";
+        setEnigModalStatus("正在通过本地引擎只读核验 GitHub Star 顺位...");
+        try {
+          const data = await callForgeEnigBadge(username);
+          if (data && data.badge) {
+            applyEnigBadgeState(data.badge);
+            const noStr = pad4(data.badge.badge_no);
+            setEnigModalStatus(
+              data.already_sealed
+                ? ("本机已永久封存铭牌 NO." + noStr + "，黑油沉金主题已同步。")
+                : ("铸造完成，你的永久沉金铭牌编号为 NO." + noStr + "！")
+            );
+          }
+        } catch (err) {
+          if (err && err.badge) applyEnigBadgeState(err.badge);
+          setEnigModalStatus(String(err && err.message ? err.message : err));
+        } finally {
+          btnForgeBadge.disabled = false;
+          btnForgeBadge.textContent = "铸造铭牌";
+        }
+      });
+    }
+    if (enigThemeToggle) {
+      enigThemeToggle.addEventListener("change", async () => {
+        const desired = Boolean(enigThemeToggle.checked);
+        try {
+          const data = await callSetEnigTheme(desired);
+          if (data && data.badge) {
+            applyEnigBadgeState(data.badge);
+            setEnigModalStatus(desired ? "已启用黑油沉金 (ENIG) 主题。" : "已切回经典深蓝主题。");
+          }
+        } catch (err) {
+          enigThemeToggle.checked = !desired;
+          setEnigModalStatus(String(err && err.message ? err.message : err));
+        }
+      });
+    }
+    if (btnExportBadgePng) {
+      btnExportBadgePng.addEventListener("click", exportBadgePng);
+    }
 
     document.getElementById("btn-pick-live-proj").addEventListener("click", async () => {
       if (!hasEdaBus()) {

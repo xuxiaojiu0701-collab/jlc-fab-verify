@@ -2,6 +2,17 @@
 
 本文件记录 **FabVerify 制造验证助手**（`fab-verify-inspector`）嘉立创 EDA 专业版扩展的主要版本更新。
 
+## [0.3.1] - 2026-12-23
+
+### 新增
+- **创世验板师 · 黑油沉金限定铭牌（ENIG-1K）**：面向前 1,000 位 GitHub Star 支持者提供自愿铸造的唯一编号纪念铭牌（如 `ENIG NO.0023 / 1000 · 永久铭刻 @用户名`），单机单次永久封存不可改绑，支持在面板内一键导出 `880×440` 高清金属铭牌纪念图（`.png`）。
+- **黑油沉金（Matte Black + 24K ENIG Gold）限定主题**：铸造后可在面板、本地伴侣桌面小窗与导出双面交互报告（`report.html`）间同步切换哑光黑阻焊 + 24K 沉金微边框 + GPU 流光扫掠外观，并在 `report.html` 页眉显示专属 `✦ ENIG NO.xxxx` 铭牌徽章。
+- **零服务器成本 & 严守隐私底线**：仅在你主动输入 GitHub 用户名并点击「铸造铭牌」时，由本地引擎只读查询一次 GitHub 公开 `stargazers` 列表并离线写入本机 `%LOCALAPPDATA%\FabVerify\enig_badge.json`；所有校验请求与工程文件继续 100% 本地回环运行，不点 Star 全部核心功能照常免费使用。
+
+### 改进
+- 本地伴侣新增 `GET /badge`、`POST /badge/forge`、`POST /badge/theme` 回环接口与 `GET /health` 的 `enig_badge` 状态摘要；扩展新增对应 RPC 接口 `getEnigBadge`、`forgeEnigBadge`、`setEnigTheme`。
+- 面板在首次出现零缺陷 `PASS` 体检单时展示克制的一行可选铭牌提示（未铸造且不弹窗打扰）。
+
 ## [0.3.0] - 2026-12-22
 
 ### 新增
