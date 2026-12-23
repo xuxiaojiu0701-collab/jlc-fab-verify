@@ -5,7 +5,9 @@ from __future__ import annotations
 import io
 import json
 import math
+import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1098,17 +1100,43 @@ class TestMilestone5StressAndNegativePlane(unittest.TestCase):
             proj_dir, stress_zip, _ = _create_4layer_negative_plane_fixture(
                 tmp_path, width_mm=140.0, height_mm=90.0, fine_pitch_stress=True
             )
-            ec, vf, _ = run_verification(
-                project_path=proj_dir,
-                truth_path=None,
-                package_path=stress_zip,
-                out_dir=tmp_path / "out_stress",
-                report_format="json",
-                overlay_format="none",
+            env = os.environ.copy()
+            existing_pp = env.get("PYTHONPATH")
+            env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SRC_DIR)
+            out_dir = tmp_path / "out_stress"
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "jlc_fab_verify",
+                    "--project",
+                    str(proj_dir),
+                    "--package",
+                    str(stress_zip),
+                    "--out",
+                    str(out_dir),
+                    "--report-format",
+                    "json",
+                    "--overlay-format",
+                    "none",
+                ],
+                cwd=str(ROOT_DIR),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
             )
-            self.assertEqual(ec, EXIT_PASS, msg=json.dumps(vf, indent=2))
+            self.assertEqual(
+                proc.returncode,
+                EXIT_PASS,
+                msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}",
+            )
+            vf = json.loads((out_dir / "verify_findings.json").read_text(encoding="utf-8"))
             self.assertEqual(vf["findings"], [])
-            self.assertLess(float(vf["summary"]["peak_memory_mb"]), 500.0)
+            peak_mb = float(vf["summary"]["peak_memory_mb"])
+            self.assertGreater(peak_mb, 0.0)
+            self.assertLess(peak_mb, 500.0)
 
     def test_negative_plane_masks_schema_dict_cutouts_on_both_backends(self) -> None:
         truth_cutout = {

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -77,7 +79,28 @@ class TestMutationSuiteSmoke(unittest.TestCase):
     def test_peak_working_set_helper(self) -> None:
         mb = get_peak_working_set_mb()
         self.assertGreater(mb, 0.0)
-        self.assertLess(mb, 500.0)
+        self.assertLess(mb, 4096.0)
+
+        env = os.environ.copy()
+        existing_pp = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = f"{SRC_DIR}{os.pathsep}{existing_pp}" if existing_pp else str(SRC_DIR)
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from jlc_fab_verify.runner import get_peak_working_set_mb; print(get_peak_working_set_mb())",
+            ],
+            cwd=str(ROOT_DIR),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}")
+        fresh_mb = float(proc.stdout.strip())
+        self.assertGreater(fresh_mb, 0.0)
+        self.assertLess(fresh_mb, 500.0)
 
     def test_excellon_mutators_roundtrip_and_errors(self) -> None:
         deleted, cnt = ms.mutate_excellon_delete_hole(SAMPLE_EXCELLON, 30.0, 40.5, tol_mm=0.05)
