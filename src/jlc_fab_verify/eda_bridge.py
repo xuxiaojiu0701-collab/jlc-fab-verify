@@ -34,7 +34,7 @@ from PIL import Image, ImageDraw
 
 from . import __version__
 from ._resources import resolve_bundled_path
-from .agent_report import build_remediation_playbook, classify_finding_root_cause
+from .agent_report import build_remediation_playbook, classify_finding_root_cause, compare_agent_reports
 from .enig_badge import (
     GITHUB_REPO_URL,
     BadgeAlreadySealedError,
@@ -514,6 +514,16 @@ _CHECKS_ORDER_ZH: tuple[tuple[str, str], ...] = (
     ("connectivity", "铜皮连通域"),
 )
 
+_CHECK_KEY_TYPES: dict[str, set[str]] = {
+    "outline_layers": {"outline_layers", "alignment"},
+    "drill": {"drill"},
+    "pad_mask": {"pad_mask"},
+    "stencil": {"stencil"},
+    "cpl": {"cpl"},
+    "bom_cpl": {"bom_cpl"},
+    "connectivity": {"connectivity", "net_open", "net_short"},
+}
+
 
 def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> dict[str, Any]:
     """Build a compact sign-off health summary from report artifacts without altering schema v1.0."""
@@ -527,13 +537,14 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
     findings = list(payload.get("findings") or [])
     checks_matrix: list[dict[str, Any]] = []
     for key, label_zh in _CHECKS_ORDER_ZH:
-        matching = [f for f in findings if str(f.get("check_type") or "") == key]
-        if key in degraded_names:
-            st = "skipped"
-        elif any(str(f.get("severity") or "").lower() in {"fatal", "error"} for f in matching):
+        type_set = _CHECK_KEY_TYPES.get(key, {key})
+        matching = [f for f in findings if str(f.get("check_type") or "") in type_set]
+        if any(str(f.get("severity") or "").lower() in {"fatal", "error"} for f in matching):
             st = "fail"
         elif any(str(f.get("severity") or "").lower() == "warn" for f in matching):
             st = "warn"
+        elif degraded_names & type_set:
+            st = "skipped"
         else:
             st = "pass"
         checks_matrix.append(
@@ -593,6 +604,11 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                         smt_sides = "仅底面 (Bottom)"
                     else:
                         smt_sides = "无贴片器件"
+                    missing_lcsc_list = [
+                        str(c.get("designator") or "")
+                        for c in in_bom_comps
+                        if not str(c.get("lcsc_code") or "").strip()
+                    ]
                     components_summary = {
                         "total": len(comps),
                         "in_bom": len(in_bom_comps),
@@ -602,10 +618,12 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                         "bottom": bottom_count,
                         "unique_footprints": len(uniq_fps),
                         "smt_sides": smt_sides,
+                        "missing_lcsc_count": len(missing_lcsc_list),
+                        "missing_lcsc_designators": [d for d in missing_lcsc_list if d][:8],
                     }
 
                     pads = [p for p in (dt.get("pads") or []) if isinstance(p, dict)]
-                    vias = dt.get("vias") or []
+                    vias = [v for v in (dt.get("vias") or []) if isinstance(v, dict)]
                     nets = dt.get("nets") or []
                     pth_hole_count = sum(
                         1
@@ -618,13 +636,39 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                         if float(p.get("hole_diameter_mm") or 0.0) > 0.0 and not bool(p.get("is_plated"))
                     )
                     slot_count = sum(1 for p in pads if float(p.get("slot_length_mm") or 0.0) > 0.0)
+                    hole_diams: list[float] = []
+                    annular_rings: list[float] = []
+                    for p in pads:
+                        hd = float(p.get("hole_diameter_mm") or 0.0)
+                        if hd > 0.0:
+                            hole_diams.append(hd)
+                            if bool(p.get("is_plated")):
+                                min_pad_dim = min(float(p.get("width_mm") or 0.0), float(p.get("height_mm") or 0.0))
+                                if min_pad_dim > 0.0:
+                                    annular_rings.append((min_pad_dim - hd) * 0.5)
+                    for v in vias:
+                        hd = float(v.get("hole_diameter_mm") or 0.0)
+                        od = float(v.get("outer_diameter_mm") or 0.0)
+                        if hd > 0.0:
+                            hole_diams.append(hd)
+                            if bool(v.get("is_plated", True)) and od > 0.0:
+                                annular_rings.append((od - hd) * 0.5)
+                    min_drill_mm = round(min(hole_diams), 3) if hole_diams else None
+                    min_annular_ring_mm = round(min(annular_rings), 3) if annular_rings else None
+                    drill_below_jlc_std = bool(
+                        min_drill_mm is not None
+                        and ((layer_count <= 2 and min_drill_mm < 0.20) or (layer_count >= 4 and min_drill_mm < 0.15))
+                    )
                     pads_and_drills = {
                         "pad_count": len(pads),
-                        "via_count": len(vias) if isinstance(vias, list) else 0,
+                        "via_count": len(vias),
                         "pth_hole_count": pth_hole_count,
                         "npth_hole_count": npth_hole_count,
                         "slot_count": slot_count,
                         "net_count": len(nets) if isinstance(nets, list) else 0,
+                        "min_drill_mm": min_drill_mm,
+                        "min_annular_ring_mm": min_annular_ring_mm,
+                        "drill_below_jlc_std": drill_below_jlc_std,
                     }
             except (OSError, json.JSONDecodeError, TypeError, ValueError):
                 pass
@@ -1110,7 +1154,9 @@ def _update_bridge_report(
 ) -> dict[str, Any]:
     cond: threading.Condition = bridge_state["cond"]
     with cond:
-        next_rev = int(bridge_state.get("report_rev") or 0) + 1
+        prev_agent = bridge_state.get("agent_report")
+        prev_rev = int(bridge_state.get("report_rev") or 0)
+        next_rev = prev_rev + 1
         enriched = _attach_report_metadata(
             payload,
             report_dir,
@@ -1119,6 +1165,31 @@ def _update_bridge_report(
             report_rev=next_rev,
             live_truth_diagnostics=live_truth_diagnostics,
         )
+        if (
+            isinstance(prev_agent, dict)
+            and isinstance(agent_report, dict)
+            and "verdict" in prev_agent
+            and "verdict" in agent_report
+            and isinstance(prev_agent.get("root_cause_groups"), list)
+            and isinstance(agent_report.get("root_cause_groups"), list)
+        ):
+            try:
+                prev_pid = str(prev_agent.get("project_id") or "")
+                cur_pid = str(agent_report.get("project_id") or "")
+                same_project = bool(prev_pid and cur_pid and prev_pid == cur_pid) or (not prev_pid and not cur_pid)
+                diff = compare_agent_reports(prev_agent, agent_report)
+                enriched["run_diff"] = {
+                    "same_project": same_project,
+                    "prev_rev": prev_rev,
+                    "closed_loop_status": diff["closed_loop_status"],
+                    "before_verdict": diff["before_verdict"],
+                    "after_verdict": diff["after_verdict"],
+                    "resolved_count": diff["resolved_count"],
+                    "remaining_count": diff["remaining_count"],
+                    "new_regression_count": diff["new_regression_count"],
+                }
+            except (KeyError, TypeError, ValueError):
+                pass
         bridge_state["report_rev"] = next_rev
         bridge_state["payload"] = enriched
         bridge_state["agent_report"] = agent_report
@@ -1538,10 +1609,12 @@ def _assemble_live_truth_project(
         merged_lines.extend(str(ln) for ln in (sec.get("lines") or []))
     merged_text = "\n".join(merged_lines) + "\n"
 
+    has_evar_files = False
     if proj_extract_usable and extracted_epcb2_files:
         p_root, meta_json, _, _ = _resolve_project_and_meta(proj_extract_dir)
         target_epcb2 = _find_epcb2_file(p_root, meta_json)
         target_epcb2.write_text(merged_text, encoding="utf-8")
+        has_evar_files = bool(list(p_root.rglob("*.evar")))
         result_path = p_root
     else:
         live_proj_dir = live_root / "live_project"
@@ -1551,11 +1624,16 @@ def _assemble_live_truth_project(
         if proj_extract_usable:
             for aux_file in all_files:
                 if aux_file.suffix.lower() in {".evar", ".esch2"}:
+                    if aux_file.suffix.lower() == ".evar":
+                        has_evar_files = True
                     rel = aux_file.relative_to(proj_extract_dir)
                     dst = live_proj_dir / rel
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    dst.write_bytes(aux_file.read_bytes())
-        result_path = live_pcb
+                    if dst.resolve() != aux_file.resolve():
+                        dst.write_bytes(aux_file.read_bytes())
+        if not has_evar_files:
+            has_evar_files = bool(list(live_proj_dir.rglob("*.evar")))
+        result_path = live_proj_dir if has_evar_files else live_pcb
 
     merged_fp_uuids = {
         str(sec.get("uuid") or "").strip()
@@ -1583,6 +1661,7 @@ def _assemble_live_truth_project(
         "merged_devices": merged_devices,
         "pcb_footprint_refs": sorted(pcb_fp_refs),
         "missing_footprints": missing_footprints,
+        "has_evar_files": has_evar_files,
     }
     if log is not None:
         log(
@@ -2222,7 +2301,8 @@ def _render_bridge_status_html() -> bytes:
     </div>
 
     <div class="footer">
-      <strong>隐私与常驻说明：</strong>100% 本机回环运行（<code>127.0.0.1</code>），绝不上传任何工程文件。关闭此窗口后引擎将继续常驻右下角托盘；如需退出请右键托盘盾牌图标。
+      <strong>隐私与常驻说明：</strong>100% 本机回环运行（<code>127.0.0.1</code>），绝不上传任何工程文件；仅在主动点击「铸造沉金铭牌」时只读查询 GitHub 公开 API。关闭此窗口后引擎将继续常驻右下角托盘；如需退出请右键托盘盾牌图标。
+      <span style="display:inline-block;margin-left:6px;"><a href="{GITHUB_REPO_URL}/issues" target="_blank" rel="noopener noreferrer" style="color:#7dd3fc;">反馈问题 / GitHub Issues</a></span>
     </div>
   </div>
 
@@ -2421,6 +2501,11 @@ def _render_bridge_status_html() -> bytes:
           body: "{{}}"
         }}).then(function(resp) {{
           if (!resp.ok) throw new Error("HTTP " + resp.status);
+          return resp.json();
+        }}).then(function(data) {{
+          if (!data || !data.opened) {{
+            window.open((data && data.url) || "/report.html", "_blank", "noopener,noreferrer");
+          }}
         }}).catch(function() {{
           window.open("/report.html", "_blank", "noopener,noreferrer");
         }});
@@ -2454,7 +2539,10 @@ def _render_bridge_status_html() -> bytes:
         stMode.textContent = MODE_LABELS[modeKey] || "待命中";
 
         if (btnOpenReport) {{
-          btnOpenReport.disabled = !data.report_loaded;
+          var canOpenHtml = (data.report_html_available !== undefined)
+            ? Boolean(data.report_html_available)
+            : Boolean(data.report_loaded);
+          btnOpenReport.disabled = !canOpenHtml;
         }}
 
         if (data.extension_connected) {{
@@ -2723,11 +2811,21 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             return
 
         if route in {"/report.html", "/report"}:
-            if not rep_dir_str:
+            qs = urllib.parse.parse_qs(parsed_url.query)
+            target_dir_str = rep_dir_str
+            raw_rev_vals = qs.get("v")
+            if raw_rev_vals:
+                try:
+                    req_rev = int(str(raw_rev_vals[0]).strip())
+                except ValueError:
+                    req_rev = None
+                if req_rev is not None:
+                    target_dir_str = rep_dirs_by_rev.get(req_rev)
+            if not target_dir_str:
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "No report directory loaded."})
                 return
-            report_html_path = (Path(rep_dir_str) / "report.html").resolve()
-            if report_html_path.parent != Path(rep_dir_str).resolve() or not report_html_path.is_file():
+            report_html_path = (Path(target_dir_str) / "report.html").resolve()
+            if report_html_path.parent != Path(target_dir_str).resolve() or not report_html_path.is_file():
                 self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": "report.html not found in loaded report directory."})
                 return
             try:
@@ -2750,6 +2848,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 last_mode = self.bridge_state.get("last_run_mode")
                 loaded = self.bridge_state.get("payload")
                 rep_dir = self.bridge_state.get("report_dir")
+            report_html_available = bool(rep_dir and (Path(rep_dir) / "report.html").is_file())
             gateway_info = (
                 client.discover_gateway()
                 if probe_gw
@@ -2763,6 +2862,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     "version": __version__,
                     "bridge_instance_id": instance_id,
                     "report_loaded": loaded is not None,
+                    "report_html_available": report_html_available,
                     "report_dir": rep_dir,
                     "report_rev": report_rev,
                     "finding_count": len(loaded["findings"]) if loaded else 0,
@@ -2999,9 +3099,16 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             )
             return
         if route == "/clear":
-            if not dry_run and _is_extension_connected(self.bridge_state):
+            try:
+                ack_timeout = float(body.get("ack_timeout", 1.5))
+            except (TypeError, ValueError):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid 'ack_timeout' value."})
+                return
+            with self.bridge_state["cond"]:
+                ext_connected = _is_extension_connected(self.bridge_state)
+            if not dry_run and ext_connected:
                 seq = _publish_event(self.bridge_state, "clear", {})
-                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=body.get("ack_timeout", 1.5))
+                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=ack_timeout)
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -3022,6 +3129,11 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             return
 
         if route == "/locate":
+            try:
+                ack_timeout = float(body.get("ack_timeout", 1.5))
+            except (TypeError, ValueError):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid 'ack_timeout' value."})
+                return
             finding = body.get("finding")
             if not isinstance(finding, dict):
                 fid = str(body.get("finding_id") or "").strip()
@@ -3045,17 +3157,27 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     )
                     return
             zoom = bool(body.get("zoom", True))
-            if not dry_run and _is_extension_connected(self.bridge_state):
+            try:
                 geom = finding.get("mil_geometry") or finding_to_mil_geometry(finding)
+                locate_script = build_locate_script(finding, zoom=zoom)
+            except (KeyError, TypeError, ValueError) as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Invalid finding payload for locate: {exc}"},
+                )
+                return
+            with self.bridge_state["cond"]:
+                ext_connected = _is_extension_connected(self.bridge_state)
+            if not dry_run and ext_connected:
                 seq = _publish_event(self.bridge_state, "locate", {"finding": finding, "zoom": zoom})
-                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=body.get("ack_timeout", 1.5))
+                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=ack_timeout)
                 self._send_json(
                     HTTPStatus.OK,
                     {
                         "ok": True,
                         "finding_id": finding.get("finding_id"),
                         "mil_geometry": geom,
-                        "locate_script": build_locate_script(finding, zoom=zoom),
+                        "locate_script": locate_script,
                         "dry_run": False,
                         "dispatch_channel": "eext_bridge",
                         "bridge_dispatched": True,
@@ -3065,7 +3187,14 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
-            res = client.locate_finding(finding, zoom=zoom, dry_run=dry_run)
+            try:
+                res = client.locate_finding(finding, zoom=zoom, dry_run=dry_run)
+            except (KeyError, TypeError, ValueError) as exc:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Invalid finding payload for locate: {exc}"},
+                )
+                return
             self._send_json(HTTPStatus.OK, res)
             return
 
@@ -3264,7 +3393,11 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                         log=self._log_verbose,
                     )
                     if variant != "default":
-                        has_evar = proj_path.is_dir() and bool(list(proj_path.rglob("*.evar")))
+                        has_evar = (
+                            bool(live_diag.get("has_evar_files"))
+                            or (proj_path.is_dir() and bool(list(proj_path.rglob("*.evar"))))
+                            or (proj_path.is_file() and bool(list(proj_path.parent.parent.rglob("*.evar"))))
+                        )
                         if live_diag.get("mode") != "zip_complete" and not has_evar:
                             raise ValueError(
                                 f"Non-default assembly variant '{variant}' requires a local .eprj3 'project_path' "
@@ -3401,12 +3534,14 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             )
             if bool(body.get("auto_locate_first", False)) and findings:
                 seq = _publish_event(self.bridge_state, "locate", {"finding": findings[0], "zoom": True})
+            with self.bridge_state["cond"]:
+                ext_connected_push = _is_extension_connected(self.bridge_state)
             self._send_json(
                 HTTPStatus.OK,
                 {
                     "ok": True,
                     "event_seq": seq,
-                    "extension_connected": _is_extension_connected(self.bridge_state),
+                    "extension_connected": ext_connected_push,
                     "finding_count": len(findings),
                 },
             )
@@ -3734,23 +3869,47 @@ def main(argv: list[str] | None = None) -> int:
             except OSError as exc:
                 winerr = getattr(exc, "winerror", None)
                 if exc.errno == errno.EADDRINUSE or winerr in {10048, 10013}:
-                    if use_tray:
-                        running_url = f"http://{args.host}:{args.port}/"
-                        opened = open_desktop_window(running_url)
-                        if not opened:
-                            show_info_messagebox(
-                                "FabVerify 本地引擎",
-                                f"FabVerify 本地引擎已在运行中（{running_url}）。\n"
-                                "可在 Windows 右下角任务栏托盘找到图标。",
+                    running_url = f"http://{args.host}:{args.port}/"
+                    existing_is_bridge = False
+                    try:
+                        with urllib.request.urlopen(f"{running_url}health?probe_gateway=0", timeout=0.8) as probe_resp:
+                            probe_data = json.loads(probe_resp.read().decode("utf-8", errors="replace"))
+                            existing_is_bridge = bool(
+                                isinstance(probe_data, dict)
+                                and probe_data.get("ok") is True
+                                and probe_data.get("service") == "jlc-verify-bridge"
                             )
-                        return 0
+                    except Exception:
+                        existing_is_bridge = False
+                    if use_tray:
+                        if existing_is_bridge:
+                            opened = open_desktop_window(running_url)
+                            if not opened:
+                                show_info_messagebox(
+                                    "FabVerify 本地引擎",
+                                    f"FabVerify 本地引擎已在运行中（{running_url}）。\n"
+                                    "可在 Windows 右下角任务栏托盘找到图标。",
+                                )
+                            return 0
+                        err_detail = (
+                            f"无法绑定端口 {args.port}（可能是 Windows 系统保留端口权限冲突 WSAEACCES 10013，"
+                            f"或被其他程序占用）。\n\n请尝试在终端使用备用端口启动：\n"
+                            f"jlc-verify-bridge serve --port 49636"
+                        )
+                        show_info_messagebox("FabVerify 本地引擎启动失败", err_detail)
+                        return 2
                     print(
                         json.dumps(
                             {
                                 "ok": False,
                                 "error": (
-                                    f"Port {args.port} on {args.host} is already in use or unavailable "
-                                    "(another jlc-verify-bridge instance may already be running)."
+                                    f"Port {args.port} on {args.host} is already in use or blocked "
+                                    f"(errno={exc.errno}, winerror={winerr}). "
+                                    + (
+                                        "Another jlc-verify-bridge instance appears to be running."
+                                        if existing_is_bridge
+                                        else "Try specifying an alternate port such as --port 49636."
+                                    )
                                 ),
                             },
                             ensure_ascii=False,
@@ -3772,9 +3931,9 @@ def main(argv: list[str] | None = None) -> int:
                     bstate = getattr(srv, "bridge_state", None)
                     if not isinstance(bstate, dict):
                         return None
-                    lock_obj = bstate.get("lock")
-                    if lock_obj is not None:
-                        with lock_obj:
+                    cond_obj = bstate.get("cond")
+                    if cond_obj is not None:
+                        with cond_obj:
                             rep_dir_str = bstate.get("report_dir")
                     else:
                         rep_dir_str = bstate.get("report_dir")

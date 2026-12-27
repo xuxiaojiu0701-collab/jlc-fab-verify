@@ -520,6 +520,9 @@ var edaEsbuildExportName = (() => {
       const err = new Error(parsed.error || ('HTTP ' + status));
       err.httpStatus = status;
       err.bridgeCode = parsed.code || '';
+      if (parsed && parsed.badge) {
+        err.badge = parsed.badge;
+      }
       throw err;
     }
     return parsed;
@@ -926,9 +929,21 @@ var edaEsbuildExportName = (() => {
       typeof options === 'object' &&
       (options._fromRpc || options.bridgeUrl || options.bridge_url || options.autoOpenPanel === false || options.projectPath || options.project_path)
     );
+    const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
+    if (!isProgrammatic) {
+      try {
+        await _bridgeFetchJson(bridgeUrl + '/health?probe_gateway=0', { method: 'GET' });
+      } catch (probeErr) {
+        const probeMsg = String(probeErr && probeErr.message ? probeErr.message : probeErr);
+        _toast('FabVerify：未检测到本地校验引擎 (127.0.0.1:49635)，已打开 3 步引导面板。', 'error', 8);
+        if (opts.autoOpenPanel !== false) {
+          await openVerifyPanel();
+        }
+        return { ok: false, error: probeMsg };
+      }
+    }
     _toast('FabVerify：正在导出当前 PCB 生产文件并执行本地校验...', 'info', 4);
     try {
-      const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
       const bundle = await exportLiveBundle(opts);
       const resp = await _bridgeFetchJson(bridgeUrl + '/verify-live', {
         method: 'POST',
@@ -953,6 +968,9 @@ var edaEsbuildExportName = (() => {
     } catch (err) {
       const msg = String(err && err.message ? err.message : err);
       _toast('FabVerify 实检失败：' + msg, 'error', 8);
+      if (!isProgrammatic && opts.autoOpenPanel !== false && /无法连接|伴侣|ECONNREFUSED|外部交互|权限|49635/i.test(msg)) {
+        await openVerifyPanel();
+      }
       if (isProgrammatic) {
         throw err;
       }

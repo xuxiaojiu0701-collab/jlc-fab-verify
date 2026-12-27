@@ -60,6 +60,8 @@ def _mm_to_px(
 
 def _finding_matches_side(finding: dict[str, Any], side: str) -> bool:
     layer = finding.get("layer")
+    if side in {"inner1", "inner2"}:
+        return layer in {side, "multi", "outline", None}
     if isinstance(layer, str) and layer.startswith("inner"):
         return True
     return layer in {side, "multi", "outline", None}
@@ -190,7 +192,7 @@ def _build_interactive_svg(
     parts.append("</g>")
 
     parts.append('<g data-layer="fab_mask">')
-    if parsed_fab is not None:
+    if parsed_fab is not None and side in {"top", "bottom"}:
         mask_layer = f"{side}_mask"
         paste_layer = f"{side}_paste"
         for fl_name, color in ((mask_layer, MASK_COLOR), (paste_layer, PASTE_COLOR)):
@@ -298,6 +300,15 @@ def write_interactive_html_report(
     project_id = str(design_truth["meta"]["project_id"])
     effective_out_dir = out_dir or out_path.parent
 
+    copper_ops_map = getattr(parsed_fab, "copper_ops_by_layer", None) or {}
+    copper_pol_map = getattr(parsed_fab, "copper_polarity_by_layer", None) or {}
+    inner_sides = [
+        s
+        for s in ("inner1", "inner2")
+        if s in copper_ops_map or str(copper_pol_map.get(s) or "").upper() == "NEG"
+    ]
+    all_sides = ["top", "bottom", *inner_sides]
+
     normalized = normalize_findings_payload(verify_findings)
     enriched_findings: list[dict[str, Any]] = []
     for item in normalized["findings"]:
@@ -309,14 +320,33 @@ def write_interactive_html_report(
             else None
         )
         layer_val = item_copy.get("layer")
-        item_copy["side_hint"] = "bottom" if layer_val == "bottom" else "top"
+        if layer_val in inner_sides:
+            item_copy["side_hint"] = str(layer_val)
+        elif layer_val == "bottom":
+            item_copy["side_hint"] = "bottom"
+        else:
+            item_copy["side_hint"] = "top"
         enriched_findings.append(item_copy)
 
-    svg_top, meta_top = _build_interactive_svg(
-        "top", design_truth, align, verify_findings["findings"], parsed_fab
+    svg_by_side: dict[str, str] = {}
+    meta_by_side: dict[str, dict[str, float]] = {}
+    for side_key in all_sides:
+        s_svg, s_meta = _build_interactive_svg(
+            side_key, design_truth, align, verify_findings["findings"], parsed_fab
+        )
+        svg_by_side[side_key] = s_svg
+        meta_by_side[side_key] = s_meta
+
+    inner_buttons_html = "".join(
+        f'<button class="btn side-btn" data-side-mode="{s}" type="button">'
+        f'{"Inner1" if s == "inner1" else "Inner2"}</button>'
+        for s in inner_sides
     )
-    svg_bot, meta_bot = _build_interactive_svg(
-        "bottom", design_truth, align, verify_findings["findings"], parsed_fab
+    inner_panes_html = "".join(
+        f'<div id="pane-{s}" class="svg-pane hidden">'
+        f'<div class="pane-label">{"INNER 1 LAYER" if s == "inner1" else "INNER 2 LAYER"}</div>'
+        f"{svg_by_side[s]}</div>"
+        for s in inner_sides
     )
 
     embedded_data = {
@@ -336,7 +366,9 @@ def write_interactive_html_report(
         "limitations": verify_findings.get("limitations", []),
         "degraded_checks": summary.get("degraded_checks", []),
         "findings": enriched_findings,
-        "svg_meta": {"top": meta_top, "bottom": meta_bot},
+        "svg_meta": meta_by_side,
+        "all_sides": all_sides,
+        "inner_sides": inner_sides,
     }
 
     coverage_html = ", ".join(
@@ -383,11 +415,12 @@ def write_interactive_html_report(
         and badge_state.get("badge_no")
     )
     body_cls_attr = ' class="theme-enig"' if enig_active else ""
-    enig_pill_html = ""
     if enig_active and badge_state is not None:
         enig_no = int(badge_state["badge_no"])
         enig_user = html.escape(str(badge_state.get("github_username") or ""))
-        enig_pill_html = f'<span class="pill pill-enig">✦ ENIG NO.{enig_no:04d} · @{enig_user}</span>'
+        enig_pill_html = f'<span id="enig-header-pill" class="pill pill-enig">✦ ENIG NO.{enig_no:04d} · @{enig_user}</span>'
+    else:
+        enig_pill_html = '<span id="enig-header-pill" class="pill pill-enig hidden"></span>'
 
     doc = f"""<!DOCTYPE html>
 <html lang="en">
@@ -518,15 +551,16 @@ def write_interactive_html_report(
 
   <div class="toolbar-bar">
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-      <strong>EasyEDA Pro Bridge:</strong>
+      <strong id="lbl-bridge">EasyEDA Pro Bridge:</strong>
       <input id="bridge-url" class="input" type="text" value="http://127.0.0.1:49635" style="width:190px;" aria-label="Bridge URL"/>
       <button id="btn-test-bridge" class="btn" type="button">Test Bridge</button>
       <button id="btn-clear-eda" class="btn" type="button">Clear EDA Highlights</button>
       <span id="bridge-status" class="pill">Offline / Dual-mode ready</span>
     </div>
     <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+      <button id="btn-lang-toggle" class="btn" type="button">EN</button>
       <button id="btn-export-json" class="btn" type="button">Export Filtered JSON</button>
-      <span style="color:var(--muted);">Keys: Up/Down or J/K select, 0 fit, Esc close zoom</span>
+      <span id="lbl-keys-hint" style="color:var(--muted);">Keys: Up/Down or J/K select, 0 fit, Esc close zoom</span>
     </div>
   </div>
 
@@ -551,14 +585,15 @@ def write_interactive_html_report(
         <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">
           <button class="btn active side-btn" data-side-mode="top" type="button">Top</button>
           <button class="btn side-btn" data-side-mode="bottom" type="button">Bottom</button>
+          {inner_buttons_html}
           <button class="btn side-btn" data-side-mode="split" type="button">Split</button>
           <span style="width:8px;"></span>
-          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="outline" checked/> Outline</label>
-          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="copper" checked/> Copper</label>
-          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="pads" checked/> Pads</label>
-          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="fab_mask" checked/> Mask/Paste</label>
-          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="drills" checked/> Drills/Vias</label>
-          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="findings" checked/> Findings</label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="outline" checked/> <span id="lbl-lay-outline">Outline</span></label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="copper" checked/> <span id="lbl-lay-copper">Copper</span></label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="pads" checked/> <span id="lbl-lay-pads">Pads</span></label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="fab_mask" checked/> <span id="lbl-lay-mask">Mask/Paste</span></label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="drills" checked/> <span id="lbl-lay-drills">Drills/Vias</span></label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="findings" checked/> <span id="lbl-lay-findings">Findings</span></label>
         </div>
         <div style="display:flex;gap:6px;">
           <button id="btn-zoom-in" class="btn" type="button">+</button>
@@ -570,16 +605,17 @@ def write_interactive_html_report(
       <div id="viewport-wrap" class="viewport-wrap">
         <div id="pane-top" class="svg-pane">
           <div class="pane-label">TOP LAYER</div>
-          {svg_top}
+          {svg_by_side["top"]}
         </div>
         <div id="pane-bottom" class="svg-pane hidden">
           <div class="pane-label">BOTTOM LAYER</div>
-          {svg_bot}
+          {svg_by_side["bottom"]}
         </div>
+        {inner_panes_html}
       </div>
       <div class="coord-bar">
         <span id="cursor-coords">Cursor: move over PCB canvas for mm / mil coordinates</span>
-        <span>Wheel: zoom | Drag: pan | Click red/amber box: inspect</span>
+        <span id="lbl-canvas-hint">Wheel: zoom | Drag: pan | Click red/amber box: inspect</span>
       </div>
     </div>
 
@@ -629,11 +665,12 @@ def write_interactive_html_report(
               </div>
               <div id="ins-coords" class="meta-line" style="margin-top:6px;"></div>
               <div style="margin-top:8px;font-size:12px;">
-                <div><strong>Refs:</strong> <span id="ins-refs"></span></div>
-                <div style="margin-top:4px;"><strong>Expected:</strong> <span id="ins-expected"></span></div>
-                <div style="margin-top:4px;"><strong>Actual:</strong> <span id="ins-actual"></span></div>
-                <div style="margin-top:4px;"><strong>Likely Cause:</strong> <span id="ins-cause"></span></div>
-                <div style="margin-top:6px;"><strong>Remediation Steps:</strong><ol id="ins-steps" style="margin:4px 0 0 18px;padding:0;"></ol></div>
+                <div id="ins-zh-title-row" class="hidden" style="margin-bottom:4px;font-weight:700;color:#fef3c7;"><span id="ins-zh-title"></span></div>
+                <div><strong id="lbl-ins-refs">Refs:</strong> <span id="ins-refs"></span></div>
+                <div style="margin-top:4px;"><strong id="lbl-ins-expected">Expected:</strong> <span id="ins-expected"></span></div>
+                <div style="margin-top:4px;"><strong id="lbl-ins-actual">Actual:</strong> <span id="ins-actual"></span></div>
+                <div style="margin-top:4px;"><strong id="lbl-ins-cause">Likely Cause:</strong> <span id="ins-cause"></span></div>
+                <div style="margin-top:6px;"><strong id="lbl-ins-steps">Remediation Steps:</strong><ol id="ins-steps" style="margin:4px 0 0 18px;padding:0;"></ol></div>
               </div>
             </div>
             <div id="ins-crop-box" style="text-align:center;">
@@ -663,9 +700,99 @@ def write_interactive_html_report(
     const dataEl = document.getElementById("jlc-verify-data");
     const REPORT = JSON.parse(dataEl.textContent || "{{}}");
     const FINDINGS = Array.isArray(REPORT.findings) ? REPORT.findings : [];
+    const ALL_SIDES = Array.isArray(REPORT.all_sides) && REPORT.all_sides.length ? REPORT.all_sides : ["top", "bottom"];
     const MM_TO_MIL = 1.0 / 0.0254;
+    const I18N = {{
+      zh: {{
+        toggleBtn: "EN",
+        bridgeLbl: "嘉立创 EDA 伴侣：",
+        testBridge: "测试伴侣连接",
+        clearEda: "清除画布高亮",
+        exportJson: "导出筛选 JSON",
+        keysHint: "快捷键：↑/↓ 或 J/K 切换，0 适配全板，Esc 关闭放大",
+        cursorIdle: "坐标：移动鼠标到 PCB 画布查看 mm / mil 实时坐标",
+        canvasHint: "滚轮缩放 | 拖拽平移 | 点击红/黄框查看证据",
+        fit: "全板适配",
+        zoomSel: "聚焦选中",
+        top: "顶层 Top",
+        bottom: "底层 Bottom",
+        inner1: "内层1 Inner1",
+        inner2: "内层2 Inner2",
+        split: "双面分屏",
+        layOutline: "板框",
+        layCopper: "铜皮",
+        layPads: "焊盘",
+        layMask: "阻焊/钢网",
+        layDrills: "钻孔/过孔",
+        layFindings: "缺陷框",
+        list: "列表",
+        group: "按根因分组",
+        all: "全部",
+        fatal: "致命",
+        error: "错误",
+        warn: "警告",
+        searchPh: "搜索编号、网络、位号、原因...",
+        findings: "问题清单",
+        passBanner: "全部确定性交叉校验通过（0 处制造偏差），左侧双面/多层铜皮交互视口仍可自由缩放复核。",
+        insEmpty: "请在列表中选择一条问题，或点击左侧画布上的红/黄框查看铜皮证据图与修复指引。",
+        refs: "位号/网络：",
+        expected: "期望 / 是什么：",
+        actual: "实际 / 情况：",
+        cause: "对制板的影响 / 根因：",
+        steps: "修复步骤：",
+        locateEda: "在嘉立创 EDA 中定位",
+        copyMd: "复制修复方案 (MD)",
+        copyJs: "复制定位脚本 (JS)",
+        noCrop: "无 PNG 裁剪图（需开启 overlay PNG/both）",
+        offlineReady: "离线 / 双模式就绪",
+      }},
+      en: {{
+        toggleBtn: "中文",
+        bridgeLbl: "EasyEDA Pro Bridge:",
+        testBridge: "Test Bridge",
+        clearEda: "Clear EDA Highlights",
+        exportJson: "Export Filtered JSON",
+        keysHint: "Keys: Up/Down or J/K select, 0 fit, Esc close zoom",
+        cursorIdle: "Cursor: move over PCB canvas for mm / mil coordinates",
+        canvasHint: "Wheel: zoom | Drag: pan | Click red/amber box: inspect",
+        fit: "Fit",
+        zoomSel: "Zoom Selected",
+        top: "Top",
+        bottom: "Bottom",
+        inner1: "Inner1",
+        inner2: "Inner2",
+        split: "Split",
+        layOutline: "Outline",
+        layCopper: "Copper",
+        layPads: "Pads",
+        layMask: "Mask/Paste",
+        layDrills: "Drills/Vias",
+        layFindings: "Findings",
+        list: "List",
+        group: "Grouped",
+        all: "All",
+        fatal: "Fatal",
+        error: "Error",
+        warn: "Warn",
+        searchPh: "Search ID, net, designator, cause...",
+        findings: "Findings",
+        passBanner: "All active deterministic cross-source checks passed with zero defects. Interactive PCB viewport on the left remains live for design inspection.",
+        insEmpty: "Select a finding from the list or click a marker box on the PCB canvas to inspect evidence and locate it in EasyEDA Pro.",
+        refs: "Refs:",
+        expected: "Expected:",
+        actual: "Actual:",
+        cause: "Likely Cause:",
+        steps: "Remediation Steps:",
+        locateEda: "Locate in EasyEDA Pro",
+        copyMd: "Copy Fix Plan (MD)",
+        copyJs: "Copy Locate JS",
+        noCrop: "No PNG crop (run with overlay PNG/both)",
+        offlineReady: "Offline / Dual-mode ready",
+      }},
+    }};
 
     const state = {{
+      lang: "zh",
       sideMode: "top",
       viewMode: "list",
       sev: "all",
@@ -677,16 +804,104 @@ def write_interactive_html_report(
       viewBoxes: {{}},
     }};
 
-    const svgTop = document.getElementById("pcb-svg-top");
-    const svgBot = document.getElementById("pcb-svg-bottom");
+    const svgBySide = {{}};
+    const paneBySide = {{}};
+    ALL_SIDES.forEach((s) => {{
+      svgBySide[s] = document.getElementById("pcb-svg-" + s);
+      paneBySide[s] = document.getElementById("pane-" + s);
+    }});
     const wrap = document.getElementById("viewport-wrap");
-    const paneTop = document.getElementById("pane-top");
-    const paneBot = document.getElementById("pane-bottom");
     const tbody = document.getElementById("findings-tbody");
     const groupWrap = document.getElementById("findings-group-wrap");
     const listWrap = document.getElementById("findings-list-wrap");
     const cursorEl = document.getElementById("cursor-coords");
     const toastEl = document.getElementById("ins-toast");
+    const enigHeaderPill = document.getElementById("enig-header-pill");
+
+    function pad4(num) {{
+      let s = String(Number(num || 0));
+      while (s.length < 4) s = "0" + s;
+      return s;
+    }}
+
+    function syncLiveEnigBadge() {{
+      if (window.location.protocol !== "http:" || !/^(127\\.0\\.0\\.1|localhost)$/i.test(window.location.hostname)) {{
+        return;
+      }}
+      fetch("/badge", {{ cache: "no-store" }})
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {{
+          const b = d && d.badge;
+          if (!b) return;
+          const active = Boolean(b.forged && b.theme_enabled && b.badge_no);
+          document.body.classList.toggle("theme-enig", active);
+          if (enigHeaderPill) {{
+            if (active) {{
+              enigHeaderPill.textContent = "✦ ENIG NO." + pad4(b.badge_no) + " · @" + String(b.github_username || "");
+              enigHeaderPill.classList.remove("hidden");
+            }} else {{
+              enigHeaderPill.classList.add("hidden");
+            }}
+          }}
+        }})
+        .catch(() => {{}});
+    }}
+
+    function applyLanguage(nextLang) {{
+      state.lang = nextLang === "en" ? "en" : "zh";
+      const t = I18N[state.lang];
+      const setText = (id, val) => {{ const el = document.getElementById(id); if (el) el.textContent = val; }};
+      document.documentElement.lang = state.lang === "zh" ? "zh-CN" : "en";
+      setText("btn-lang-toggle", t.toggleBtn);
+      setText("lbl-bridge", t.bridgeLbl);
+      setText("btn-test-bridge", t.testBridge);
+      setText("btn-clear-eda", t.clearEda);
+      setText("btn-export-json", t.exportJson);
+      setText("lbl-keys-hint", t.keysHint);
+      setText("lbl-canvas-hint", t.canvasHint);
+      setText("btn-zoom-fit", t.fit);
+      setText("btn-zoom-sel", t.zoomSel);
+      setText("lbl-lay-outline", t.layOutline);
+      setText("lbl-lay-copper", t.layCopper);
+      setText("lbl-lay-pads", t.layPads);
+      setText("lbl-lay-mask", t.layMask);
+      setText("lbl-lay-drills", t.layDrills);
+      setText("lbl-lay-findings", t.layFindings);
+      setText("btn-view-list", t.list);
+      setText("btn-view-group", t.group);
+      setText("pass-empty-state", t.passBanner);
+      setText("inspector-empty", t.insEmpty);
+      setText("lbl-ins-refs", t.refs);
+      setText("lbl-ins-expected", t.expected);
+      setText("lbl-ins-actual", t.actual);
+      setText("lbl-ins-cause", t.cause);
+      setText("lbl-ins-steps", t.steps);
+      setText("btn-locate-eda", t.locateEda);
+      setText("btn-copy-md", t.copyMd);
+      setText("btn-copy-js", t.copyJs);
+      setText("ins-no-crop", t.noCrop);
+      const counts = REPORT.counts || {{ fatal: 0, error: 0, warn: 0 }};
+      document.querySelectorAll(".side-btn").forEach((btn) => {{
+        const mode = btn.getAttribute("data-side-mode");
+        if (t[mode]) btn.textContent = t[mode];
+      }});
+      document.querySelectorAll(".sev-pill").forEach((btn) => {{
+        const sev = btn.getAttribute("data-sev");
+        if (sev === "all") btn.textContent = t.all;
+        else if (t[sev]) btn.textContent = t[sev] + " (" + Number(counts[sev] || 0) + ")";
+      }});
+      const searchEl = document.getElementById("filter-search");
+      if (searchEl) searchEl.placeholder = t.searchPh;
+      if (cursorEl && cursorEl.textContent.indexOf("mm") < 0) {{
+        cursorEl.textContent = t.cursorIdle;
+      }}
+      const bs = document.getElementById("bridge-status");
+      if (bs && !state.bridgeConnected && (bs.textContent === I18N.zh.offlineReady || bs.textContent === I18N.en.offlineReady)) {{
+        bs.textContent = t.offlineReady;
+      }}
+      renderFindingsTable();
+      renderInspector();
+    }}
 
     function getFilteredFindings() {{
       const q = state.search.trim().toLowerCase();
@@ -700,6 +915,9 @@ def write_interactive_html_report(
           f.finding_id,
           f.check_type,
           f.root_cause_code,
+          f.zh_title,
+          f.zh_what,
+          f.zh_impact,
           flayer,
           (f.designators || []).join(" "),
           (f.net_names || []).join(" "),
@@ -747,11 +965,13 @@ def write_interactive_html_report(
 
     function zoomSvgToFinding(finding) {{
       if (!finding) return;
-      const side = finding.side_hint === "bottom" ? "bottom" : "top";
+      const side = ALL_SIDES.includes(finding.side_hint) ? finding.side_hint : "top";
       if (state.sideMode !== "split" && state.sideMode !== side) {{
         setSideMode(side);
+      }} else if (state.sideMode === "split" && side !== "top" && side !== "bottom") {{
+        setSideMode(side);
       }}
-      const svgEl = side === "bottom" ? svgBot : svgTop;
+      const svgEl = svgBySide[side];
       const vb = state.viewBoxes[side];
       const marker = svgEl ? svgEl.querySelector('.finding-marker[data-finding-id="' + finding.finding_id + '"]') : null;
       if (!vb || !marker) return;
@@ -843,8 +1063,12 @@ def write_interactive_html_report(
         btn.classList.toggle("active", btn.getAttribute("data-side-mode") === mode);
       }});
       wrap.classList.toggle("split", mode === "split");
-      paneTop.classList.toggle("hidden", mode === "bottom");
-      paneBot.classList.toggle("hidden", mode === "top");
+      ALL_SIDES.forEach((s) => {{
+        const pane = paneBySide[s];
+        if (!pane) return;
+        const show = mode === "split" ? (s === "top" || s === "bottom") : (s === mode);
+        pane.classList.toggle("hidden", !show);
+      }});
     }}
 
     function syncMarkerHighlights() {{
@@ -878,13 +1102,27 @@ def write_interactive_html_report(
         " | Center: (" + g.x_mm + ", " + g.y_mm + ") mm  [" + g.x_mil + ", " + g.y_mil + " mil]";
       const refs = [].concat(f.designators || [], f.net_names || []).join(", ") || "-";
       document.getElementById("ins-refs").textContent = refs;
-      document.getElementById("ins-expected").textContent = f.expected || "-";
+      const zhTitleRow = document.getElementById("ins-zh-title-row");
+      const zhTitleEl = document.getElementById("ins-zh-title");
+      const useZh = state.lang === "zh";
+      if (zhTitleRow && zhTitleEl) {{
+        if (useZh && f.zh_title) {{
+          zhTitleEl.textContent = f.zh_title;
+          zhTitleRow.classList.remove("hidden");
+        }} else {{
+          zhTitleRow.classList.add("hidden");
+        }}
+      }}
+      document.getElementById("ins-expected").textContent = (useZh && f.zh_what) ? f.zh_what : (f.expected || "-");
       document.getElementById("ins-actual").textContent = f.actual || "-";
-      document.getElementById("ins-cause").textContent = f.likely_cause || "-";
+      document.getElementById("ins-cause").textContent = (useZh && f.zh_impact) ? f.zh_impact : (f.likely_cause || "-");
 
       const stepsEl = document.getElementById("ins-steps");
       stepsEl.textContent = "";
-      (f.remediation_steps || []).forEach((step) => {{
+      const stepsList = (useZh && Array.isArray(f.zh_fix_steps) && f.zh_fix_steps.length)
+        ? f.zh_fix_steps
+        : (f.remediation_steps || []);
+      stepsList.forEach((step) => {{
         const li = document.createElement("li");
         li.textContent = step;
         stepsEl.appendChild(li);
@@ -914,8 +1152,9 @@ def write_interactive_html_report(
 
     function renderFindingsTable() {{
       const filtered = getFilteredFindings();
+      const t = I18N[state.lang] || I18N.en;
       document.getElementById("findings-heading").textContent =
-        "Findings (" + filtered.length + " / " + FINDINGS.length + ")";
+        t.findings + " (" + filtered.length + " / " + FINDINGS.length + ")";
       tbody.textContent = "";
       filtered.forEach((f) => {{
         const tr = document.createElement("tr");
@@ -1041,17 +1280,20 @@ def write_interactive_html_report(
       }});
     }});
     document.getElementById("btn-zoom-in").addEventListener("click", () => {{
-      if (state.sideMode !== "bottom") zoomSvg("top", svgTop, 0.75);
-      if (state.sideMode !== "top") zoomSvg("bottom", svgBot, 0.75);
+      const visible = state.sideMode === "split" ? ["top", "bottom"] : [state.sideMode];
+      visible.forEach((s) => zoomSvg(s, svgBySide[s], 0.75));
     }});
     document.getElementById("btn-zoom-out").addEventListener("click", () => {{
-      if (state.sideMode !== "bottom") zoomSvg("top", svgTop, 1.33);
-      if (state.sideMode !== "top") zoomSvg("bottom", svgBot, 1.33);
+      const visible = state.sideMode === "split" ? ["top", "bottom"] : [state.sideMode];
+      visible.forEach((s) => zoomSvg(s, svgBySide[s], 1.33));
     }});
     document.getElementById("btn-zoom-fit").addEventListener("click", () => {{
-      initSvgViewBox("top", svgTop);
-      initSvgViewBox("bottom", svgBot);
+      ALL_SIDES.forEach((s) => initSvgViewBox(s, svgBySide[s]));
     }});
+    const langBtn = document.getElementById("btn-lang-toggle");
+    if (langBtn) {{
+      langBtn.addEventListener("click", () => applyLanguage(state.lang === "zh" ? "en" : "zh"));
+    }}
     document.getElementById("btn-zoom-sel").addEventListener("click", () => {{
       const f = FINDINGS.find((x) => x.finding_id === state.selectedId);
       if (f) zoomSvgToFinding(f);
@@ -1174,8 +1416,7 @@ def write_interactive_html_report(
         return;
       }}
       if (ev.key === "0") {{
-        initSvgViewBox("top", svgTop);
-        initSvgViewBox("bottom", svgBot);
+        ALL_SIDES.forEach((s) => initSvgViewBox(s, svgBySide[s]));
         return;
       }}
       const filtered = getFilteredFindings();
@@ -1192,11 +1433,14 @@ def write_interactive_html_report(
       }}
     }});
 
-    setupSvgInteractions("top", svgTop);
-    setupSvgInteractions("bottom", svgBot);
-    renderFindingsTable();
-    renderInspector();
+    ALL_SIDES.forEach((s) => setupSvgInteractions(s, svgBySide[s]));
+    applyLanguage("zh");
     syncMarkerHighlights();
+    syncLiveEnigBadge();
+    window.addEventListener("focus", syncLiveEnigBadge);
+    document.addEventListener("visibilitychange", () => {{
+      if (!document.hidden) syncLiveEnigBadge();
+    }});
   }})();
   </script>
 </body>

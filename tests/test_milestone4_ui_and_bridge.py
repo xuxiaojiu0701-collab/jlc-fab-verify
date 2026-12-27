@@ -544,7 +544,6 @@ globalThis.eda = {{
                         "images/demo-copper-overlay.png",
                         "images/demo-live-pass.png",
                         "images/demo-variant-fail.png",
-                        "images/demo-variant-pass.png",
                         "README.md",
                         "CHANGELOG.md",
                         "locales/en.json",
@@ -553,13 +552,13 @@ globalThis.eda = {{
                 )
                 manifest = json.loads(zf.read("extension.json").decode("utf-8"))
                 self.assertEqual(manifest["name"], "fab-verify-inspector")
-                self.assertEqual(manifest["version"], "0.3.1")
+                self.assertEqual(manifest["version"], "0.3.2")
                 for field in ("name", "displayName", "publisher"):
                     self.assertNotIn("jlc", str(manifest.get(field) or "").lower(), f"{field} must not contain 'jlc'")
                 for req_key in ("name", "uuid", "displayName", "description", "version", "license", "repository"):
                     self.assertTrue(manifest.get(req_key), f"missing {req_key}")
                 changelog_txt = zf.read("CHANGELOG.md").decode("utf-8")
-                self.assertIn("0.3.1", changelog_txt)
+                self.assertIn("0.3.2", changelog_txt)
                 readme_txt = zf.read("README.md").decode("utf-8")
                 self.assertIn("demo.gif", readme_txt)
                 self.assertIn("demo-copper-overlay.png", readme_txt)
@@ -2166,7 +2165,7 @@ const ext = require({ext_js_path});
         self.assertIn("@media (min-width: 860px)", html_text)
         self.assertIn("col-main", html_text)
         self.assertIn("col-side", html_text)
-        self.assertIn("v0.3.1", html_text)
+        self.assertIn("v0.3.2", html_text)
         self.assertIn("输入 GitHub 英文用户名（如 xuxiaojiu0701-collab）", html_text)
         self.assertNotIn("等待嘉立创 EDA 连接", html_text)
         for old_label in ("Bridge Service", "Report Loaded", "Waiting for EasyEDA Pro", "Quick Setup"):
@@ -2481,7 +2480,8 @@ const ext = require({ext_js_path});
                 write_interactive_html_report(out_plain, synth_truth, synth_fab, synth_vf, overlay_format="none")
                 plain_html = out_plain.read_text(encoding="utf-8")
                 self.assertNotIn('class="theme-enig"', plain_html)
-                self.assertNotIn("ENIG NO.", plain_html)
+                self.assertNotIn("ENIG NO.0007", plain_html)
+                self.assertIn('id="enig-header-pill" class="pill pill-enig hidden"', plain_html)
 
             with mock.patch.dict(os.environ, {"FABVERIFY_BADGE_PATH": str(http_badge)}, clear=False):
                 out_enig = base / "enig.html"
@@ -2499,7 +2499,7 @@ const ext = require({ext_js_path});
         _check_js_syntax(dash_js)
 
         iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("v0.3.1", iframe_html)
+        self.assertIn("v0.3.2", iframe_html)
         self.assertIn("btn-enig-badge", iframe_html)
         self.assertIn("enig-modal", iframe_html)
         self.assertIn("btn-export-badge-png", iframe_html)
@@ -2507,6 +2507,334 @@ const ext = require({ext_js_path});
         iframe_js = _extract_last_inline_script(iframe_html)
         self.assertNotIn("innerHTML", iframe_js)
         _check_js_syntax(iframe_js)
+
+    def test_v032_bugfixes_and_package_b_features(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest import mock
+
+        from jlc_fab_verify import __version__, enig_badge
+        from jlc_fab_verify.eda_bridge import (
+            _assemble_live_truth_project,
+            _extract_board_summary,
+            _render_bridge_status_html,
+            _update_bridge_report,
+        )
+
+        # 1. checks_matrix maps net_open/net_short -> connectivity and alignment -> outline_layers
+        synth_payload = {
+            "layer_count": 4,
+            "variant": "default",
+            "findings": [
+                {"finding_id": "F-0001", "check_type": "net_open", "severity": "fatal"},
+                {"finding_id": "F-0002", "check_type": "net_short", "severity": "fatal"},
+                {"finding_id": "F-0003", "check_type": "alignment", "severity": "warn"},
+            ],
+            "degraded_checks": [],
+        }
+        summary = _extract_board_summary(None, synth_payload)
+        by_key = {item["key"]: item for item in summary["checks_matrix"]}
+        self.assertEqual(by_key["connectivity"]["status"], "fail")
+        self.assertEqual(by_key["connectivity"]["count"], 2)
+        self.assertEqual(by_key["outline_layers"]["status"], "warn")
+        self.assertEqual(by_key["outline_layers"]["count"], 1)
+        self.assertEqual(by_key["drill"]["status"], "pass")
+
+        # 2. board_summary JLC pre-order readiness metrics (missing_lcsc, min_drill_mm, min_annular_ring_mm)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dt_file = base / "design_truth.json"
+            dt_file.write_text(
+                json.dumps(
+                    {
+                        "meta": {"layer_count": 2},
+                        "board_outline_mm": [[0, 0], [50, 0], [50, 50], [0, 50]],
+                        "cutouts": [],
+                        "components": [
+                            {"designator": "R1", "bom_status": "in_bom", "side": "top", "lcsc_code": "C12345", "footprint_norm": "R0603"},
+                            {"designator": "U1", "bom_status": "in_bom", "side": "top", "lcsc_code": None, "footprint_norm": "SOIC-8"},
+                            {"designator": "C1", "bom_status": "in_bom", "side": "bottom", "lcsc_code": "", "footprint_norm": "C0603"},
+                        ],
+                        "pads": [
+                            {"hole_diameter_mm": 0.8, "is_plated": True, "width_mm": 1.6, "height_mm": 1.6, "slot_length_mm": 0.0},
+                        ],
+                        "vias": [
+                            {"hole_diameter_mm": 0.15, "outer_diameter_mm": 0.35, "is_plated": True},
+                        ],
+                        "nets": ["GND", "VCC"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            s_pre = _extract_board_summary(base, {"layer_count": 2, "variant": "default", "findings": []})
+            self.assertEqual(s_pre["components"]["missing_lcsc_count"], 2)
+            self.assertEqual(s_pre["components"]["missing_lcsc_designators"], ["U1", "C1"])
+            self.assertAlmostEqual(s_pre["pads_and_drills"]["min_drill_mm"], 0.15, places=3)
+            self.assertAlmostEqual(s_pre["pads_and_drills"]["min_annular_ring_mm"], 0.1, places=3)
+            self.assertTrue(s_pre["pads_and_drills"]["drill_below_jlc_std"])
+
+            # 3. _assemble_live_truth_project with .evar and no .epcb2 in zip does not self-overwrite
+            zip_buf = io.BytesIO()
+            with zipfile.ZipFile(zip_buf, "w") as zf:
+                zf.writestr("variant/lite.evar", '{"docType":"VARIANT"}\n')
+            live_root = base / "live_root"
+            live_root.mkdir()
+            epcb2_text = (
+                '{"type":"DOCHEAD","id":"1"}||{"docType":"PCB","uuid":"pcb1"}|\n'
+                '{"type":"LAYER","id":"1"}||{"id":1,"type":"TOP","name":"TopLayer"}|\n'
+            )
+            assembled_path, live_diag = _assemble_live_truth_project(
+                live_root,
+                epcb2_source=epcb2_text,
+                footprint_sources=[],
+                project_zip_bytes=zip_buf.getvalue(),
+            )
+            self.assertTrue(live_diag.get("has_evar_files"))
+            self.assertTrue(assembled_path.is_dir())
+            self.assertTrue(any(assembled_path.rglob("*.evar")))
+
+            # 4. enig_badge: URL normalization, dynamic __version__ UA, forged_at in health summary, thread safety
+            self.assertEqual(enig_badge.normalize_github_username("https://github.com/Alice/"), "Alice")
+            self.assertEqual(enig_badge.normalize_github_username("github.com/Bob-99"), "Bob-99")
+            with self.assertRaises(ValueError):
+                enig_badge.normalize_github_username("https://github.com/owner/repo")
+
+            seen_uas: list[str] = []
+
+            class _FakeResp:
+                def __init__(self, payload: object) -> None:
+                    self._raw = json.dumps(payload).encode("utf-8")
+
+                def read(self) -> bytes:
+                    return self._raw
+
+                def __enter__(self) -> "_FakeResp":
+                    return self
+
+                def __exit__(self, *args: object) -> None:
+                    return None
+
+            def _fake_open(req: urllib.request.Request, timeout: float = 8.0) -> _FakeResp:
+                seen_uas.append(str(req.get_header("User-agent") or req.get_header("User-Agent") or ""))
+                if "/users/" in req.full_url:
+                    return _FakeResp([{"repo": {"full_name": enig_badge.GITHUB_REPO}, "starred_at": "2026-12-27T01:00:00Z"}])
+                return _FakeResp({"stargazers_count": 12})
+
+            rank, login, _sat = enig_badge.lookup_github_stargazer("Alice", opener=_fake_open)
+            self.assertEqual((rank, login), (12, "Alice"))
+            self.assertTrue(all(f"FabVerify-Bridge/{__version__}" == ua for ua in seen_uas))
+
+            race_badge = base / "race_badge.json"
+            with ThreadPoolExecutor(max_workers=4) as ex:
+                futs = [
+                    ex.submit(
+                        enig_badge.forge_badge,
+                        f"user{i}",
+                        badge_path=race_badge,
+                        lookup_fn=lambda u: (7, u, "2026-12-27T01:00:00Z"),
+                    )
+                    for i in range(4)
+                ]
+                ok_count = 0
+                sealed_count = 0
+                for fut in futs:
+                    try:
+                        st_res, _already = fut.result()
+                        if st_res["forged"]:
+                            ok_count += 1
+                    except enig_badge.BadgeAlreadySealedError:
+                        sealed_count += 1
+            self.assertEqual(ok_count, 1)
+            self.assertEqual(sealed_count, 3)
+            hs = enig_badge.badge_health_summary(race_badge)
+            self.assertTrue(hs["sealed"])
+            self.assertTrue(bool(hs["forged_at"]))
+
+        # 5. Closed-loop run_diff + HTTP 400 validation + /health report_html_available + /report.html?v=
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            rep1_dir = base / "rep1"
+            rep1_dir.mkdir()
+            (rep1_dir / "report.html").write_text("<html><body>v1</body></html>", encoding="utf-8")
+            rep2_dir = base / "rep2"
+            rep2_dir.mkdir()
+            (rep2_dir / "report.html").write_text("<html><body>v2</body></html>", encoding="utf-8")
+
+            srv = create_bridge_server(host="127.0.0.1", port=0, report_path=None)
+            port = srv.server_address[1]
+            th = threading.Thread(target=srv.serve_forever, daemon=True)
+            th.start()
+            try:
+                base_agent = {
+                    "report_type": "jlc_fab_verify_agent_report",
+                    "project_id": "board-x",
+                    "verdict": "FAIL",
+                    "counts": {"fatal": 1, "error": 0, "warn": 0},
+                    "root_cause_groups": [
+                        {
+                            "group_id": "G1",
+                            "root_cause_code": "COPPER_NET_OPEN",
+                            "check_type": "net_open",
+                            "severity": "fatal",
+                            "count": 1,
+                            "layers": ["top"],
+                            "designators": [],
+                            "net_names": ["GND"],
+                            "affected_locations_mm": [
+                                {"finding_id": "F-0001", "layer": "top", "designators": [], "net_names": ["GND"], "x": 1.0, "y": 2.0, "actual": "open"}
+                            ],
+                            "truncated_count": 0,
+                        }
+                    ],
+                }
+                pass_agent = {
+                    "report_type": "jlc_fab_verify_agent_report",
+                    "project_id": "board-x",
+                    "verdict": "PASS",
+                    "counts": {"fatal": 0, "error": 0, "warn": 0},
+                    "root_cause_groups": [],
+                }
+                _update_bridge_report(
+                    srv.bridge_state,
+                    payload={"status": "fail", "layer_count": 2, "variant": "default", "findings": [{"finding_id": "F-0001", "check_type": "net_open", "severity": "fatal"}]},
+                    agent_report=base_agent,
+                    report_dir=rep1_dir,
+                    source_mode="verify",
+                )
+                e2 = _update_bridge_report(
+                    srv.bridge_state,
+                    payload={"status": "pass", "layer_count": 2, "variant": "default", "findings": []},
+                    agent_report=pass_agent,
+                    report_dir=rep2_dir,
+                    source_mode="verify",
+                )
+                rd = e2.get("run_diff")
+                self.assertIsInstance(rd, dict)
+                self.assertTrue(rd["same_project"])
+                self.assertEqual(rd["closed_loop_status"], "RESOLVED")
+                self.assertEqual(rd["resolved_count"], 1)
+                self.assertEqual(rd["remaining_count"], 0)
+                self.assertEqual(rd["new_regression_count"], 0)
+
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health?probe_gateway=0", timeout=2.0) as resp:
+                    h = json.loads(resp.read().decode("utf-8"))
+                self.assertTrue(h["report_html_available"])
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/report.html?v=1", timeout=2.0) as resp:
+                    self.assertIn("v1", resp.read().decode("utf-8"))
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/report.html?v=2", timeout=2.0) as resp:
+                    self.assertIn("v2", resp.read().decode("utf-8"))
+
+                # Invalid ack_timeout & malformed finding return 400 (not 500)
+                req_bad_clear = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/clear",
+                    data=json.dumps({"ack_timeout": "not-a-number"}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_clr:
+                    urllib.request.urlopen(req_bad_clear, timeout=2.0)
+                self.assertEqual(cm_clr.exception.code, 400)
+
+                req_bad_loc = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/locate",
+                    data=json.dumps({"finding": {"finding_id": "F-BAD", "location_mm": {"x": "bad", "y": 0}}, "dry_run": True}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(urllib.error.HTTPError) as cm_loc:
+                    urllib.request.urlopen(req_bad_loc, timeout=2.0)
+                self.assertEqual(cm_loc.exception.code, 400)
+            finally:
+                srv.shutdown()
+                srv.server_close()
+                th.join(timeout=2.0)
+
+            # 6. Board-B report.html exposes 4L inner1/inner2 panes, bilingual toggle & live ENIG sync
+            out_b = base / "out_b_v032"
+            code_b, _, _ = run_verification(
+                project_path=BOARD_B_DIR / "project",
+                truth_path=None,
+                package_path=BOARD_B_DIR / "fab_clean.zip",
+                out_dir=out_b,
+                report_format="html",
+                overlay_format="both",
+            )
+            self.assertEqual(code_b, EXIT_PASS)
+            html_b = (out_b / "report.html").read_text(encoding="utf-8")
+            self.assertLess((out_b / "report.html").stat().st_size, 5 * 1024 * 1024)
+            self.assertIn('id="pcb-svg-inner1"', html_b)
+            self.assertIn('id="pcb-svg-inner2"', html_b)
+            self.assertIn('id="btn-lang-toggle"', html_b)
+            self.assertIn('id="enig-header-pill"', html_b)
+            self.assertIn("syncLiveEnigBadge", html_b)
+            rep_js = _extract_last_inline_script(html_b)
+            self.assertNotIn("innerHTML", rep_js)
+            _check_js_syntax(rep_js)
+
+        # 7. Dashboard & iframe v0.3.2 polish assertions
+        dash_html = _render_bridge_status_html().decode("utf-8")
+        self.assertIn("report_html_available", dash_html)
+        self.assertIn("反馈问题 / GitHub Issues", dash_html)
+        self.assertNotIn("innerHTML", _extract_last_inline_script(dash_html))
+
+        iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+        for tok in (
+            "version-mismatch-banner",
+            "signoff-diff",
+            "btn-copy-diag-feedback",
+            "findingMatchesCheckKey",
+            "missing_lcsc_count",
+            "min_drill_mm",
+            "反馈问题 / GitHub Issues",
+        ):
+            self.assertIn(tok, iframe_html)
+        self.assertNotIn('"2026-12-23"', iframe_html)
+
+        # 8. Node.js check: offline top-menu click auto-opens onboarding panel & 409 preserves err.badge
+        node = shutil.which("node")
+        if node:
+            ext_js_path = json.dumps(str((EXT_DIR / "src" / "index.js").resolve()))
+            node_script = f"""
+const assert = require('assert');
+let panelOpened = 0;
+globalThis.eda = {{
+  sys_Message: {{ showToastMessage: () => {{}} }},
+  sys_MessageBus: {{ rpcService: () => {{}}, publish: () => {{}}, subscribe: () => {{}} }},
+  sys_IFrame: {{ openIFrame: async () => {{ panelOpened += 1; return true; }} }},
+  sys_ClientUrl: {{
+    request: async (url) => {{
+      if (url.includes('/badge/forge')) {{
+        return {{
+          ok: false,
+          status: 409,
+          text: async () => JSON.stringify({{
+            ok: false,
+            code: 'ALREADY_SEALED',
+            error: 'sealed',
+            badge: {{ forged: true, badge_no: 1, github_username: 'xuxiaojiu0701-collab' }},
+          }}),
+        }};
+      }}
+      throw new Error('ECONNREFUSED 127.0.0.1:49635');
+    }},
+  }},
+}};
+const ext = require({ext_js_path});
+(async () => {{
+  const res = await ext.verifyCurrentPcbLive();
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(panelOpened, 1, 'Expected offline top-menu click to auto-open onboarding panel');
+  let caught = null;
+  try {{
+    await ext.forgeEnigBadge({{ githubUsername: 'other' }});
+  }} catch (err) {{
+    caught = err;
+  }}
+  assert.ok(caught && caught.badge && caught.badge.badge_no === 1, 'Expected 409 ALREADY_SEALED to preserve err.badge');
+  console.log(JSON.stringify({{ ok: true, panelOpened }}));
+}})().catch((e) => {{ console.error(e); process.exit(1); }});
+"""
+            proc = subprocess.run([node, "-e", node_script], capture_output=True, check=True)
+            self.assertTrue(json.loads(proc.stdout.decode("utf-8"))["ok"])
 
 
 if __name__ == "__main__":

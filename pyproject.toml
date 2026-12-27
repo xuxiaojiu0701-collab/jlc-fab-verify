@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jlc-fab-verify"
-version = "0.3.1"
+version = "0.3.2"
 description = "Read-only cross-source PCB manufacturing package verification engine using EasyEDA Pro .eprj3 as design truth."
 readme = "README.md"
 license = { text = "MIT" }
@@ -24,6 +24,12 @@ classifiers = [
   "Programming Language :: Python :: 3.13",
   "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
 ]
+
+[project.urls]
+Homepage = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify"
+Repository = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify"
+Issues = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues"
+Releases = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases"
 dependencies = [
   "jsonschema>=4.20",
   "openpyxl>=3.1",

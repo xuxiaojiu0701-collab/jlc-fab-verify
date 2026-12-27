@@ -224,7 +224,9 @@ def assemble_release_bundle(
 Security & Privacy
 ------------------
 - Strictly read-only: never modifies .eprj3 designs or active PCB primitives.
-- 100% local computation on loopback 127.0.0.1; zero external uploads.
+- 100% local computation on loopback 127.0.0.1; zero project/PCB uploads.
+  (The only optional outbound call is a user-triggered read-only GitHub API
+  check when forging the voluntary ENIG-1K genesis badge.)
 """
 
     sha_lines = (

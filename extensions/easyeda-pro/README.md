@@ -5,6 +5,7 @@
 - **官方扩展广场**：https://jlc-ext.com/item/luciferc/fab-verify-inspector
 - **GitHub 开源仓库**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify
 - **免 Python 单文件伴侣下载（Releases）**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases
+- **问题反馈 / 建议**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues
 
 ---
 
@@ -26,7 +27,7 @@
 
 ### 2. 一键实检当前 PCB + 《出厂签收体检单》
 
-即使板子零缺陷（`PASS`），面板也会呈现完整的**《出厂签收体检单》**：板框尺寸（含嘉立创 `≤100×100mm` 免费打样尺寸提示）、层数与正反面贴片分布、BOM/CPL/DNP 对账计数、过孔/PTH/NPTH/`G85` 槽孔统计、刚体配准残差、`7` 维核验灯条，以及一键在浏览器打开完整双面交互叠图（`report.html`）：
+即使板子零缺陷（`PASS`），面板也会呈现完整的《**出厂签收体检单**》：板框尺寸（含嘉立创 `≤100×100mm` 免费打样尺寸提示）、层数与正反面贴片分布、BOM/CPL/DNP 对账计数、缺立创编号（`Cxxxxxx`）与最小钻孔/环宽提醒、对比上次校验的闭环进度条、`7` 维核验灯条（完整覆盖铜皮断/短路 `net_open`/`net_short`），以及一键在浏览器打开支持 **4 层内电层视图 + 中英文切换 + 沉金主题实时同步** 的双面交互叠图（`report.html`）：
 
 ![一键实检当前 PCB 通过](./images/demo-live-pass.png)
 
@@ -51,7 +52,7 @@
 ### 与嘉立创 EDA 内置 DRC 的定位差异
 
 - **内置 DRC**：检查**设计期板内几何规则**（线宽、线距、安全间距等）。
-- **FabVerify 制造验证助手**：检查**“设计意图 → 最终生产包链路”是否严格等价**（阻焊/钢网漏开窗、PTH/NPTH/`G85` 槽孔偏差、CPL 坐标偏移/旋偏、BOM/CPL/`.evar` 变体错配、以及 2L/4L 真实铜皮光栅连通域开短路）。
+- **FabVerify 制造验证助手**：检查“**设计意图 → 最终生产包链路**”是否严格等价（阻焊/钢网漏开窗、PTH/NPTH/`G85` 槽孔偏差、CPL 坐标偏移/旋偏、BOM/CPL/`.evar` 变体错配、以及 2L/4L 真实铜皮光栅连通域开短路）。
 
 ---
 
@@ -73,17 +74,17 @@
 - **零写入 / 零修改**：仅调用只读文档读取、制造文件导出、图元高亮选中、指示标记绘制与视口缩放 API，**绝不创建、修改或删除任何原理图或 PCB 图元**。
 - **100% 本地运算**：所有 `.eprj3` / Gerber / BOM / CPL 解析与光栅连通域校验均在您自己的电脑上完成，HTTP 通信严格限制在回环地址 `127.0.0.1:49635`，**绝不向任何外部服务器上传您的工程源码或生产文件**。
 
-### 可选彩蛋：创世验板师 · 黑油沉金铭牌（v0.3.1）
+### 可选彩蛋：创世验板师 · 黑油沉金铭牌（v0.3.1 / v0.3.2）
 
 - 前 **1,000** 位在 GitHub 点亮 ★ Star 的支持者，可点击面板右上角 **「✦ 沉金铭牌」** 免费铸造唯一编号的 **ENIG-1K 黑油沉金纪念铭牌**（支持一键下载 PNG 纪念图），并解锁同步生效于面板、桌面伴侣小窗与 `report.html` 的**哑光黑油 + 24K 沉金主题**。
-- **纯自愿、零上传**：仅在你主动点击「铸造铭牌」时查询一次 GitHub 公开 Star 列表并离线封存至本机；不点 Star 全部校验功能照常 100% 免费离线使用。
+- **纯自愿、零上传**：仅在你主动点击「铸造铭牌」时只读查询一次 GitHub 公开 API 并离线封存至本机；不点 Star 全部校验功能照常 100% 免费离线使用。
 
 ---
 
 ## English Overview
 
-**FabVerify Inspector** is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector:
-- **Sign-Off Health Card (`v0.3.0`)**: Every run (even `PASS`) displays board size & `≤100×100mm` free-proto hint, SMT side/BOM/DNP breakdown, PTH/NPTH/via/`G85` slot counts, rigid alignment residual, a 7-check status pill bar, and a one-click button to launch the interactive dual-side copper overlay (`report.html`).
-- **One-Click Live PCB Verify & `.evar` Variant Checks**: Validates active PCB exports or external fabrication `.zip` archives against `.eprj3` design truth via loopback companion (`127.0.0.1:49635`).
-- **Offline JSON & AI MCP Live Sync**: Inspects `verify_findings.json` / `agent_report.json` offline or links with MCP agents to highlight and zoom findings directly on the active PCB canvas.
+**FabVerify Inspector** (`v0.3.2`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector:
+- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.3.2`)**: Every run (even `PASS`) displays board size & `≤100×100mm` free-proto hint, SMT side/BOM/DNP breakdown, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 2L/4L copper overlay (`report.html` with `Inner1`/`Inner2` views and live ENIG theme sync).
+- **One-Click Live PCB Verify & `.evar` Variant Checks**: Fast-probes `127.0.0.1:49635` before exporting, auto-opens the onboarding guide if the companion isn't started, warns on extension/bridge version skew, and offers one-click sanitized diagnostic copy for [GitHub Issues](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues).
+- **ENIG-1K Genesis Badge & Theme (`v0.3.1`)**: Optional matte-black + 24K ENIG gold genesis badge & synced theme for the first 1,000 GitHub stargazers (PNG plaque export included).
 - **Marketplace & Releases**: [EDA Extension Marketplace](https://jlc-ext.com/item/luciferc/fab-verify-inspector) | [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases).

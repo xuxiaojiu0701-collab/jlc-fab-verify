@@ -200,12 +200,22 @@
   body.theme-enig .signoff-title { color:#fde68a; }
   body.theme-enig .tech-details summary { color:#eab308; }
   body.theme-enig .badge.link-on { background:linear-gradient(135deg,#854d0e,#eab308); color:#0b0b0d; }
+  .mismatch-banner { display:none; margin-top:8px; padding:8px 10px; border-radius:6px; background:#3b1d1d; border:1px solid #ef4444; color:#fecaca; font-size:11px; line-height:1.45; }
+  .mismatch-banner.visible { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .signoff-diff { display:none; margin-top:7px; padding:5px 9px; border-radius:6px; font-size:11px; font-weight:600; border:1px solid #334155; background:#0f172a; color:#cbd5e1; }
+  .signoff-diff.visible { display:block; }
+  .signoff-diff.resolved, .signoff-diff.still_passing { background:#052e23; border-color:#10b981; color:#a7f3d0; }
+  .signoff-diff.improved { background:#0c2d48; border-color:#38bdf8; color:#bae6fd; }
+  .signoff-diff.regressed { background:#450a0a; border-color:#ef4444; color:#fecaca; }
+  .panel-footer-link { margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:10px; color:#64748b; }
+  .panel-footer-link a { color:#7dd3fc; text-decoration:none; }
+  .panel-footer-link a:hover { text-decoration:underline; }
 </style>
 </head>
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.3.1</span></div>
+      <div class="title">FabVerify <span class="ver">v0.3.2</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -288,6 +298,14 @@
     </ol>
   </div>
 
+  <div id="version-mismatch-banner" class="mismatch-banner" aria-label="伴侣版本不匹配提示">
+    <span id="version-mismatch-text"></span>
+    <span style="display:inline-flex;gap:5px;flex-wrap:wrap;">
+      <button id="btn-copy-mismatch-url" class="btn sm" type="button">复制更新链接</button>
+      <a class="btn sm primary" href="https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest" target="_blank" rel="noopener">下载新版伴侣</a>
+    </span>
+  </div>
+
   <div class="controls">
     <button class="btn active sev-btn" data-sev="all" type="button">全部</button>
     <button class="btn sev-btn" data-sev="fatal" type="button">致命 Fatal</button>
@@ -302,15 +320,21 @@
       <div class="signoff-actions">
         <button id="btn-open-report-html" class="btn sm accent" type="button" disabled>打开双面交互叠图 (report.html)</button>
         <button id="btn-quick-copy-ai" class="btn sm" type="button">复制 AI 诊断</button>
+        <button id="btn-copy-diag-feedback" class="btn sm" type="button" title="复制脱敏版本与环境信息，方便提交 GitHub Issue">复制诊断</button>
       </div>
     </div>
     <div id="signoff-kpis" class="kpi-grid"></div>
+    <div id="signoff-diff" class="signoff-diff"></div>
     <div id="signoff-checks" class="checks-strip"></div>
   </div>
 
   <div id="degraded-banner" class="degraded-banner"></div>
   <div id="findings-list" class="list"></div>
   <div id="panel-status" class="status"></div>
+  <div class="panel-footer-link">
+    <span>100% 本地只读核验 · 绝不修改原工程</span>
+    <span>遇到误报或建议？<a id="link-feedback-issues" href="https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues" target="_blank" rel="noopener noreferrer">反馈问题 / GitHub Issues</a></span>
+  </div>
 
   <div id="crop-modal" class="modal" role="dialog" aria-label="铜皮证据放大图">
     <img id="crop-modal-img" alt="铜皮光栅证据放大图"/>
@@ -372,10 +396,13 @@
   (function() {
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
+    const EXT_VERSION = "0.3.2";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
+    const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
     const SERVE_CMD = "jlc-verify-bridge serve --port 49635";
     let enigBadge = null;
+    let lastBridgeVersion = "";
     let bridgeUrl = DEFAULT_BRIDGE;
     let report = null;
     let sevFilter = "all";
@@ -400,9 +427,12 @@
     const listEl = document.getElementById("findings-list");
     const signoffCardEl = document.getElementById("signoff-card");
     const signoffKpisEl = document.getElementById("signoff-kpis");
+    const signoffDiffEl = document.getElementById("signoff-diff");
     const signoffChecksEl = document.getElementById("signoff-checks");
     const openReportBtn = document.getElementById("btn-open-report-html");
     const bridgeGuideCardEl = document.getElementById("bridge-guide-card");
+    const versionMismatchBannerEl = document.getElementById("version-mismatch-banner");
+    const versionMismatchTextEl = document.getElementById("version-mismatch-text");
     const degradedBannerEl = document.getElementById("degraded-banner");
     const statusEl = document.getElementById("panel-status");
     const CHECK_NAME_ZH = {
@@ -414,7 +444,24 @@
       cpl: "贴片坐标",
       bom_cpl: "BOM/变体对账",
       connectivity: "铜皮连通域",
+      net_open: "铜皮断路",
+      net_short: "铜皮短路",
     };
+    const CHECK_KEY_MATCHERS = {
+      outline_layers: new Set(["outline_layers", "alignment"]),
+      drill: new Set(["drill"]),
+      pad_mask: new Set(["pad_mask"]),
+      stencil: new Set(["stencil"]),
+      cpl: new Set(["cpl"]),
+      bom_cpl: new Set(["bom_cpl"]),
+      connectivity: new Set(["connectivity", "net_open", "net_short"]),
+    };
+    function findingMatchesCheckKey(f, key) {
+      if (!key) return true;
+      const ctype = String((f && f.check_type) || "");
+      const set = CHECK_KEY_MATCHERS[key];
+      return set ? set.has(ctype) : ctype === key;
+    }
     const CHECK_ORDER = [
       "outline_layers",
       "drill",
@@ -458,7 +505,15 @@
     }
 
     function applyEnigBadgeState(b) {
-      enigBadge = b && typeof b === "object" ? b : null;
+      if (b && typeof b === "object") {
+        const prevForgedAt = enigBadge && enigBadge.forged_at ? enigBadge.forged_at : null;
+        enigBadge = Object.assign({}, enigBadge || {}, b);
+        if (!enigBadge.forged_at && prevForgedAt && enigBadge.forged) {
+          enigBadge.forged_at = prevForgedAt;
+        }
+      } else {
+        enigBadge = null;
+      }
       const forged = Boolean(enigBadge && enigBadge.forged && enigBadge.badge_no);
       const themeOn = Boolean(forged && enigBadge.theme_enabled);
       document.body.classList.toggle("theme-enig", themeOn);
@@ -621,7 +676,7 @@
       const noStr = pad4(enigBadge.badge_no);
       const maxStr = String(enigBadge.max_slots || 1000);
       const uname = String(enigBadge.github_username || "");
-      const dateStr = String(enigBadge.forged_at || "").slice(0, 10) || "2026-12-23";
+      const dateStr = String(enigBadge.forged_at || "").slice(0, 10) || new Date().toISOString().slice(0, 10);
 
       ctx.fillStyle = "#fff8db";
       ctx.font = "bold 28px 'Microsoft YaHei','Segoe UI',sans-serif";
@@ -837,14 +892,15 @@
       );
       const allFindings = Array.isArray(rep.findings) ? rep.findings : [];
       return CHECK_ORDER.map((key) => {
-        const matched = allFindings.filter((f) => String(f.check_type || "") === key);
+        const matched = allFindings.filter((f) => findingMatchesCheckKey(f, key));
+        const matchSet = CHECK_KEY_MATCHERS[key] || new Set([key]);
         let st = "pass";
-        if (degradedSet.has(key)) {
-          st = "skipped";
-        } else if (matched.some((f) => f.severity === "fatal" || f.severity === "error")) {
+        if (matched.some((f) => f.severity === "fatal" || f.severity === "error")) {
           st = "fail";
         } else if (matched.some((f) => f.severity === "warn")) {
           st = "warn";
+        } else if (Array.from(matchSet).some((k) => degradedSet.has(k))) {
+          st = "skipped";
         }
         return {
           key,
@@ -874,6 +930,10 @@
     function renderSignoffCard(rep) {
       signoffKpisEl.textContent = "";
       signoffChecksEl.textContent = "";
+      if (signoffDiffEl) {
+        signoffDiffEl.className = "signoff-diff";
+        signoffDiffEl.textContent = "";
+      }
       if (!rep) {
         signoffCardEl.classList.remove("visible");
         openReportBtn.disabled = true;
@@ -908,23 +968,36 @@
 
         if (bs.components) {
           const c = bs.components;
+          const missLcsc = Number(c.missing_lcsc_count || 0);
+          const lcscTxt = c.missing_lcsc_count !== undefined && Number(c.in_bom || 0) > 0
+            ? (missLcsc > 0 ? (" · 缺立创编号 " + missLcsc) : " · 立创编号齐全")
+            : "";
           addKpiBox(
             "器件与贴片",
             "BOM " + c.in_bom + " / 总 " + c.total,
-            "顶 " + c.top + " · 底 " + c.bottom + " · DNP " + c.dnp + " · " + (c.smt_sides || ""),
-            c.dnp > 0 ? "warn" : ""
+            "顶 " + c.top + " · 底 " + c.bottom + " · DNP " + c.dnp + " · " + (c.smt_sides || "") + lcscTxt,
+            (c.dnp > 0 || missLcsc > 0) ? "warn" : ""
           );
+          if (missLcsc > 0 && Array.isArray(c.missing_lcsc_designators) && c.missing_lcsc_designators.length > 0 && signoffKpisEl.lastElementChild) {
+            signoffKpisEl.lastElementChild.title = "缺少立创编号位号（前8个）：" + c.missing_lcsc_designators.join(", ");
+          }
         } else {
           addKpiBox("器件与贴片", "暂无数据", "离线报告不含 BOM 统计", "muted");
         }
 
         if (bs.pads_and_drills) {
           const pd = bs.pads_and_drills;
+          const minDrillTxt = pd.min_drill_mm !== null && pd.min_drill_mm !== undefined
+            ? (" · 最小孔 " + Number(pd.min_drill_mm).toFixed(2) + "mm")
+            : "";
+          const minRingTxt = pd.min_annular_ring_mm !== null && pd.min_annular_ring_mm !== undefined
+            ? (" · 最小环宽 " + Number(pd.min_annular_ring_mm).toFixed(2) + "mm")
+            : "";
           addKpiBox(
             "钻孔与网络",
             "过孔 " + pd.via_count + " · PTH " + pd.pth_hole_count,
-            "NPTH " + pd.npth_hole_count + " · G85 槽孔 " + pd.slot_count + " · 网络 " + pd.net_count,
-            ""
+            "NPTH " + pd.npth_hole_count + " · G85 槽孔 " + pd.slot_count + " · 网络 " + pd.net_count + minDrillTxt + minRingTxt,
+            pd.drill_below_jlc_std ? "warn" : ""
           );
         } else {
           addKpiBox("钻孔与网络", "暂无数据", "离线报告不含钻孔统计", "muted");
@@ -950,6 +1023,25 @@
         perfSub,
         rep.alignment && rep.alignment.passed === false ? "warn" : "ok"
       );
+
+      if (signoffDiffEl && rep.run_diff && typeof rep.run_diff === "object" && rep.run_diff.same_project !== false) {
+        const rd = rep.run_diff;
+        const stKey = String(rd.closed_loop_status || "").toLowerCase();
+        const prefix = rd.closed_loop_status === "RESOLVED"
+          ? "闭环已清零 ✓ "
+          : rd.closed_loop_status === "STILL_PASSING"
+            ? "复检继续通过 ✓ "
+            : rd.closed_loop_status === "IMPROVED"
+              ? "进度改善 "
+              : rd.closed_loop_status === "REGRESSED"
+                ? "⚠ 出现新增问题 "
+                : "对比上次校验：";
+        signoffDiffEl.textContent =
+          prefix + "已修复 " + Number(rd.resolved_count || 0) +
+          " 项 · 剩余 " + Number(rd.remaining_count || 0) +
+          " 项 · 新增 " + Number(rd.new_regression_count || 0) + " 项";
+        signoffDiffEl.className = "signoff-diff visible " + stKey;
+      }
 
       const matrix = bs && Array.isArray(bs.checks_matrix) && bs.checks_matrix.length > 0
         ? bs.checks_matrix
@@ -987,7 +1079,7 @@
       }
       renderSignoffCard(report);
       const items = (report.findings || []).filter((f) => {
-        if (checkFilter && String(f.check_type || "") !== checkFilter) return false;
+        if (checkFilter && !findingMatchesCheckKey(f, checkFilter)) return false;
         if (sevFilter !== "all" && f.severity !== sevFilter) return false;
         const q = searchFilter.trim().toLowerCase();
         if (!q) return true;
@@ -1354,6 +1446,21 @@
 
         const health = await fetchBridgeHealth();
         setBridgeOnline(Boolean(health && health.ok), false);
+        if (health && health.ok && health.version) {
+          lastBridgeVersion = String(health.version);
+          if (versionMismatchBannerEl && versionMismatchTextEl) {
+            if (lastBridgeVersion !== EXT_VERSION) {
+              versionMismatchTextEl.textContent =
+                "检测到版本不一致：扩展 v" + EXT_VERSION + "，本地伴侣 v" + lastBridgeVersion +
+                "。为避免新功能报错（如铭牌/闭环对比），请更新 jlc-verify-bridge.exe。";
+              versionMismatchBannerEl.classList.add("visible");
+            } else {
+              versionMismatchBannerEl.classList.remove("visible");
+            }
+          }
+        } else if (versionMismatchBannerEl) {
+          versionMismatchBannerEl.classList.remove("visible");
+        }
         if (health && health.ok && health.enig_badge) {
           applyEnigBadgeState(health.enig_badge);
         }
@@ -1675,6 +1782,46 @@
       copyText(buildLocalPrompt(null), "已复制完整 AI 诊断提示词到剪贴板。");
     });
 
+    const btnCopyDiag = document.getElementById("btn-copy-diag-feedback");
+    if (btnCopyDiag) {
+      btnCopyDiag.addEventListener("click", () => {
+        const diagObj = {
+          ext_version: EXT_VERSION,
+          bridge_version: lastBridgeVersion || "offline",
+          source_mode: report ? report.source_mode : null,
+          layer_count: report ? report.layer_count : null,
+          variant: report ? report.variant : null,
+          status: report ? report.status : null,
+          finding_count: report && Array.isArray(report.findings) ? report.findings.length : null,
+          degraded_checks: report && Array.isArray(report.degraded_checks)
+            ? report.degraded_checks.map((dc) => ({
+                check_name: dc && dc.check_name,
+                fallback_applied: dc && dc.fallback_applied,
+              }))
+            : [],
+          live_truth_diagnostics: report && report.live_truth_diagnostics
+            ? {
+                mode: report.live_truth_diagnostics.mode,
+                merged_footprints: report.live_truth_diagnostics.merged_footprints,
+                merged_devices: report.live_truth_diagnostics.merged_devices,
+                missing_footprints: report.live_truth_diagnostics.missing_footprints,
+                total_zip_members: report.live_truth_diagnostics.total_zip_members,
+                has_evar_files: report.live_truth_diagnostics.has_evar_files,
+              }
+            : null,
+          issues_url: GITHUB_ISSUES_URL,
+        };
+        copyText(JSON.stringify(diagObj, null, 2), "已复制脱敏诊断信息（不含工程文件），可粘贴至 GitHub Issues 反馈。");
+      });
+    }
+
+    const btnCopyMismatchUrl = document.getElementById("btn-copy-mismatch-url");
+    if (btnCopyMismatchUrl) {
+      btnCopyMismatchUrl.addEventListener("click", () => {
+        copyText(RELEASE_LATEST_URL, "已复制最新版伴侣下载链接：" + RELEASE_LATEST_URL);
+      });
+    }
+
     openReportBtn.addEventListener("click", async () => {
       if (!report || !report.report_html_available) {
         setStatus("当前报告不包含交互式 report.html，请通过伴侣服务运行校验。");
@@ -1775,6 +1922,9 @@
         .catch(() => {});
       eda.sys_MessageBus.rpcCall("jlc_fab_verify.getProjectContext")
         .then((ctx) => {
+          if (ctx && ctx.bridgeUrl) {
+            bridgeUrl = String(ctx.bridgeUrl);
+          }
           if (ctx && ctx.lastProjectPath) {
             document.getElementById("ext-project-path").value = ctx.lastProjectPath;
           }
@@ -1788,7 +1938,7 @@
     });
     setInterval(() => {
       if (!document.hidden) syncLastReportFromHost();
-    }, 1000);
+    }, 2500);
   })();
   </script>
 </body>

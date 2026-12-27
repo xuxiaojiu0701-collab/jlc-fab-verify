@@ -16,14 +16,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from . import __version__
+
 GITHUB_REPO = "xuxiaojiu0701-collab/jlc-fab-verify"
 GITHUB_REPO_URL = f"https://github.com/{GITHUB_REPO}"
 GENESIS_MAX_SLOTS = 1000
 BADGE_EDITION = "ENIG-1K"
 
 _GITHUB_USER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$")
+_GITHUB_PROFILE_URL_RE = re.compile(r"^(?:https?://)?(?:www\.)?github\.com/([^/\s]+)/?$", re.IGNORECASE)
 _CACHE_TTL_SEC = 60.0
 _CACHE_LOCK = threading.Lock()
+_BADGE_FILE_LOCK = threading.RLock()
 _STARGAZER_CACHE: dict[tuple[str, str], tuple[float, tuple[int, str, str]]] = {}
 
 
@@ -79,13 +83,17 @@ def _unforged_state() -> dict[str, Any]:
 
 
 def normalize_github_username(raw: Any) -> str:
-    """Strip whitespace/leading '@' and validate GitHub username syntax."""
+    """Strip whitespace, leading '@', or GitHub profile URL prefix and validate username syntax."""
     cleaned = str(raw or "").strip()
     if cleaned.startswith("@"):
         cleaned = cleaned[1:].strip()
+    else:
+        url_match = _GITHUB_PROFILE_URL_RE.match(cleaned)
+        if url_match:
+            cleaned = url_match.group(1).strip()
     if not cleaned or not _GITHUB_USER_RE.match(cleaned):
         raise ValueError(
-            "请输入合法的 GitHub 用户名（仅含字母、数字与连字符，如 xuxiaojiu0701-collab）。"
+            "请输入合法的 GitHub 用户名（仅含字母、数字与连字符，或直接粘贴个人主页链接，如 https://github.com/xuxiaojiu0701-collab）。"
         )
     return cleaned
 
@@ -93,12 +101,13 @@ def normalize_github_username(raw: Any) -> str:
 def load_badge_state(badge_path: Path | None = None) -> dict[str, Any]:
     """Read-only local JSON load of ENIG badge state. Never performs network calls."""
     target = _resolve_badge_path(badge_path)
-    if not target.is_file():
-        return _unforged_state()
-    try:
-        raw = json.loads(target.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-        return _unforged_state()
+    with _BADGE_FILE_LOCK:
+        if not target.is_file():
+            return _unforged_state()
+        try:
+            raw = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+            return _unforged_state()
     if not isinstance(raw, dict):
         return _unforged_state()
 
@@ -140,25 +149,26 @@ def load_badge_state(badge_path: Path | None = None) -> dict[str, Any]:
 def save_badge_state(state: dict[str, Any], badge_path: Path | None = None) -> Path:
     """Atomically write ENIG badge state to disk."""
     target = _resolve_badge_path(badge_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(state, ensure_ascii=False, indent=2) + "\n"
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".enig_badge_",
-        suffix=".tmp",
-        dir=str(target.parent),
-    )
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(payload)
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp_name, target)
-    except BaseException:
+    with _BADGE_FILE_LOCK:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(
+            prefix=".enig_badge_",
+            suffix=".tmp",
+            dir=str(target.parent),
+        )
         try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(payload)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_name, target)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     return target
 
 
@@ -167,9 +177,11 @@ def badge_health_summary(badge_path: Path | None = None) -> dict[str, Any]:
     st = load_badge_state(badge_path)
     return {
         "forged": bool(st["forged"]),
+        "sealed": bool(st["sealed"]),
         "badge_no": st["badge_no"],
         "max_slots": GENESIS_MAX_SLOTS,
         "github_username": st["github_username"],
+        "forged_at": st["forged_at"],
         "theme_enabled": bool(st["theme_enabled"]),
     }
 
@@ -178,16 +190,6 @@ def clear_stargazer_cache() -> None:
     """Clear the in-memory GitHub stargazer cache (used by unit tests)."""
     with _CACHE_LOCK:
         _STARGAZER_CACHE.clear()
-
-
-def _find_in_entries(
-    entries: list[tuple[str, str]],
-    target_lower: str,
-) -> tuple[int, str, str] | None:
-    for idx, (login, starred_at) in enumerate(entries, start=1):
-        if login.lower() == target_lower:
-            return (idx, login, starred_at)
-    return None
 
 
 def lookup_github_stargazer(
@@ -225,7 +227,7 @@ def lookup_github_stargazer(
             url,
             headers={
                 "Accept": "application/vnd.github.star+json",
-                "User-Agent": "FabVerify-Bridge/0.3.1",
+                "User-Agent": f"FabVerify-Bridge/{__version__}",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
             method="GET",
@@ -291,7 +293,7 @@ def lookup_github_stargazer(
         repo_url,
         headers={
             "Accept": "application/vnd.github+json",
-            "User-Agent": "FabVerify-Bridge/0.3.1",
+            "User-Agent": f"FabVerify-Bridge/{__version__}",
             "X-GitHub-Api-Version": "2022-11-28",
         },
         method="GET",
@@ -353,16 +355,17 @@ def forge_badge(
     Returns (badge_state, already_sealed).
     """
     clean_user = normalize_github_username(username)
-    existing = load_badge_state(badge_path)
-    if existing["forged"] and existing["sealed"]:
-        existing_user = str(existing["github_username"] or "")
-        if existing_user.lower() == clean_user.lower():
-            return (existing, True)
-        no_txt = f"{int(existing['badge_no'] or 0):04d}"
-        raise BadgeAlreadySealedError(
-            f"本机已永久封存创世铭牌 NO.{no_txt}（@{existing_user}），单机单次封存不可改绑。",
-            existing,
-        )
+    with _BADGE_FILE_LOCK:
+        existing = load_badge_state(badge_path)
+        if existing["forged"] and existing["sealed"]:
+            existing_user = str(existing["github_username"] or "")
+            if existing_user.lower() == clean_user.lower():
+                return (existing, True)
+            no_txt = f"{int(existing['badge_no'] or 0):04d}"
+            raise BadgeAlreadySealedError(
+                f"本机已永久封存创世铭牌 NO.{no_txt}（@{existing_user}），单机单次封存不可改绑。",
+                existing,
+            )
 
     fn = lookup_fn if lookup_fn is not None else lookup_github_stargazer
     rank, canonical_login, starred_at = fn(clean_user)
@@ -385,7 +388,18 @@ def forge_badge(
         "forged_at": forged_at,
         "theme_enabled": True,
     }
-    save_badge_state(state, badge_path)
+    with _BADGE_FILE_LOCK:
+        existing = load_badge_state(badge_path)
+        if existing["forged"] and existing["sealed"]:
+            existing_user = str(existing["github_username"] or "")
+            if existing_user.lower() == clean_user.lower():
+                return (existing, True)
+            no_txt = f"{int(existing['badge_no'] or 0):04d}"
+            raise BadgeAlreadySealedError(
+                f"本机已永久封存创世铭牌 NO.{no_txt}（@{existing_user}），单机单次封存不可改绑。",
+                existing,
+            )
+        save_badge_state(state, badge_path)
     return (state, False)
 
 
@@ -395,10 +409,11 @@ def set_badge_theme_enabled(
     badge_path: Path | None = None,
 ) -> dict[str, Any]:
     """Toggle the ENIG 24K matte-black gold theme for a forged badge."""
-    existing = load_badge_state(badge_path)
-    if not existing["forged"]:
-        raise ValueError("请先点 Star 并铸造创世沉金铭牌，即可解锁黑油沉金主题。")
-    updated = dict(existing)
-    updated["theme_enabled"] = bool(enabled)
-    save_badge_state(updated, badge_path)
+    with _BADGE_FILE_LOCK:
+        existing = load_badge_state(badge_path)
+        if not existing["forged"]:
+            raise ValueError("请先点 Star 并铸造创世沉金铭牌，即可解锁黑油沉金主题。")
+        updated = dict(existing)
+        updated["theme_enabled"] = bool(enabled)
+        save_badge_state(updated, badge_path)
     return updated

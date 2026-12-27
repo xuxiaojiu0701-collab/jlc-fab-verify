@@ -1,6 +1,6 @@
 # `jlc-fab-verify` 完整量化评测报告
 
-> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 测试基线：核心引擎 `v0.1.0` / `.eext` 扩展 `v0.2.0`（纯只读模式）
+> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 测试基线：核心引擎与 `.eext` 扩展 **`v0.3.2`**（纯只读模式）
 
 本报告汇总项目在真实开源 2 层/4 层工程、G6 多板缺陷注入套件、复杂压力测试、离线 AI 闭环评测以及五场景一键演示集散中心的最新实测数据，并与立项申报书逐项对应验证。
 
@@ -11,13 +11,13 @@
 | 编号 | 立项核心 / 拓展目标 | 实测交付与关键指标 | 状态 |
 | :---: | :--- | :--- | :---: |
 | **G1** | `.eprj3` 纯只读真值抽取与安全边界 | 直读 `.eprj3` / `.epcb2` / `.esch2` / `.evar` 输出 Schema v1.0 `design_truth.json`；Board-B（294 器件）配准最大残差实测 `0.000008 mm`（远优于 `<= 0.01 mm`）；全套 6 组源工程与压缩包 SHA-256 `100%` 不变；`--out` 写入输入目录与 Zip Slip 路径穿越均返回退出码 `2` | ✅ 已验收 |
-| **G2** | 全方言生产包解析与反作弊刚体配准 | 兼容 `G04 Layer:`、X2 与 Protel；支持嵌套 `.zip`、`Drill_PTH_Through_Via.DRL` 去重、`G85` 槽孔、横幅 `.xlsx` BOM 及 UTF-16 LE TSV CPL；Board-A/B/C 配准 `|scale - 1.0| <= 0.000001` 且 `max_residual_mm <= 0.000152 mm`；`1.01x` 缩放作弊自动阻断（退出码 `4`） | ✅ 已验收 |
+| **G2** | 全方言生产包解析与反作弊刚体配准 | 兼容 `G04 Layer:`、X2 与 Protel；支持嵌套 `.zip`、`Drill_PTH_Through_Via.DRL` 去重、`G85` 槽孔、横幅 `.xlsx` BOM 及 UTF-16 LE TSV CPL；Board-A/B/C 配准 `\|scale - 1.0\| <= 0.000001` 且 `max_residual_mm <= 0.000152 mm`；`1.01x` 缩放作弊自动阻断（退出码 `4`） | ✅ 已验收 |
 | **G3** | 七大确定性跨源一致性核验器 | 覆盖 `outline_layers`、`drill`、`pad_mask`、`stencil`、`cpl`（含背面镜像 `x -> -x` 与角度校准）、`bom_cpl`（含 `.evar` DNP）与 `connectivity` | ✅ 已验收 |
 | **G4** | 1-bit 无抗锯齿光栅连通域核验 | `20 um/px` 粗扫 + `5 um/px` 重叠瓦片精扫（`LINE_8` 无抗锯齿，OpenCV + Pillow 双后端）；精确捕获 2L `net_open` 与 4L `net_short`；峰值工作集 `< 500 MB` | ✅ 已验收 |
 | **G5** | 可视化叠图报告与纯离线 CI 门禁 | 产出 `verify_findings.json`、`agent_report.json`、`report.md`、零 CDN 单文件交互式 [report.html](INTERACTIVE_REPORT_AND_EDA_BRIDGE.md)、红框叠图（SVG/PNG）、`crops/*.png` 与 [GitHub Actions CI](../.github/workflows/fab-verify.yml) | ✅ 已验收 |
 | **G6** | 3 套开源真板 + 8 类缺陷注入套件 | Board-B 4L（27 注入 + 3 门禁）、Board-C 4L `.evar`（4 注入）、Board-A 2L（6 注入 + 天然断路捕获）总计 `37/37` 注入 `100.00%` 召回、`0` 意外误报 | ✅ 已验收 |
 | **S1** | 4 层正/负片内电层 Anti-pad 与 ROI 精扫 | 支持 `%IPNEG*` 与 `%TF.FilePolarity,Negative*` 负片内电层（热焊盘十字桥、Anti-pad、分割平面），OpenCV 与 Pillow 离线回退双后端判定一致 | ✅ 已验收 |
-| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`v0.2.0`，`29,851 bytes`，支持中文界面/详情页、零配置封装真值合拼与白话中文解释、一键实检、外部变体、铜皮裁剪图、多路自适应 HTTP 上传与 AI 修复提示词）、独立免 Python `jlc-verify-bridge.exe` 与本地回环事件流联动 | ✅ 已验收 |
+| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`v0.3.2`，支持中文界面/详情页、《出厂签收体检单》、闭环复检对比、缺立创编号/最小孔径统计、ENIG-1K 黑油沉金铭牌、零配置封装真值合拼、铜皮裁剪图与 AI 修复提示词）、独立免 Python `jlc-verify-bridge.exe`（无黑框桌面小窗 + 系统托盘）与本地回环事件流联动 | ✅ 已验收 |
 
 ---
 
@@ -83,7 +83,7 @@
 ## 五、契约检验、扩展打包与多模型兼容性基准
 
 1. **Schema v1.0 独立契约校验（`python validate_contracts.py`）**：`8/8 [PASS]`（涵盖 `design_truth`、`fab_package_index`、`verify_findings`、`agent_report` 4 套 JSON Schema Draft 2020-12 与黄金样例语义不变量）。
-2. **EasyEDA Pro 原生扩展与零 Python 独立交付（`python scripts/build_eext.py` / `python scripts/build_bridge_exe.py --smoke-test`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.2.0`，`29,851 bytes`，含 `README.md` 详情文档与 `locales/` 双语词典）及免 Python 单文件 `jlc-verify-bridge.exe` 发布压缩包；校验 `edaEsbuildExportName` 沙箱加载、所有菜单注册回调、仅调用只读选择/高亮/导出 API、以及通过全部 7 项端到端与实机传输降级验证。
+2. **EasyEDA Pro 原生扩展与零 Python 独立交付（`python scripts/build_eext.py` / `python scripts/build_bridge_exe.py --smoke-test`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.3.2`，约 `1.5 MB`，含演示 GIF、实机截图、`README.md` 与 `locales/` 双语词典）及免 Python 单文件 `jlc-verify-bridge.exe` 发布压缩包；校验 `edaEsbuildExportName` 沙箱加载、所有菜单注册回调、仅调用只读选择/高亮/导出 API、以及通过全部端到端与实机传输降级验证。
 3. **多模型生态兼容性评测（`benchmarks/multi_model_eval.py`）**：
    - 标准化 5 任务覆盖防幻觉 `PASS`（`T1`）、2L `net_open`（`T2`）、`.evar` 变体漏网（`T3`）、CPL 旋偏修复闭环（`T4`）及 3 重复合致命缺陷修复闭环（`T5`）。
    - **离线确定性基准（`--mode mock`）**：
