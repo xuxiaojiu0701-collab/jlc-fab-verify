@@ -15,6 +15,104 @@ from pathlib import Path
 from typing import Any, Callable
 
 
+AUTOSTART_REG_PATH = r"Software\Microsoft\Windows\CurrentVersion\Run"
+AUTOSTART_VALUE_NAME = "FabVerifyBridge"
+
+
+def build_autostart_command(
+    *,
+    executable: str | None = None,
+    is_frozen: bool | None = None,
+) -> str:
+    """Build the Windows HKCU Run command to launch jlc-verify-bridge silently in tray."""
+    frozen = bool(getattr(sys, "frozen", False)) if is_frozen is None else bool(is_frozen)
+    exe = str(executable if executable is not None else sys.executable).strip()
+    if not exe:
+        raise ValueError("Executable path must not be empty.")
+    if frozen:
+        return f'"{exe}" serve --tray --silent'
+    return f'"{exe}" -m jlc_fab_verify.eda_bridge serve --tray --silent'
+
+
+def get_autostart_status(
+    *,
+    platform: str | None = None,
+    reg_mod: Any = None,
+) -> dict[str, Any]:
+    """Read current-user Windows autostart status without requiring elevation."""
+    plat = sys.platform if platform is None else platform
+    if plat != "win32":
+        return {
+            "supported": False,
+            "enabled": False,
+            "command": None,
+            "reason": "开机自启仅支持 Windows 系统。",
+        }
+    if reg_mod is None:
+        import winreg as reg_mod  # type: ignore[no-redef]
+    try:
+        with reg_mod.OpenKey(reg_mod.HKEY_CURRENT_USER, AUTOSTART_REG_PATH, 0, reg_mod.KEY_READ) as key:
+            val, _val_type = reg_mod.QueryValueEx(key, AUTOSTART_VALUE_NAME)
+            cmd = str(val or "").strip()
+            return {
+                "supported": True,
+                "enabled": bool(cmd),
+                "command": cmd or None,
+            }
+    except FileNotFoundError:
+        return {"supported": True, "enabled": False, "command": None}
+    except OSError as exc:
+        return {
+            "supported": True,
+            "enabled": False,
+            "command": None,
+            "error": str(exc),
+        }
+
+
+def set_autostart_enabled(
+    enabled: bool,
+    *,
+    executable: str | None = None,
+    is_frozen: bool | None = None,
+    platform: str | None = None,
+    reg_mod: Any = None,
+) -> dict[str, Any]:
+    """Enable or disable current-user Windows autostart via HKCU Run registry key."""
+    if not isinstance(enabled, bool):
+        raise ValueError("Field 'enabled' must be a boolean.")
+    plat = sys.platform if platform is None else platform
+    if plat != "win32":
+        raise RuntimeError("开机自启仅支持 Windows 系统。")
+    if reg_mod is None:
+        import winreg as reg_mod  # type: ignore[no-redef]
+    if enabled:
+        exe = str(executable if executable is not None else sys.executable).strip()
+        if not exe or not Path(exe).exists():
+            raise ValueError(f"Executable path does not exist: {exe!r}")
+        cmd = build_autostart_command(executable=exe, is_frozen=is_frozen)
+        with reg_mod.CreateKeyEx(
+            reg_mod.HKEY_CURRENT_USER,
+            AUTOSTART_REG_PATH,
+            0,
+            reg_mod.KEY_SET_VALUE,
+        ) as key:
+            reg_mod.SetValueEx(key, AUTOSTART_VALUE_NAME, 0, reg_mod.REG_SZ, cmd)
+        return {"supported": True, "enabled": True, "command": cmd}
+
+    try:
+        with reg_mod.OpenKey(
+            reg_mod.HKEY_CURRENT_USER,
+            AUTOSTART_REG_PATH,
+            0,
+            reg_mod.KEY_SET_VALUE,
+        ) as key:
+            reg_mod.DeleteValue(key, AUTOSTART_VALUE_NAME)
+    except FileNotFoundError:
+        pass
+    return {"supported": True, "enabled": False, "command": None}
+
+
 def _is_loopback_http_url(url: str) -> bool:
     """Return True only for http:// URLs pointing at 127.0.0.1 or localhost."""
     parsed = urllib.parse.urlparse(str(url or "").strip())
@@ -290,6 +388,7 @@ def _run_win32_tray_loop(
 
     mf_string = 0x0000
     mf_grayed = 0x0001
+    mf_checked = 0x0008
     mf_separator = 0x0800
     tpm_rightbutton = 0x0002
     tpm_nonotify = 0x0080
@@ -298,6 +397,7 @@ def _run_win32_tray_loop(
     cmd_open_status = 1001
     cmd_open_report = 1002
     cmd_copy_url = 1003
+    cmd_toggle_autostart = 1005
     cmd_exit = 1004
 
     wndproc_t = ctypes.WINFUNCTYPE(lresult_t, hwnd_t, wintypes.UINT, wparam_t, lparam_t)
@@ -452,11 +552,19 @@ def _run_win32_tray_loop(
             if not menu:
                 return
             try:
+                autostart_info = get_autostart_status()
+                autostart_on = bool(autostart_info.get("enabled"))
                 user32.AppendMenuW(menu, mf_string | mf_grayed, 0, f"FabVerify 运行中 ({self.host_port})")
                 user32.AppendMenuW(menu, mf_separator, 0, None)
                 user32.AppendMenuW(menu, mf_string, cmd_open_status, "打开桌面控制台")
                 user32.AppendMenuW(menu, mf_string, cmd_open_report, "打开双面交互叠图 (report.html)")
                 user32.AppendMenuW(menu, mf_string, cmd_copy_url, "复制本地地址")
+                user32.AppendMenuW(
+                    menu,
+                    mf_string | (mf_checked if autostart_on else 0),
+                    cmd_toggle_autostart,
+                    "开机静默自启（常驻托盘）",
+                )
                 user32.AppendMenuW(menu, mf_separator, 0, None)
                 user32.AppendMenuW(menu, mf_string, cmd_exit, "退出 FabVerify 伴侣服务")
 
@@ -490,6 +598,12 @@ def _run_win32_tray_loop(
                     open_desktop_window(status_url)
             elif selected == cmd_copy_url:
                 copy_text_to_clipboard(status_url)
+            elif selected == cmd_toggle_autostart:
+                try:
+                    cur = bool(get_autostart_status().get("enabled"))
+                    set_autostart_enabled(not cur)
+                except Exception as exc:
+                    show_info_messagebox("FabVerify 开机自启设置失败", str(exc))
             elif selected == cmd_exit:
                 self._remove_icon()
                 user32.DestroyWindow(hwnd)

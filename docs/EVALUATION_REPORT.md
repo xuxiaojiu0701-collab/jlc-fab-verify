@@ -1,6 +1,6 @@
 # `jlc-fab-verify` 完整量化评测报告
 
-> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 测试基线：核心引擎与 `.eext` 扩展 **`v0.4.0`**（纯只读模式）
+> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 测试基线：核心引擎与 `.eext` 扩展 **`v0.4.1`**（纯只读模式）
 
 本报告汇总项目在真实开源 2 层/4 层工程、G6 多板缺陷注入套件、复杂压力测试、离线 AI 闭环评测以及五场景一键演示集散中心的最新实测数据，并与立项申报书逐项对应验证。
 
@@ -17,7 +17,7 @@
 | **G5** | 可视化叠图报告与纯离线 CI 门禁 | 产出 `verify_findings.json`、`agent_report.json`、`report.md`、零 CDN 单文件交互式 [report.html](INTERACTIVE_REPORT_AND_EDA_BRIDGE.md)、红框叠图（SVG/PNG）、`crops/*.png` 与 [GitHub Actions CI](../.github/workflows/fab-verify.yml) | ✅ 已验收 |
 | **G6** | 3 套开源真板 + 8 类缺陷注入套件 | Board-B 4L（27 注入 + 3 门禁）、Board-C 4L `.evar`（4 注入）、Board-A 2L（6 注入 + 天然断路捕获）总计 `37/37` 注入 `100.00%` 召回、`0` 意外误报 | ✅ 已验收 |
 | **S1** | 4 层正/负片内电层 Anti-pad 与 ROI 精扫 | 支持 `%IPNEG*` 与 `%TF.FilePolarity,Negative*` 负片内电层（热焊盘十字桥、Anti-pad、分割平面），OpenCV 与 Pillow 离线回退双后端判定一致 | ✅ 已验收 |
-| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`v0.4.0`，支持中文界面/详情页、《出厂签收体检单》、6 层沉金免费打样档位与双面 SMT 省钱提示、闭环复检对比、缺立创编号/最小孔径统计、ENIG-1K 黑油沉金铭牌、零配置封装真值合拼、铜皮裁剪图与 AI 修复提示词）、独立免 Python `jlc-verify-bridge.exe`（无黑框桌面小窗 + 系统托盘）与本地回环事件流联动 | ✅ 已验收 |
+| **S2** | AI Agent 闭环与 EasyEDA Pro 客户端联动 | `--report-format agent --stdout`、6 工具原生 MCP Server（`jlc-verify-mcp`）、[SKILL.md](../skills/jlc-fab-verify/SKILL.md)、原生 `.eext` 扩展（`v0.4.1`，支持中文界面/详情页、《出厂签收体检单》、6 层沉金免费打样档位与双面 SMT 省钱提示、闭环复检对比、缺立创编号/最小孔径统计、ENIG-1K 黑油沉金铭牌、零配置封装真值合拼、铜皮裁剪图与 AI 修复提示词）、独立免 Python `jlc-verify-bridge.exe`（无黑框桌面小窗 + 系统托盘）与本地回环事件流联动 | ✅ 已验收 |
 
 ---
 
@@ -83,7 +83,7 @@
 ## 五、契约检验、扩展打包与多模型兼容性基准
 
 1. **Schema v1.0 独立契约校验（`python validate_contracts.py`）**：`8/8 [PASS]`（涵盖 `design_truth`、`fab_package_index`、`verify_findings`、`agent_report` 4 套 JSON Schema Draft 2020-12 与黄金样例语义不变量）。
-2. **EasyEDA Pro 原生扩展与零 Python 独立交付（`python scripts/build_eext.py` / `python scripts/build_bridge_exe.py --smoke-test`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.4.0`，约 `1.5 MB`，含演示 GIF、实机截图、`README.md` 与 `locales/` 双语词典）及免 Python 单文件 `jlc-verify-bridge.exe` 发布压缩包；校验 `edaEsbuildExportName` 沙箱加载、所有菜单注册回调、仅调用只读选择/高亮/导出 API、以及通过全部端到端与实机传输降级验证。
+2. **EasyEDA Pro 原生扩展与零 Python 独立交付（`python scripts/build_eext.py` / `python scripts/build_bridge_exe.py --smoke-test`）**：生成确定性离线扩展包 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.4.1`，约 `1.5 MB`，含演示 GIF、实机截图、`README.md` 与 `locales/` 双语词典）及免 Python 单文件 `jlc-verify-bridge.exe` 发布压缩包；校验 `edaEsbuildExportName` 沙箱加载、所有菜单注册回调、仅调用只读选择/高亮/导出 API、以及通过全部端到端与实机传输降级验证。
 3. **多模型生态兼容性评测（`benchmarks/multi_model_eval.py`）**：
    - 标准化 5 任务覆盖防幻觉 `PASS`（`T1`）、2L `net_open`（`T2`）、`.evar` 变体漏网（`T3`）、CPL 旋偏修复闭环（`T4`）及 3 重复合致命缺陷修复闭环（`T5`）。
    - **离线确定性基准（`--mode mock`）**：

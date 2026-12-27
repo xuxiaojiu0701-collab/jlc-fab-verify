@@ -210,12 +210,54 @@
   .panel-footer-link { margin-top:8px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:10px; color:#64748b; }
   .panel-footer-link a { color:#7dd3fc; text-decoration:none; }
   .panel-footer-link a:hover { text-decoration:underline; }
+  .hero-verify-btn {
+    width:100%;
+    padding:12px 16px;
+    font-size:14px;
+    font-weight:700;
+    border-radius:9px;
+    letter-spacing:0.2px;
+    background:linear-gradient(90deg,#0284c7 0%,#0ea5e9 55%,#059669 100%);
+    border:1px solid #38bdf8;
+    color:#fff;
+    box-shadow:0 6px 18px rgba(2,132,199,0.28);
+  }
+  .hero-verify-btn:hover:not(:disabled) { filter:brightness(1.08); }
+  .hero-sub { margin-top:7px; font-size:11px; color:#94a3b8; text-align:center; line-height:1.45; }
+  .advanced-details { margin-top:9px; border-top:1px dashed #2c3b55; padding-top:7px; }
+  .advanced-details summary { cursor:pointer; font-size:11px; color:#7dd3fc; user-select:none; list-style:none; }
+  .advanced-details summary::-webkit-details-marker { display:none; }
+  .advanced-details summary::before { content:"▸ "; }
+  .advanced-details[open] summary::before { content:"▾ "; }
+  .advanced-body { margin-top:8px; }
+  .welcome-card {
+    padding:12px 13px;
+    border-radius:8px;
+    background:linear-gradient(135deg,#0f1c33 0%,#101f36 100%);
+    border:1px solid #263a59;
+    color:#cbd5e1;
+    line-height:1.5;
+  }
+  .welcome-title { font-size:12px; font-weight:700; color:#e0f2fe; margin-bottom:5px; }
+  .welcome-chips { display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; }
+  .welcome-chip { font-size:10.5px; padding:2px 8px; border-radius:999px; background:#0b1426; border:1px solid #1e324f; color:#93c5fd; }
+  body.theme-enig .hero-verify-btn {
+    background:linear-gradient(90deg,#92400e 0%,#d97706 55%,#eab308 100%);
+    border-color:#fde68a;
+    color:#0b0b0d;
+    box-shadow:0 6px 18px rgba(212,175,55,0.24);
+  }
+  body.theme-enig .advanced-details { border-top-color:rgba(212,175,55,0.28); }
+  body.theme-enig .advanced-details summary { color:#fde68a; }
+  body.theme-enig .welcome-card { background:#12110e; border-color:rgba(212,175,55,0.34); }
+  body.theme-enig .welcome-title { color:#fde68a; }
+  body.theme-enig .welcome-chip { background:#0a0907; border-color:rgba(212,175,55,0.28); color:#fde68a; }
 </style>
 </head>
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.4.0</span></div>
+      <div class="title">FabVerify <span class="ver">v0.4.1</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -233,18 +275,24 @@
   </div>
 
   <div id="pane-live" class="pane active">
-    <div class="row">
-      <span class="lbl">设计真值路径</span>
-      <input id="live-project-path" class="input" type="text" placeholder="可选 .eprj3 目录（留空则直接读取当前 PCB 文档源码）"/>
-      <button id="btn-pick-live-proj" class="btn sm" type="button">浏览</button>
-      <button id="btn-clear-live-proj" class="btn sm" type="button">清空</button>
-    </div>
-    <div class="row">
-      <span class="lbl">装配变体</span>
-      <input id="live-variant" class="input" type="text" value="default" placeholder="default"/>
-      <button id="btn-verify-live" class="btn primary" type="button">一键导出并校验当前 PCB</button>
-    </div>
-    <div class="hint">以只读方式调用嘉立创 EDA API 导出 Gerber/BOM/CPL 并发送至本机 jlc-verify-bridge（默认 :49635，端口被占用/保留时自动切换备用端口）执行校验。</div>
+    <button id="btn-verify-live" class="btn primary hero-verify-btn" type="button">一键导出并校验当前 PCB</button>
+    <div class="hero-sub">点一次自动完成导出与体检，生成《出厂签收体检单》、白话改板建议与多层交互铜皮叠图（100% 本地只读，绝不改原工程）。</div>
+    <details id="live-advanced-opts" class="advanced-details">
+      <summary>高级选项（可选：指定 .eprj3 目录 / 装配变体）</summary>
+      <div class="advanced-body">
+        <div class="row">
+          <span class="lbl">设计真值路径</span>
+          <input id="live-project-path" class="input" type="text" placeholder="可选 .eprj3 目录（留空则直接读取当前 PCB 文档源码）"/>
+          <button id="btn-pick-live-proj" class="btn sm" type="button">浏览</button>
+          <button id="btn-clear-live-proj" class="btn sm" type="button">清空</button>
+        </div>
+        <div class="row">
+          <span class="lbl">装配变体</span>
+          <input id="live-variant" class="input" type="text" value="default" placeholder="default"/>
+        </div>
+        <div class="hint">仅在需要按外部工程目录或特定 .evar 变体核对时填写；新手保持默认收起即可。</div>
+      </div>
+    </details>
   </div>
 
   <div id="pane-external" class="pane">
@@ -306,7 +354,7 @@
     </span>
   </div>
 
-  <div class="controls">
+  <div id="findings-filter-bar" class="controls hidden">
     <button class="btn active sev-btn" data-sev="all" type="button">全部</button>
     <button class="btn sev-btn" data-sev="fatal" type="button">致命 Fatal</button>
     <button class="btn sev-btn" data-sev="error" type="button">错误 Error</button>
@@ -397,7 +445,7 @@
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
-    const EXT_VERSION = "0.4.0";
+    const EXT_VERSION = "0.4.1";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -426,6 +474,7 @@
     }
 
     const listEl = document.getElementById("findings-list");
+    const filterBarEl = document.getElementById("findings-filter-bar");
     const signoffCardEl = document.getElementById("signoff-card");
     const signoffKpisEl = document.getElementById("signoff-kpis");
     const signoffDiffEl = document.getElementById("signoff-diff");
@@ -1095,8 +1144,31 @@
       listEl.textContent = "";
       degradedBannerEl.style.display = "none";
       degradedBannerEl.textContent = "";
+      if (filterBarEl) filterBarEl.classList.toggle("hidden", !report);
       if (!report) {
         renderSignoffCard(null);
+        const welcome = document.createElement("div");
+        welcome.className = "welcome-card";
+        const wTitle = document.createElement("div");
+        wTitle.className = "welcome-title";
+        wTitle.textContent = "打样前 1 秒防翻车体检范围（无需任何复杂配置）";
+        const wChips = document.createElement("div");
+        wChips.className = "welcome-chips";
+        [
+          "✓ 外形与多层板结构",
+          "✓ 钻孔 / 槽孔 / 叠孔与孔边间距",
+          "✓ 阻焊与钢网漏开窗 / 空层",
+          "✓ 贴片坐标偏移与旋偏",
+          "✓ BOM / 立创编号 / 变体对账",
+          "✓ 1-bit 铜皮连通域开短路",
+        ].forEach((label) => {
+          const chip = document.createElement("span");
+          chip.className = "welcome-chip";
+          chip.textContent = label;
+          wChips.appendChild(chip);
+        });
+        welcome.append(wTitle, wChips);
+        listEl.appendChild(welcome);
         return;
       }
       renderSignoffCard(report);
@@ -2003,6 +2075,7 @@
         })
         .catch(() => {});
     }
+    render();
     syncLastReportFromHost();
     window.addEventListener("focus", () => { syncLastReportFromHost(); });
     document.addEventListener("visibilitychange", () => {

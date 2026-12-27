@@ -50,7 +50,14 @@ from .enig_badge import (
 from .explain_zh import build_zh_summary, explain_finding_zh
 from .safety import OutputPathConflictError, UnsafeArchiveError, assert_output_dir_isolated, safe_extract_zip
 from .truth_extractor import TruthExtractionError, _find_epcb2_file, _resolve_project_and_meta, list_project_variants
-from .win_tray import open_desktop_window, run_server_with_tray, should_enable_tray, show_info_messagebox
+from .win_tray import (
+    get_autostart_status,
+    open_desktop_window,
+    run_server_with_tray,
+    set_autostart_enabled,
+    should_enable_tray,
+    show_info_messagebox,
+)
 
 MM_TO_MIL = 1.0 / 0.0254
 DEFAULT_GATEWAY_PORTS = tuple(range(49620, 49630))
@@ -2196,6 +2203,27 @@ def _render_bridge_status_html() -> bytes:
     border: 1px solid rgba(212, 175, 55, 0.28);
     margin-bottom: 8px;
   }}
+  .autostart-row {{
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 10px;
+    padding: 9px 11px;
+    border-radius: 9px;
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid #1e293b;
+  }}
+  .autostart-lbl {{ font-size: 12px; font-weight: 600; color: #f1f5f9; }}
+  .autostart-sub {{ font-size: 10.5px; color: #94a3b8; line-height: 1.4; margin-top: 2px; }}
+  .autostart-msg {{ font-size: 10.5px; color: #7dd3fc; margin-top: 5px; min-height: 14px; }}
+  .autostart-switch input:checked + .enig-slider {{ background: linear-gradient(135deg, #0284c7, #10b981); }}
+  .autostart-switch input:checked + .enig-slider::before {{ transform: translateX(16px); background: #f8fafc; }}
+  body.theme-enig .autostart-row {{ background: #0e0d0a; border-color: rgba(212, 175, 55, 0.28); }}
+  body.theme-enig .autostart-lbl {{ color: #fef3c7; }}
+  body.theme-enig .autostart-msg {{ color: #fde68a; }}
+  body.theme-enig .autostart-switch input:checked + .enig-slider {{ background: linear-gradient(135deg, #b45309, #eab308); }}
+  body.theme-enig .autostart-switch input:checked + .enig-slider::before {{ transform: translateX(16px); background: #0b0b0d; }}
   .enig-switch-lbl {{ font-size: 12px; font-weight: 600; color: #fef3c7; }}
   .enig-switch-sub {{ font-size: 10.5px; color: #94a3b8; }}
   .enig-switch {{ position: relative; display: inline-block; width: 38px; height: 22px; flex-shrink: 0; }}
@@ -2313,6 +2341,18 @@ def _render_bridge_status_html() -> bytes:
         <button id="btn-open-report" class="btn-primary" type="button" disabled>打开双面交互叠图 (report.html)</button>
         <button id="btn-copy-addr" class="btn-secondary" type="button">复制本机地址</button>
       </div>
+
+      <div class="autostart-row">
+        <div>
+          <div class="autostart-lbl">开机静默常驻托盘</div>
+          <div class="autostart-sub">登录 Windows 后自动后台启动（不弹窗），打开嘉立创 EDA 直接点一次即可体检</div>
+        </div>
+        <label class="enig-switch autostart-switch" title="开机静默常驻托盘">
+          <input id="autostart-checkbox" type="checkbox"/>
+          <span class="enig-slider"></span>
+        </label>
+      </div>
+      <div id="autostart-msg" class="autostart-msg"></div>
     </div>
     </div>
 
@@ -2414,8 +2454,68 @@ def _render_bridge_status_html() -> bytes:
     var enigPlaqueUser = document.getElementById("enig-plaque-user");
     var enigThemeCb = document.getElementById("enig-theme-checkbox");
     var enigMsg = document.getElementById("enig-msg");
+    var autostartCb = document.getElementById("autostart-checkbox");
+    var autostartMsg = document.getElementById("autostart-msg");
     var copyTimer = null;
     var enigExpanded = false;
+
+    function applyAutostartUI(info) {{
+      if (!autostartCb) return;
+      if (!info || info.supported === false) {{
+        autostartCb.checked = false;
+        autostartCb.disabled = true;
+        if (autostartMsg) autostartMsg.textContent = (info && info.reason) || "当前系统暂不支持开机自启。";
+        return;
+      }}
+      autostartCb.disabled = false;
+      autostartCb.checked = Boolean(info.enabled);
+    }}
+
+    function fetchAutostartStatus() {{
+      if (!autostartCb) return;
+      fetch("/autostart", {{ cache: "no-store" }})
+        .then(function(r) {{ return r.ok ? r.json() : null; }})
+        .then(function(d) {{
+          if (d && d.autostart) applyAutostartUI(d.autostart);
+        }})
+        .catch(function() {{}});
+    }}
+
+    if (autostartCb) {{
+      autostartCb.addEventListener("change", function() {{
+        var desired = Boolean(autostartCb.checked);
+        autostartCb.disabled = true;
+        if (autostartMsg) autostartMsg.textContent = desired ? "正在写入开机自启..." : "正在关闭开机自启...";
+        fetch("/autostart", {{
+          method: "POST",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ enabled: desired }})
+        }})
+          .then(function(resp) {{
+            return resp.json().then(function(data) {{ return {{ ok: resp.ok, data: data }}; }});
+          }})
+          .then(function(res) {{
+            if (res.ok && res.data && res.data.autostart) {{
+              applyAutostartUI(res.data.autostart);
+              if (autostartMsg) {{
+                autostartMsg.textContent = res.data.autostart.enabled
+                  ? "已开启开机自启 · 下次登录 Windows 自动常驻右下角托盘。"
+                  : "已关闭开机自启。";
+              }}
+            }} else {{
+              autostartCb.disabled = false;
+              autostartCb.checked = !desired;
+              if (autostartMsg) autostartMsg.textContent = (res.data && res.data.error) || "设置开机自启失败。";
+            }}
+          }})
+          .catch(function() {{
+            autostartCb.disabled = false;
+            autostartCb.checked = !desired;
+            if (autostartMsg) autostartMsg.textContent = "请求失败，请确认本地引擎仍在运行。";
+          }});
+      }});
+      fetchAutostartStatus();
+    }}
 
     function pad4(num) {{
       var s = String(Number(num || 0));
@@ -2863,7 +2963,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         if (
             origin is not None
             and (
-                route in {"/report/findings", "/events", "/report.html", "/report", "/badge"}
+                route in {"/report/findings", "/events", "/report.html", "/report", "/badge", "/autostart"}
                 or route.startswith("/report/crops/")
             )
             and _allowed_cors_origin(origin, route=route) is None
@@ -2961,6 +3061,16 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 {
                     "ok": True,
                     "badge": load_badge_state(self.bridge_state.get("badge_path")),
+                },
+            )
+            return
+
+        if route == "/autostart":
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "autostart": get_autostart_status(),
                 },
             )
             return
@@ -3144,6 +3254,21 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
                 return
             self._send_json(HTTPStatus.OK, {"ok": True, "badge": state})
+            return
+
+        if route == "/autostart":
+            if "enabled" not in body or not isinstance(body.get("enabled"), bool):
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Field 'enabled' (boolean) is required."},
+                )
+                return
+            try:
+                state = set_autostart_enabled(bool(body.get("enabled")))
+            except (ValueError, RuntimeError, OSError) as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": str(exc)})
+                return
+            self._send_json(HTTPStatus.OK, {"ok": True, "autostart": state})
             return
 
         if route == "/open-report":
@@ -3875,6 +4000,12 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_false",
         help="Disable Windows system tray mode and stay attached to console.",
     )
+    p_srv.add_argument(
+        "--silent",
+        action="store_true",
+        default=False,
+        help="Start silently in Windows system tray without popping up the desktop status window.",
+    )
 
     p_ext = sub.add_parser("build-eext", help="Build deterministic EasyEDA Pro .eext extension archive.")
     p_ext.add_argument(
@@ -4025,6 +4156,8 @@ def _resolve_cli_argv(argv: list[str] | None) -> list[str]:
     raw = list(sys.argv[1:]) if argv is None else list(argv)
     if not raw:
         return ["serve", "--host", "127.0.0.1", "--port", str(DEFAULT_BRIDGE_PORT)]
+    if raw[0] in {"--tray", "--no-tray", "--silent"}:
+        return ["serve", "--host", "127.0.0.1", "--port", str(DEFAULT_BRIDGE_PORT), *raw]
     return raw
 
 
@@ -4152,6 +4285,7 @@ def main(argv: list[str] | None = None) -> int:
                     status_url=status_url,
                     report_html_checker=_latest_report_html_url,
                     ico_path=ico_path,
+                    open_on_start=not bool(getattr(args, "silent", False)),
                 )
             lines = [
                 f"[jlc-verify-bridge] v{__version__} listening on http://{host_addr}:{bound_port}",

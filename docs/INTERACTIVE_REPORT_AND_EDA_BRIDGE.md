@@ -3,7 +3,7 @@
 `jlc-fab-verify` pairs the offline deterministic verification engine with bidirectional human, AI agent, and EasyEDA Pro workflows—while keeping every source project, exported package, and active PCB canvas **strictly read-only**:
 
 1. **Standalone Interactive `report.html` Workbench**: zero-CDN, single-file offline HTML/SVG workbench generated on every `--report-format html` / `all` run.
-2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.4.0`)**:
+2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.4.1`)**:
    - **Mode A — Offline Read-Only JSON Inspector**: Zero local server required; load `verify_findings.json` or `agent_report.json` directly inside EasyEDA Pro.
    - **Mode B — One-Click Live PCB & External Variant Verification (`POST /verify-live`, `POST /verify`, `POST /variants`)**: Export Gerber/BOM/CPL straight from the open PCB or verify an external manufacturing archive with `.evar` variant selection, inline Gerber copper evidence crops, and one-click **Copy AI Fix Prompt**.
    - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` Loop**: AI coding agents calling `jlc-verify-mcp` (`verify_fab_package` / `locate_finding_in_easyeda`) push updates and locate instructions straight to `jlc-verify-bridge` (`127.0.0.1:49635`), highlighting and zooming inside EasyEDA Pro without requiring third-party gateway plugins (while retaining `Run API Gateway` fallback on `127.0.0.1:49620–49629`).

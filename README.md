@@ -62,7 +62,7 @@ flowchart LR
     FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
     ENG --> CLI["CLI 与无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html 工作台"]
-    ENG --> EDA["EasyEDA Pro 三模式联动 (.eext v0.4.0 + jlc-verify-bridge)"]
+    ENG --> EDA["EasyEDA Pro 三模式联动 (.eext v0.4.1 + jlc-verify-bridge)"]
     ENG --> MCP["AI Agent 闭环 (jlc-verify-mcp + --report-format agent + SKILL.md)"]
 ```
 
@@ -196,7 +196,7 @@ PYTHONPATH=src python -m jlc_fab_verify \
 ### 3. EasyEDA Pro 客户端三模式联动与独立发行包
 
 ```bash
-# 1) 构建确定性原生扩展 .eext (v0.4.0) 并在 EasyEDA Pro 扩展管理器导入
+# 1) 构建确定性原生扩展 .eext (v0.4.1) 并在 EasyEDA Pro 扩展管理器导入
 python scripts/build_eext.py
 # 输出：extensions/easyeda-pro/jlc-fab-verify-inspector.eext
 
@@ -314,7 +314,7 @@ jlc-fab-verify/
 │   ├── MCP_AND_SKILL_GUIDE.md                # MCP Server 与多客户端挂载指南
 │   └── PHASE0_SPIKE_GUIDE.md                 # 真实工程导出与技术排雷指南
 ├── examples/                                 # 3 套开源参考板（Board-A / Board-B / Board-C）
-├── extensions/easyeda-pro/                   # EasyEDA Pro 原生 .eext 插件源码与打包产物 (v0.4.0)
+├── extensions/easyeda-pro/                   # EasyEDA Pro 原生 .eext 插件源码与打包产物 (v0.4.1)
 ├── schema/v1.0/                              # Schema v1.0 契约、语义不变量与 golden 样例
 ├── scripts/
 │   ├── bridge_exe_entry.py                   # PyInstaller 单文件网桥入口
