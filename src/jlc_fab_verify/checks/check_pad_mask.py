@@ -77,6 +77,31 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
             )
             continue
 
+        if files.get(mask_key) is not None and not raw_flashes and len(side_pads) >= 3:
+            p0 = side_pads[0]
+            pb = pad_rotated_bbox(p0)
+            findings.append(
+                make_finding(
+                    check_type="pad_mask",
+                    severity="fatal",
+                    layer=side,
+                    net_names=[p0["net_name"]] if p0.get("net_name") else [],
+                    designators=[p0["designator"]] if p0.get("designator") else [],
+                    pcb_primitive_ids=[str(p0["pad_id"])],
+                    x=float(p0["x_mm"]),
+                    y=float(p0["y_mm"]),
+                    bbox_mm=pb,
+                    expected=f"Non-empty solder mask layer '{mask_key}' for {len(side_pads)} {side} pads",
+                    actual=(
+                        f"Empty solder mask Gerber layer '{mask_key}' "
+                        f"({files.get(mask_key)} has 0 mask openings for {len(side_pads)} {side} pads)"
+                    ),
+                    delta=len(side_pads),
+                    delta_unit="count",
+                )
+            )
+            continue
+
         xf_flashes: list[tuple[float, float, float, float, float, float]] = []
         flash_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
         for idx, fl in enumerate(raw_flashes):

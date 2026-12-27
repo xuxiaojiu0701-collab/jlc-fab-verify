@@ -13,14 +13,38 @@ from .aligner import transform_point
 from .checks.check_connectivity import _render_copper_layer_1bit
 from .fab_parser import GerberDrawOp
 
+_INNER_COPPER_PALETTE: tuple[tuple[int, int, int], ...] = (
+    (245, 158, 11),   # inner1 #f59e0b golden copper
+    (234, 179, 8),    # inner2 #eab308 warm gold
+    (16, 185, 129),   # inner3 #10b981 emerald
+    (6, 182, 212),    # inner4 #06b6d4 cyan
+    (59, 130, 246),   # inner5 #3b82f6 blue
+    (236, 72, 153),   # inner6 #ec4899 pink
+    (132, 204, 22),   # inner7 #84cc16 lime
+    (249, 115, 22),   # inner8 #f97316 orange
+)
 COPPER_LAYER_COLORS: dict[str, tuple[int, int, int]] = {
     "top": (234, 118, 42),      # #ea762a PCB copper-amber
     "bottom": (168, 85, 247),   # #a855f7 violet-copper
-    "inner1": (245, 158, 11),   # #f59e0b golden copper
-    "inner2": (234, 179, 8),    # #eab308 warm gold
+    **{
+        f"inner{idx}": _INNER_COPPER_PALETTE[(idx - 1) % len(_INNER_COPPER_PALETTE)]
+        for idx in range(1, 15)
+    },
 }
 DEFAULT_COPPER_COLOR: tuple[int, int, int] = (245, 158, 11)
 SECONDARY_BOTTOM_COLOR: tuple[int, int, int] = (99, 102, 241)
+
+
+def get_copper_layer_color(layer_name: str) -> tuple[int, int, int]:
+    """Return a high-contrast RGB color for top, bottom, or arbitrary inner<N> copper layers."""
+    key = str(layer_name or "").strip().lower()
+    if key in COPPER_LAYER_COLORS:
+        return COPPER_LAYER_COLORS[key]
+    if key.startswith("inner") and key[5:].isdigit():
+        idx = int(key[5:])
+        if idx >= 1:
+            return _INNER_COPPER_PALETTE[(idx - 1) % len(_INNER_COPPER_PALETTE)]
+    return DEFAULT_COPPER_COLOR
 
 
 def extract_board_polygons(
@@ -261,7 +285,7 @@ def render_copper_layer_data_uri(
     if mask is None:
         return None
 
-    color = rgb or COPPER_LAYER_COLORS.get(layer_name, DEFAULT_COPPER_COLOR)
+    color = rgb or get_copper_layer_color(layer_name)
     rgba = np.zeros((height_px, width_px, 4), dtype=np.uint8)
     roi = rgba[top_offset_px:height_px, :, :]
     roi[mask, 0] = color[0]

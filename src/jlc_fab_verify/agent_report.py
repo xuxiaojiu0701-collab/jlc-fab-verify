@@ -135,6 +135,22 @@ _REMEDIATION_TEMPLATES: dict[str, tuple[str, str, list[str]]] = {
             "Re-export Gerber + Excellon together and re-verify.",
         ],
     ),
+    "DRILL_DUPLICATE_HIT": (
+        "pcb",
+        "Duplicate stacked or overlapping PTH/NPTH drill hits detected at the same coordinate (risk of CNC drill breakage or factory EQ hold).",
+        [
+            "Inspect the flagged coordinate in EasyEDA Pro PCB editor for stacked duplicate vias/pads or overlapping PTH and NPTH holes.",
+            "Remove redundant overlapping holes or separate PTH and NPTH features, then re-export Excellon drill files and re-verify.",
+        ],
+    ),
+    "DRILL_TOO_CLOSE_TO_EDGE": (
+        "pcb",
+        "Drill hole edge clearance for {designators} is below JLCPCB routing limit (0.25 mm), risking milling breakout or EQ hold.",
+        [
+            "Move the via/pad inward from the board outline so hole edge-to-outline clearance is >= 0.25 mm (or convert to an intentional castellated half-hole).",
+            "Run EasyEDA Pro DRC, re-export Gerber + Excellon, and re-verify.",
+        ],
+    ),
     "DRILL_OTHER": (
         "pcb",
         "Excellon drill verification mismatch for {designators} on {layers}.",
@@ -148,6 +164,14 @@ _REMEDIATION_TEMPLATES: dict[str, tuple[str, str, list[str]]] = {
         [
             "Open EasyEDA Pro Gerber Export settings and enable TopSolderMask (.GTS) and BottomSolderMask (.GBS).",
             "Re-export Gerber archive and re-run jlc-fab-verify.",
+        ],
+    ),
+    "EMPTY_MASK_LAYER": (
+        "export",
+        "Solder mask Gerber file on {layers} exists in the archive but contains zero mask openings for active pads.",
+        [
+            "Check EasyEDA Pro Export Gerber settings and pad solder mask expansion rules on {layers}.",
+            "Verify solder mask layer primitives were not filtered out or suppressed during export, then re-export and re-verify.",
         ],
     ),
     "PAD_TENTED_NO_MASK_OPENING": (
@@ -196,6 +220,14 @@ _REMEDIATION_TEMPLATES: dict[str, tuple[str, str, list[str]]] = {
         [
             "In EasyEDA Pro Gerber Export settings, enable TopPasteMask (.GTP) and BottomPasteMask (.GBP) whenever SMD pads exist.",
             "Re-export fabrication archive and re-verify.",
+        ],
+    ),
+    "EMPTY_STENCIL_LAYER": (
+        "export",
+        "Paste mask Gerber file on {layers} exists in the archive but contains zero stencil apertures for paste-enabled SMD pads.",
+        [
+            "Check EasyEDA Pro Export Gerber settings and SMD paste mask expansion rules on {layers}.",
+            "Re-export Gerber paste files (.GTP/.GBP) cleanly and re-run jlc-fab-verify.",
         ],
     ),
     "MISSING_STENCIL_OPENING": (
@@ -328,6 +360,22 @@ _REMEDIATION_TEMPLATES: dict[str, tuple[str, str, list[str]]] = {
             "Re-export BOM (.xlsx/.csv) and re-run jlc-fab-verify.",
         ],
     ),
+    "BOM_LCSC_FORMAT_INVALID": (
+        "schematic",
+        "BOM LCSC/Supplier Part code for {designators} does not match JLCPCB C-number format (C followed by >=4 digits).",
+        [
+            "Open EasyEDA Pro Schematic / Device Manager and correct the Supplier Part / LCSC Part # for {designators} (example: C25804).",
+            "Re-export BOM (.xlsx/.csv) and re-run jlc-fab-verify.",
+        ],
+    ),
+    "BOM_QUANTITY_MISMATCH": (
+        "export",
+        "BOM row Quantity disagrees with the number of designators listed on the same row for {designators}.",
+        [
+            "Inspect the BOM row covering {designators} for manual edits or stale grouped counts.",
+            "Re-export BOM directly from EasyEDA Pro with active variant '{variant}' and re-run jlc-fab-verify.",
+        ],
+    ),
     "BOM_DUPLICATE_ROW": (
         "export",
         "Duplicate BOM entries detected for designator(s) {designators}.",
@@ -410,9 +458,15 @@ def classify_finding_root_cause(finding: dict[str, Any]) -> str:
             return "DRILL_SLOT_MISMATCH"
         if "excellon center" in actual_low:
             return "DRILL_POSITION_OFFSET"
+        if "duplicate stacked" in actual_low or "overlapping pth and npth" in actual_low:
+            return "DRILL_DUPLICATE_HIT"
+        if "from board outline" in actual_low:
+            return "DRILL_TOO_CLOSE_TO_EDGE"
         return "DRILL_OTHER"
 
     if check_type == "pad_mask":
+        if "empty solder mask gerber" in actual_low:
+            return "EMPTY_MASK_LAYER"
         if "missing solder mask gerber" in actual_low:
             return "MISSING_MASK_LAYER"
         if "completely covers pad" in actual_low:
@@ -426,6 +480,8 @@ def classify_finding_root_cause(finding: dict[str, Any]) -> str:
         return "PAD_MASK_OTHER"
 
     if check_type == "stencil":
+        if "empty stencil paste gerber" in actual_low:
+            return "EMPTY_STENCIL_LAYER"
         if "missing stencil paste gerber" in actual_low:
             return "MISSING_STENCIL_LAYER"
         if "missing stencil paste opening" in actual_low:
@@ -460,6 +516,10 @@ def classify_finding_root_cause(finding: dict[str, Any]) -> str:
             return "BOM_MISSING_COMPONENT"
         if "missing from cpl" in actual_low:
             return "CPL_MISSING_COMPONENT"
+        if "malformed bom lcsc" in actual_low:
+            return "BOM_LCSC_FORMAT_INVALID"
+        if "bom row quantity=" in actual_low:
+            return "BOM_QUANTITY_MISMATCH"
         if "lcsc code" in actual_low:
             return "BOM_LCSC_MISMATCH"
         if "duplicate bom rows" in actual_low:

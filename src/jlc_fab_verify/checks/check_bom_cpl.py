@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+import re
 from typing import Any
 
 from ..aligner import transform_point
 from ._common import make_finding, resolve_fab_context
+
+LCSC_CODE_RE = re.compile(r"^C\d{4,}$", re.IGNORECASE)
 
 
 def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any]]:
@@ -179,6 +182,57 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                             delta_unit="count",
                         )
                     )
+                elif b_lcsc and not LCSC_CODE_RE.match(b_lcsc):
+                    findings.append(
+                        make_finding(
+                            check_type="bom_cpl",
+                            severity="warn",
+                            layer=str(comp["side"]),
+                            designators=[des],
+                            pcb_primitive_ids=pids,
+                            x=cx,
+                            y=cy,
+                            bbox_mm=bbox,
+                            expected=f"Valid LCSC Part # format (C followed by >=4 digits) for {des}",
+                            actual=f"Malformed BOM LCSC part code '{b_lcsc}' (expected Cxxxx format for JLCPCB SMT)",
+                            delta=1.0,
+                            delta_unit="count",
+                        )
+                    )
+
+        rows_by_idx: dict[int, list[Any]] = defaultdict(list)
+        for row in parsed_fab.bom_rows:
+            if getattr(row, "row_index", 0) > 0 and getattr(row, "has_explicit_quantity", False):
+                rows_by_idx[int(row.row_index)].append(row)
+        for _ridx, grp_rows in sorted(rows_by_idx.items()):
+            first = grp_rows[0]
+            if first.quantity_raw != first.row_designator_count:
+                row_des = sorted({r.designator for r in grp_rows if r.designator})
+                t_comp = next((truth_by_des[d] for d in row_des if d in truth_by_des), None)
+                x = float(t_comp["x_mm"]) if t_comp else avg_x
+                y = float(t_comp["y_mm"]) if t_comp else avg_y
+                findings.append(
+                    make_finding(
+                        check_type="bom_cpl",
+                        severity="error",
+                        layer=str(t_comp["side"]) if t_comp else None,
+                        designators=row_des,
+                        pcb_primitive_ids=[str(t_comp["pcb_primitive_id"])] if t_comp else [],
+                        x=x,
+                        y=y,
+                        bbox_mm=(x - 0.8, y - 0.8, x + 0.8, y + 0.8),
+                        expected=(
+                            f"BOM Quantity {first.row_designator_count} matching "
+                            f"{first.row_designator_count} designator(s)"
+                        ),
+                        actual=(
+                            f"BOM row Quantity={first.quantity_raw} disagrees with "
+                            f"{first.row_designator_count} listed designator(s)"
+                        ),
+                        delta=abs(first.quantity_raw - first.row_designator_count),
+                        delta_unit="count",
+                    )
+                )
 
         for des in sorted(set(bom_by_des) - in_bom_des - dnp_des):
             comp = truth_by_des.get(des)

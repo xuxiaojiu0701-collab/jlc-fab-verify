@@ -92,6 +92,41 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
             )
             continue
 
+        if files.get(paste_key) is not None and not raw_flashes:
+            expected_paste_pads = [
+                p
+                for p in smd_pads
+                if bool((paste_pads_by_id.get(str(p["pad_id"])) or {}).get("auto_paste_enabled", True))
+            ]
+            if len(expected_paste_pads) >= 3:
+                p0 = expected_paste_pads[0]
+                pb = pad_rotated_bbox(p0)
+                findings.append(
+                    make_finding(
+                        check_type="stencil",
+                        severity="error",
+                        layer=side,
+                        net_names=[p0["net_name"]] if p0.get("net_name") else [],
+                        designators=[p0["designator"]] if p0.get("designator") else [],
+                        pcb_primitive_ids=[str(p0["pad_id"])],
+                        x=float(p0["x_mm"]),
+                        y=float(p0["y_mm"]),
+                        bbox_mm=pb,
+                        expected=(
+                            f"Non-empty paste layer '{paste_key}' for "
+                            f"{len(expected_paste_pads)} {side} in_bom SMD pads"
+                        ),
+                        actual=(
+                            f"Empty stencil paste Gerber layer '{paste_key}' "
+                            f"({files.get(paste_key)} has 0 paste apertures for "
+                            f"{len(expected_paste_pads)} {side} SMD pads)"
+                        ),
+                        delta=len(expected_paste_pads),
+                        delta_unit="count",
+                    )
+                )
+                continue
+
         copper_bboxes = [pad_rotated_bbox(p) for p in smd_pads]
 
         # Associate custom Layer 7/8 paste shapes to the best matching SMD pad on this side

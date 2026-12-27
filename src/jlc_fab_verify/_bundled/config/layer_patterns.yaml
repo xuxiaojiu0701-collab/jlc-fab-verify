@@ -18,6 +18,10 @@ gerber_x2_file_function:
     - "^Paste,Bot"
   outline:
     - "^Profile"
+  top_silkscreen:
+    - "^Legend,Top"
+  bottom_silkscreen:
+    - "^Legend,Bot"
   drill_pth:
     - "^Plated,.*,(PTH|Through)"
   drill_npth:
@@ -44,6 +48,14 @@ gerber_g04_layer_comments:
     - "^BottomPasteMaskLayer$"
   outline:
     - "^BoardOutlineLayer$"
+  top_silkscreen:
+    - "^TopSilkLayer$"
+    - "^TopSilkscreenLayer$"
+    - "(?i)^Top.*Silk.*$"
+  bottom_silkscreen:
+    - "^BottomSilkLayer$"
+    - "^BottomSilkscreenLayer$"
+    - "(?i)^Bottom.*Silk.*$"
 
 filename_patterns:
   top_copper:
@@ -56,8 +68,10 @@ filename_patterns:
     - "(?i).*\\.(gbl|sol)$"
   inner_coppers:
     - "Gerber_InnerLayer(\\d+)\\.G(\\d+)$"
-    - "(?i).*inner\\d+.*\\.g\\d+$"
+    - "(?i).*inner\\s*\\d+.*\\.g(\\d+|br)$"
+    - "(?i).*in\\d+[_-]?cu.*\\.gbr$"
     - "(?i).*\\.g[1-9]\\d*$"
+    - "(?i).*\\.gp[1-9]\\d*$"
   top_mask:
     - "Gerber_TopSolderMaskLayer\\.GTS$"
     - "(?i).*top.*mask.*\\.g(ts|br)$"
@@ -78,6 +92,14 @@ filename_patterns:
     - "Gerber_BoardOutlineLayer\\.GKO$"
     - "(?i).*(outline|profile|boardoutline).*\\.(gko|gm1|gbr)$"
     - "(?i).*\\.(gko|gm1)$"
+  top_silkscreen:
+    - "Gerber_TopSilkscreenLayer\\.GTO$"
+    - "(?i).*top.*silk.*\\.g(to|br)$"
+    - "(?i).*\\.gto$"
+  bottom_silkscreen:
+    - "Gerber_BottomSilkscreenLayer\\.GBO$"
+    - "(?i).*bot(tom)?.*silk.*\\.g(bo|br)$"
+    - "(?i).*\\.gbo$"
   # Check drill_pth_via before drill_pth; deduplicate when Drill_PTH_Through.DRL is also present
   drill_pth_via:
     - "Drill_PTH_Through_Via.*\\.(DRL|TXT|XLN)$"

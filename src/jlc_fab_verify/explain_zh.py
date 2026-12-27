@@ -47,7 +47,7 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
         "what": "导出的 Gerber 压缩包中缺少设计所需的铜皮层（图层：{layers}）。",
         "impact": "板厂收不到该层铜皮数据，做出来的 PCB 会直接少一层走线或电源内电层，电路彻底不通。",
         "fix": [
-            "打开嘉立创 EDA「导出 → PCB 制板文件 (Gerber)」，确认顶层、底层及 4 层板的内电层（{layers}）全部勾选。",
+            "打开嘉立创 EDA「导出 → PCB 制板文件 (Gerber)」，确认顶层、底层及多层板（4/6/8+ 层）的内电层（{layers}）全部勾选。",
             "若无需额外内层，可在「设计 → 图层管理器」确认实际层数设置无误。",
             "重新导出完整 Gerber 压缩包后再运行一次校验。",
         ],
@@ -162,6 +162,24 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
             "重新校验确认孔位对齐。",
         ],
     },
+    "DRILL_DUPLICATE_HIT": {
+        "title": "钻孔重叠或重复打孔",
+        "what": "同一坐标上检测到多个重合的钻孔（或金属孔 PTH 与非金属孔 NPTH 重叠）。",
+        "impact": "数控钻机在同一位置反复下钻极易断钻头、把孔壁打毛甚至引发板厂审单 EQ 暂停。",
+        "fix": [
+            "点击「在 PCB 中定位」检查该坐标是否叠放了重复过孔、重复焊盘或同时存在金属孔与非金属孔。",
+            "删除多余重合孔位或将 PTH/NPTH 分开摆放后，重新导出钻孔文件并再次校验。",
+        ],
+    },
+    "DRILL_TOO_CLOSE_TO_EDGE": {
+        "title": "钻孔离板边太近（有爆孔风险）",
+        "what": "{designators} 的孔边缘到板框外形距离小于 0.25 mm（嘉立创常规铣边安全间距）。",
+        "impact": "锣刀铣板框时可能铣穿孔壁导致破孔、掉铜环或被板厂发 EQ 确认延误交期。",
+        "fix": [
+            "在 PCB 中将对应过孔或焊盘向板内适当挪动，保证孔边缘距板框至少 0.25 mm（半孔邮票孔请忽略）。",
+            "修改后运行「设计 → 检查 DRC」，重新导出生产包并再次校验。",
+        ],
+    },
     "DRILL_OTHER": {
         "title": "钻孔参数存在偏差",
         "what": "钻孔文件与 {designators}（图层：{layers}）的设计钻孔规格存在其它差异。",
@@ -178,6 +196,15 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
         "fix": [
             "打开嘉立创 EDA「导出 → PCB 制板文件 (Gerber)」，确认勾选顶层阻焊（.GTS）与底层阻焊（.GBS）。",
             "重新导出完整 Gerber 压缩包后再运行校验。",
+        ],
+    },
+    "EMPTY_MASK_LAYER": {
+        "title": "阻焊层文件为空（0 个开窗）",
+        "what": "{layers} 层的阻焊 Gerber 文件在压缩包里存在，但里面没有任何焊盘开窗图形。",
+        "impact": "板厂会按空阻焊层处理，导致该面所有焊盘被绿油完全盖死、彻底无法上锡焊接。",
+        "fix": [
+            "打开嘉立创 EDA「导出 → PCB 制板文件 (Gerber)」，检查阻焊层导出设置与焊盘阻焊扩展规则。",
+            "重新导出完整 Gerber 压缩包，并再次校验确认阻焊开窗数正常。",
         ],
     },
     "PAD_TENTED_NO_MASK_OPENING": {
@@ -234,6 +261,15 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
         "fix": [
             "在「导出 → PCB 制板文件 (Gerber)」设置中确保勾选顶层锡膏（.GTP）与底层锡膏（.GBP）。",
             "重新导出 Gerber 压缩包后再校验。",
+        ],
+    },
+    "EMPTY_STENCIL_LAYER": {
+        "title": "钢网层文件为空（0 个开口）",
+        "what": "{layers} 层的锡膏钢网 Gerber 文件在压缩包里存在，但没有任何贴片开窗数据。",
+        "impact": "SMT 厂或自开钢网时该面所有表贴焊盘都刷不到锡膏，回流焊后会整面空焊。",
+        "fix": [
+            "检查嘉立创 EDA 导出 Gerber 设置及 {layers} 层 SMD 焊盘的「助焊（锡膏）扩展」开关。",
+            "重新导出 Gerber（.GTP/.GBP）后再次运行校验。",
         ],
     },
     "MISSING_STENCIL_OPENING": {
@@ -379,6 +415,24 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
         "fix": [
             "在嘉立创 EDA 原理图或「器件管理器」里为 {designators} 绑定正确的立创商城编号（Cxxxxxx）。",
             "更新后重新导出 BOM 表格并再次校验。",
+        ],
+    },
+    "BOM_LCSC_FORMAT_INVALID": {
+        "title": "立创物料编号（C 码）格式异常",
+        "what": "{designators} 在 BOM 中的立创编号不符合规范格式（应为 C 开头加至少 4 位数字，如 C25804）。",
+        "impact": "嘉立创 SMT 下单系统无法自动识别并匹配物料，会导致配单失败或需要人工逐个改单。",
+        "fix": [
+            "在原理图或「器件管理器」检查 {designators} 的 Supplier Part / 立创商城编号字段，修正为标准 Cxxxx 编号。",
+            "重新导出 BOM 表格后再运行一次校验。",
+        ],
+    },
+    "BOM_QUANTITY_MISMATCH": {
+        "title": "BOM 数量列与位号个数对不上",
+        "what": "BOM 表格中 {designators} 所在行的「Quantity / 数量」数值与该行列出的位号实际个数不一致。",
+        "impact": "人工修改表格后常见此错误，SMT 厂可能按错误数量多买或漏贴器件，导致整板缺件。",
+        "fix": [
+            "打开 BOM 文件核对 {designators} 所在行的位号列表与 Quantity 数量列。",
+            "建议回到嘉立创 EDA（当前装配变体「{variant}」）直接重新导出 BOM 并再次校验。",
         ],
     },
     "BOM_DUPLICATE_ROW": {

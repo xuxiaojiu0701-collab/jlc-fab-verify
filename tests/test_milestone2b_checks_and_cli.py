@@ -1224,7 +1224,7 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
         )
         self.assertEqual(
             _classify_fab_file("Gerber_TopSilkscreenLayer.GTO", "G04 Layer: TopSilkscreenLayer*\n", patterns_cfg),
-            "other",
+            "top_silkscreen",
         )
 
         # 2. Synthetic .eprj3 with LCSC-style custom paste FILL, positive expansion, and disabled paste
@@ -1482,7 +1482,7 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
         )
         self.assertEqual(
             _classify_fab_file("board.GTL", "%TF.FileFunction,Legend,Top*%", patterns),
-            "other",
+            "top_silkscreen",
         )
 
         # 3. P1-6: %TF.FilePolarity,Negative* not clobbered by subsequent %IPPOS*

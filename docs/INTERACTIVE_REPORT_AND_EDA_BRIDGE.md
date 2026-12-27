@@ -3,7 +3,7 @@
 `jlc-fab-verify` pairs the offline deterministic verification engine with bidirectional human, AI agent, and EasyEDA Pro workflows—while keeping every source project, exported package, and active PCB canvas **strictly read-only**:
 
 1. **Standalone Interactive `report.html` Workbench**: zero-CDN, single-file offline HTML/SVG workbench generated on every `--report-format html` / `all` run.
-2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.3.2`)**:
+2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.4.0`)**:
    - **Mode A — Offline Read-Only JSON Inspector**: Zero local server required; load `verify_findings.json` or `agent_report.json` directly inside EasyEDA Pro.
    - **Mode B — One-Click Live PCB & External Variant Verification (`POST /verify-live`, `POST /verify`, `POST /variants`)**: Export Gerber/BOM/CPL straight from the open PCB or verify an external manufacturing archive with `.evar` variant selection, inline Gerber copper evidence crops, and one-click **Copy AI Fix Prompt**.
    - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` Loop**: AI coding agents calling `jlc-verify-mcp` (`verify_fab_package` / `locate_finding_in_easyeda`) push updates and locate instructions straight to `jlc-verify-bridge` (`127.0.0.1:49635`), highlighting and zooming inside EasyEDA Pro without requiring third-party gateway plugins (while retaining `Run API Gateway` fallback on `127.0.0.1:49620–49629`).
@@ -19,7 +19,7 @@ jlc-verify --project ./examples/board_a_2layer/project --package ./examples/boar
 ```
 
 `out_board_a/report.html` embeds:
-- Dual interactive Top / Bottom / Split (plus **`Inner1` / `Inner2`** for 4-layer boards) SVG viewports with aligned 1-bit Gerber copper overlays, **Chinese / English toggle** (defaults to Chinese with plain-language `zh_*` cards), live ENIG theme sync over loopback, wheel zoom, drag pan, live `(mm | mil)` cursor readout, and layer visibility toggles (`Outline`, `Copper`, `Pads`, `Mask/Paste`, `Drills/Vias`, `Findings`).
+- Dual interactive Top / Bottom / Split (plus dynamic **`Inner1..InnerN`** for 4/6/8+ layer boards) SVG viewports with aligned 1-bit Gerber copper overlays, **Chinese / English toggle** (defaults to Chinese with plain-language `zh_*` cards), live ENIG theme sync over loopback, wheel zoom, drag pan, live `(mm | mil)` cursor readout, and layer visibility toggles (`Outline`, `Copper`, `Pads`, `Mask/Paste`, `Drills/Vias`, `Findings`).
 - Severity pills (`All`, `Fatal`, `Error`, `Warn`), check/layer dropdowns, instant search, and `List` / `Grouped by Root Cause` views.
 - Right-side Defect Inspector showing expected vs. actual deltas, EasyEDA Pro remediation steps, base64-inlined high-resolution PNG crop lightbox, **Copy Fix Plan (MD)**, **Copy Locate JS**, and **Locate in EasyEDA Pro**.
 - Clean **PASS** runs display a green verification badge while keeping the Top/Bottom interactive PCB viewport active.
@@ -86,7 +86,8 @@ python scripts/build_bridge_exe.py --smoke-test
 | `/locate` / `/clear` | `POST` | Dispatch via connected `.eext` bridge, falling back to `Run API Gateway` (`49620–49629`) |
 
 When an AI agent runs [`jlc-verify-mcp`](../src/jlc_fab_verify/mcp_server.py):
-- `verify_fab_package` automatically syncs its report to any active local bridge (`127.0.0.1:49635`, fast fail-silent `0.25s` timeout if offline; disable with `JLC_VERIFY_DISABLE_BRIDGE_SYNC=1`).
+- `jlc-verify-bridge` binds `127.0.0.1:49635` by default and automatically falls back across `BRIDGE_CANDIDATE_PORTS` (`49635`, `39635`, `29635`, `19635`, `49636`, `49637`) if Windows reserves or another process occupies `49635` (`WSAEACCES 10013` / `EADDRINUSE 10048`). Re-launching `.exe` wakes the existing instance on whichever candidate port it bound.
+- `verify_fab_package` automatically discovers and syncs its report to any active local bridge across `BRIDGE_CANDIDATE_PORTS` (fast fail-silent `0.2s–0.25s` timeout if offline; override via `JLC_VERIFY_BRIDGE_URL` or disable with `JLC_VERIFY_DISABLE_BRIDGE_SYNC=1`).
 - `locate_finding_in_easyeda` dispatches via the connected `.eext` bridge first and transparently falls back to `Run API Gateway` or deterministic `dry_run` JS output.
 
 ### Other `jlc-verify-bridge` Subcommands

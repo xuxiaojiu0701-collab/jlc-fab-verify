@@ -2,6 +2,29 @@
 
 本文件记录 **FabVerify 制造验证助手**（`fab-verify-inspector`）嘉立创 EDA 专业版扩展的主要版本更新。
 
+## [0.4.0] - 2026-12-27
+
+### 新增（多层板扩展与打样前高价值体检项）
+- **1–16+ 层刚性多层板全链路支持（PTH/NPTH）**：
+  - `layer_patterns.yaml` 扩展支持 `InnerLayerN` / `InN_Cu` / `.G1..G14` / `.GP1..GP14` 与 X2 `%TF.FileFunction,Copper,L<N>,Inr` 数值顺序排序，同时安全识别顶/底层丝印 `.GTO` / `.GBO`（存入内存索引，不改动 Schema v1.0）。
+  - `copper_render.py` 与 `visualizer.py` 扩展高对比 8 色循环内层色板（支持 `inner1`–`inner14+`）。
+  - `report.html` 交互工作台改为**动态发现全部内层铜皮**，自动生成 `Inner1`..`InnerN` 标签页、独立 SVG 视口与中英文动态切换。
+- **6 项实用打样前检查（零误报守卫、严格兼容 Schema v1.0）**：
+  - `DRILL_DUPLICATE_HIT`：基于 `0.5 mm` 空间网格 $O(N)$ 检测重合/叠孔（同类别 `warn`）及 PTH/NPTH 同坐标重叠（`error`），不与未匹配 `EXTRA_DRILL_HIT` 重复报警。
+  - `DRILL_TOO_CLOSE_TO_EDGE`：检测孔边缘到板框外形距离 `< 0.25 mm` 的爆孔/EQ 风险（自动豁免贴边半孔/邮票孔）。
+  - `BOM_LCSC_FORMAT_INVALID`：校验立创物料编号 `Cxxxx` 格式规范（`warn`）。
+  - `BOM_QUANTITY_MISMATCH`：校验 BOM 行 `Quantity` 数值与该行列出的位号实际个数是否一致（`error`）。
+  - `EMPTY_MASK_LAYER` / `EMPTY_STENCIL_LAYER`：拦截阻焊或钢网文件“存在但为空（0 个开窗）”的静默导出事故（≥3 焊盘阈值避免干扰单焊盘测试）。
+- **《出厂签收体检单》免费打样分档与双面 SMT 省钱提示**：
+  - 新增嘉立创 **6 层板沉金 `≤50×50mm` 免费打样**档位识别（与 `1–4L ≤100×100mm` 并列提示）。
+  - 当双面同时有贴片器件且较少面 `≤5` 颗 SMD 时，自动弹出双面 SMT 省钱提示并悬停列出具体位号。
+- **白话中文解释与 AI 根因模板全覆盖**：同步补齐全部 6 项新根因代码的中文卡片、影响说明与修复步骤。
+
+### 修复（Windows 保留端口自动避让与 HTTP 500 引导加固）
+- **Windows 系统保留端口自动避让（`WSAEACCES 10013` / `EADDRINUSE 10048`）**：本地伴侣 `jlc-verify-bridge` 默认优先监听 `49635`，遇 WSL2 / Docker / Hyper-V 保留区间或端口冲突时自动切换备用端口池 `39635 / 29635 / 19635 / 49636 / 49637`；再次双击 `.exe` 时若任意候选端口已有实例运行，直接唤起已有桌面小窗，避免重复启动。
+- **全链路自动发现**：EasyEDA Pro 扩展、`report.html` 与 MCP Server (`jlc-verify-mcp`) 自动探测运行中的伴侣端口并锁定回环地址（显式指定自定义端口时保持原值不变）。
+- **非 JSON `HTTP 500` 引导加固**：当 `eda.sys_ClientUrl.request` 对离线/被拦截请求返回非伴侣 JSON 的 `HTTP 5xx`（如纯文本或 HTML 报错）时，统一归类为伴侣离线/未授权并弹出 3 步引导卡，同时保留真实后端 `{ "ok": false, "error": "..." }` 报错原样透传。
+
 ## [0.3.2] - 2026-12-27
 
 ### 修复

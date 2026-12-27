@@ -1026,11 +1026,16 @@ class TestMilestone5StressAndNegativePlane(unittest.TestCase):
                         # Remove DNP designators cleanly from BOM sheet
                         header_idx = None
                         des_col = None
+                        qty_col = None
                         for r_idx, row in enumerate(ws.iter_rows(values_only=True), start=1):
                             vals = [str(v).strip().lower() if v is not None else "" for v in row]
                             if "designator" in vals:
                                 header_idx = r_idx
                                 des_col = vals.index("designator") + 1
+                                for q_name in ("quantity", "qty", "数量"):
+                                    if q_name in vals:
+                                        qty_col = vals.index(q_name) + 1
+                                        break
                                 break
                         assert header_idx is not None and des_col is not None
                         for r_idx in range(ws.max_row, header_idx, -1):
@@ -1043,6 +1048,8 @@ class TestMilestone5StressAndNegativePlane(unittest.TestCase):
                                 ws.delete_rows(r_idx, 1)
                             elif len(kept) != len(toks):
                                 ws.cell(r_idx, des_col, ", ".join(kept))
+                                if qty_col is not None:
+                                    ws.cell(r_idx, qty_col, len(kept))
                         buf = io.BytesIO()
                         wb.save(buf)
                         raw = buf.getvalue()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,6 +13,44 @@ from ._common import make_finding, resolve_fab_context
 
 MIN_ANNULAR_RING_MM = 0.075
 SLOT_ANGLE_TOL_DEG = 5.0
+DUPLICATE_DRILL_TOL_MM = 0.02
+MIN_HOLE_TO_EDGE_MM = 0.25
+CASTELLATED_MARGIN_MM = 0.02
+_DRILL_GRID_CELL_MM = 0.5
+
+
+def _drill_cell(x_mm: float, y_mm: float) -> tuple[int, int]:
+    return (int(math.floor(x_mm / _DRILL_GRID_CELL_MM)), int(math.floor(y_mm / _DRILL_GRID_CELL_MM)))
+
+
+def _point_to_segment_dist(
+    px: float,
+    py: float,
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+) -> float:
+    dx = bx - ax
+    dy = by - ay
+    len_sq = dx * dx + dy * dy
+    if len_sq < 1e-12:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / len_sq))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _point_in_polygon(px: float, py: float, poly: list[tuple[float, float]]) -> bool:
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > py) != (yj > py)) and (px < (xj - xi) * (py - yi) / (yj - yi + 1e-15) + xi):
+            inside = not inside
+        j = i
+    return inside
 
 
 @dataclass(frozen=True)
@@ -496,5 +535,153 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                                 delta_unit="mm",
                             )
                         )
+
+    # Check A: Duplicate / stacked / overlapping matched drill hits (O(N) spatial grid)
+    for label, fab_list, used_f in (("PTH", fab_pth, used_fpth), ("NPTH", fab_npth, used_fnpth)):
+        grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+        matched_indices = sorted(used_f)
+        for f_idx in matched_indices:
+            item = fab_list[f_idx]
+            grid[_drill_cell(item.x_mm, item.y_mm)].append(f_idx)
+        reported_dup_indices: set[int] = set()
+        for i in matched_indices:
+            if i in reported_dup_indices:
+                continue
+            a = fab_list[i]
+            cx, cy = _drill_cell(a.x_mm, a.y_mm)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for j in grid.get((cx + dx, cy + dy), ()):
+                        if j <= i or j in reported_dup_indices:
+                            continue
+                        b = fab_list[j]
+                        if a.raw.is_slot != b.raw.is_slot:
+                            continue
+                        if a.raw.is_slot and abs(a.raw.slot_length_mm - b.raw.slot_length_mm) > 0.05:
+                            continue
+                        d = math.hypot(a.x_mm - b.x_mm, a.y_mm - b.y_mm)
+                        if d <= DUPLICATE_DRILL_TOL_MM:
+                            reported_dup_indices.add(j)
+                            r = max(0.2, max(a.raw.diameter_mm, b.raw.diameter_mm) * 0.5)
+                            findings.append(
+                                make_finding(
+                                    check_type="drill",
+                                    severity="warn",
+                                    layer="multi",
+                                    x=a.x_mm,
+                                    y=a.y_mm,
+                                    bbox_mm=(a.x_mm - r, a.y_mm - r, a.x_mm + r, a.y_mm + r),
+                                    expected=f"Single unique {label} drill hit at ({a.x_mm:.3f}, {a.y_mm:.3f})",
+                                    actual=(
+                                        f"Duplicate stacked {label} drill hit at ({a.x_mm:.3f}, {a.y_mm:.3f}) "
+                                        f"(offset {d:.3f} mm, risk of CNC bit breakage / factory EQ)"
+                                    ),
+                                    delta=d,
+                                    delta_unit="mm",
+                                )
+                            )
+
+    if used_fpth and used_fnpth:
+        npth_grid: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for n_idx in sorted(used_fnpth):
+            nf = fab_npth[n_idx]
+            npth_grid[_drill_cell(nf.x_mm, nf.y_mm)].append(n_idx)
+        reported_cross: set[tuple[int, int]] = set()
+        for p_idx in sorted(used_fpth):
+            pf_item = fab_pth[p_idx]
+            cx, cy = _drill_cell(pf_item.x_mm, pf_item.y_mm)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for n_idx in npth_grid.get((cx + dx, cy + dy), ()):
+                        pair_key = (p_idx, n_idx)
+                        if pair_key in reported_cross:
+                            continue
+                        nf_item = fab_npth[n_idx]
+                        d = math.hypot(pf_item.x_mm - nf_item.x_mm, pf_item.y_mm - nf_item.y_mm)
+                        if d <= DUPLICATE_DRILL_TOL_MM:
+                            reported_cross.add(pair_key)
+                            r = max(0.2, max(pf_item.raw.diameter_mm, nf_item.raw.diameter_mm) * 0.5)
+                            findings.append(
+                                make_finding(
+                                    check_type="drill",
+                                    severity="error",
+                                    layer="multi",
+                                    x=pf_item.x_mm,
+                                    y=pf_item.y_mm,
+                                    bbox_mm=(
+                                        pf_item.x_mm - r,
+                                        pf_item.y_mm - r,
+                                        pf_item.x_mm + r,
+                                        pf_item.y_mm + r,
+                                    ),
+                                    expected=(
+                                        f"Distinct coordinates for PTH and NPTH holes near "
+                                        f"({pf_item.x_mm:.3f}, {pf_item.y_mm:.3f})"
+                                    ),
+                                    actual=(
+                                        f"Overlapping PTH and NPTH drill hits at same coordinate "
+                                        f"({pf_item.x_mm:.3f}, {pf_item.y_mm:.3f}) (offset {d:.3f} mm)"
+                                    ),
+                                    delta=d,
+                                    delta_unit="mm",
+                                )
+                            )
+
+    # Check B: Drill hole-to-board-edge clearance (with castellated half-hole guard)
+    outline_pts = [
+        (float(p[0]), float(p[1]))
+        for p in (design_truth.get("board_outline_mm") or [])
+        if isinstance(p, (list, tuple)) and len(p) >= 2
+    ]
+    if len(outline_pts) >= 3:
+        n_pts = len(outline_pts)
+        edges = [(outline_pts[i], outline_pts[(i + 1) % n_pts]) for i in range(n_pts)]
+        for t_list, f_list, pairs in (
+            (truth_pth, fab_pth, matched_pth),
+            (truth_npth, fab_npth, matched_npth),
+        ):
+            for t_idx, f_idx, _dist in pairs:
+                t = t_list[t_idx]
+                f = f_list[f_idx]
+                if not _point_in_polygon(f.x_mm, f.y_mm, outline_pts):
+                    continue
+                test_pts: list[tuple[float, float]] = [(f.x_mm, f.y_mm)]
+                if f.raw.is_slot and f.raw.start_mm is not None and f.raw.end_mm is not None:
+                    test_pts.append(transform_point(f.raw.start_mm[0], f.raw.start_mm[1], alignment))
+                    test_pts.append(transform_point(f.raw.end_mm[0], f.raw.end_mm[1], alignment))
+                d_center = min(
+                    _point_to_segment_dist(tx, ty, a[0], a[1], b[0], b[1])
+                    for tx, ty in test_pts
+                    for a, b in edges
+                )
+                radius = f.raw.diameter_mm * 0.5
+                edge_clearance = d_center - radius
+                if edge_clearance < 0.0 or d_center <= radius + CASTELLATED_MARGIN_MM:
+                    continue
+                if edge_clearance < MIN_HOLE_TO_EDGE_MM:
+                    r = max(0.2, radius)
+                    findings.append(
+                        make_finding(
+                            check_type="drill",
+                            severity="warn",
+                            layer="multi",
+                            net_names=[t.net_name] if t.net_name else [],
+                            designators=[t.designator] if t.designator else [],
+                            pcb_primitive_ids=[t.prim_id],
+                            x=t.x_mm,
+                            y=t.y_mm,
+                            bbox_mm=(t.x_mm - r, t.y_mm - r, t.x_mm + r, t.y_mm + r),
+                            expected=(
+                                f"Hole edge clearance to board outline >= {MIN_HOLE_TO_EDGE_MM:.2f} mm "
+                                "(JLC routing limit)"
+                            ),
+                            actual=(
+                                f"Hole edge is only {edge_clearance:.3f} mm from board outline "
+                                "(risk of milling breakout / factory EQ)"
+                            ),
+                            delta=MIN_HOLE_TO_EDGE_MM - edge_clearance,
+                            delta_unit="mm",
+                        )
+                    )
 
     return findings

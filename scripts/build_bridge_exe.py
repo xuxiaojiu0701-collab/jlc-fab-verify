@@ -197,7 +197,10 @@ def assemble_release_bundle(
    It opens a compact dark desktop status window (no browser address bar, no
    black console window) and listens on loopback:
      http://127.0.0.1:49635/
-   Closing the window leaves the engine running in the Windows system tray.
+   If Windows reserves port 49635 (e.g. Hyper-V / WSL2 / Docker WinNAT) or
+   another app occupies it, the bridge automatically switches to fallback ports
+   39635 / 29635 / 19635 / 49636 / 49637, and the extension / MCP auto-discover
+   it. Closing the window leaves the engine running in the Windows system tray.
    Right-click the FabVerify shield tray icon to reopen the desktop console,
    launch report.html, copy the local URL, or exit.
 
@@ -215,7 +218,7 @@ def assemble_release_bundle(
 
 快速上手（中文）
 ----------------
-1. 双击运行 `{exe_path.name}`（无需安装 Python，无黑框，自动弹出深色独立桌面小窗并监听 127.0.0.1:49635）。
+1. 双击运行 `{exe_path.name}`（无需安装 Python，无黑框，自动弹出深色独立桌面小窗并监听 127.0.0.1:49635；若遇 Windows 保留端口冲突会自动切换至 39635 / 29635 / 19635 / 49636 / 49637 并由插件自动发现）。
    关闭小窗后引擎会继续常驻 Windows 右下角系统托盘；右键托盘盾牌图标可重新打开桌面控制台、双面交互叠图 (report.html)、复制地址或退出。
 2. 在嘉立创 EDA 专业版「高级 -> 扩展管理器 -> 导入」安装 `{eext_path.name}`。
 3. 在扩展「配置」中勾选「显示在顶部菜单」与「允许外部交互」。

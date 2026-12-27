@@ -1,11 +1,35 @@
 # FabVerify 制造验证助手（嘉立创 EDA 专业版扩展）
 
-> **以工程设计意图为绝对真值的全链路只读“出厂签收质检员”**：一键比对当前 PCB 或外部导出的 **Gerber + Excellon 钻孔 + BOM + 坐标文件（CPL）** 与原工程设计意图之间的制造等价性偏差，**每次校验均生成可视化《出厂签收体检单》与 7 维核验灯条**，支持一键打开双面交互铜皮叠图（`report.html`）、画布标红定位缺陷区域与 AI Agent（MCP）双向实时联动。
+> **以工程设计意图为绝对真值的全链路只读“出厂签收质检员”**：一键比对当前 PCB 或外部导出的 **Gerber + Excellon 钻孔 + BOM + 坐标文件（CPL）** 与原工程设计意图之间的制造等价性偏差，**每次校验均生成可视化《出厂签收体检单》与 7 维核验灯条**，支持一键打开多层交互铜皮叠图（`report.html`）、画布标红定位缺陷区域与 AI Agent（MCP）双向实时联动。
 
 - **官方扩展广场**：https://jlc-ext.com/item/luciferc/fab-verify-inspector
 - **GitHub 开源仓库**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify
-- **免 Python 单文件伴侣下载（Releases）**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases
+- **免 Python 本地引擎下载（必下 · Releases）**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest
 - **问题反馈 / 建议**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues
+
+---
+
+## ⚡ 30 秒快速上手（首次使用必看！）
+
+> **工作原理（100% 本地离线）**：本工具由 **「嘉立创 EDA 扩展（界面与导出）」+「本地校验引擎 `jlc-verify-bridge.exe`（本地铜皮光栅算力）」** 组成。所有图纸与生产文件只在您本机计算，**绝不上传任何云端服务器**。
+
+1. **安装扩展并勾选 2 项必需权限**：安装完成后打开 **高级 → 扩展管理器 → 已安装 → 配置**，务必同时勾选：
+   - ✅ **显示在顶部菜单**
+   - ✅ **允许外部交互**
+2. **下载并双击打开本地引擎 `jlc-verify-bridge.exe`（用插件前必须先打开！）**：
+   - 前往 [GitHub Releases 最新版下载 `jlc-verify-bridge.exe`](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest)（免 Python 单文件，无需安装任何运行环境；也可以下载同页的 `jlc-fab-verify-windows-release.zip` 完整包）。
+   - **每次使用“一键实检 / 外部生产包 / AI 联动”前，先双击运行 `jlc-verify-bridge.exe`**：会弹出一个深色状态小窗，关闭小窗后引擎会**自动常驻 Windows 右下角系统托盘（盾牌图标）**，校验期间请保持它在托盘运行、不要退出。
+   - *（开发者可选：如有 Python 环境，也可在终端运行 `jlc-verify-bridge serve --port 49635`。）*
+3. **回到嘉立创 EDA 一键体检**：打开任意 PCB 文档 → 点击顶部菜单 **FabVerify → 一键导出并校验当前 PCB** → 秒出《出厂签收体检单》、白话中文修改指引与多层交互铜皮叠图（`report.html`）。
+
+### ❓ 常见问题 10 秒排障
+
+| 现象 | 原因与解决方法 |
+| :--- | :--- |
+| **点击「一键导出并校验」报 `HTTP 500` 或提示“未检测到本地引擎”** | 99% 是未下载 / 未双击打开 **`jlc-verify-bridge.exe`**，或忘了在扩展「配置」中勾选 **「允许外部交互」**。打开 `.exe` 并勾选权限后再点一次即可。 |
+| **双击 `.exe` 后怎么确认它在运行？** | 首次双击会弹出深色状态小窗；关闭小窗后在 Windows 右下角任务栏托盘找到 **FabVerify 盾牌图标**（右键可重新打开状态页、`report.html`、复制地址或退出）。 |
+| **Windows 提示端口冲突（`WSAEACCES 10013`）？** | `v0.4.0+` 已支持自动避让（`49635 → 39635 / 29635 / 19635 / 49636 / 49637`），WSL2 / Docker / Hyper-V 保留端口会自动切换，扩展也会自动发现。 |
+| **不想下载 `.exe` 能用吗？** | 仅查看别人或 CI 导出的 `verify_findings.json` / `agent_report.json` 时**无需 `.exe`**，点击菜单「导入校验报告 JSON...」即可离线画布高亮定位；但「一键实检当前 PCB」与「外部生产包校验」需要本地 `.exe` 引擎。 |
 
 ---
 
@@ -27,7 +51,7 @@
 
 ### 2. 一键实检当前 PCB + 《出厂签收体检单》
 
-即使板子零缺陷（`PASS`），面板也会呈现完整的《**出厂签收体检单**》：板框尺寸（含嘉立创 `≤100×100mm` 免费打样尺寸提示）、层数与正反面贴片分布、BOM/CPL/DNP 对账计数、缺立创编号（`Cxxxxxx`）与最小钻孔/环宽提醒、对比上次校验的闭环进度条、`7` 维核验灯条（完整覆盖铜皮断/短路 `net_open`/`net_short`），以及一键在浏览器打开支持 **4 层内电层视图 + 中英文切换 + 沉金主题实时同步** 的双面交互叠图（`report.html`）：
+即使板子零缺陷（`PASS`），面板也会呈现完整的《**出厂签收体检单**》：板框尺寸（含嘉立创 `1–4L ≤100×100mm` 及 `6L沉金 ≤50×50mm` 免费打样尺寸提示）、层数与正反面贴片分布（双面少量贴片自动弹出省钱提醒）、BOM/CPL/DNP 对账计数、缺立创编号（`Cxxxxxx`）与最小钻孔/环宽提醒、对比上次校验的闭环进度条、`7` 维核验灯条（完整覆盖铜皮断/短路 `net_open`/`net_short`），以及一键在浏览器打开支持 **动态多层内电层（`Inner1..InnerN`）视图 + 中英文切换 + 沉金主题实时同步** 的交互叠图（`report.html`）：
 
 ![一键实检当前 PCB 通过](./images/demo-live-pass.png)
 
@@ -41,40 +65,27 @@
 
 ## 三、顶部菜单与核心能力一览
 
-| 菜单项 | 说明 | 对应本地桥接接口 / 运行模式 |
-| :--- | :--- | :--- |
-| **一键导出并校验当前 PCB** | 只读导出当前 PCB 的 Gerber / BOM / CPL 并结合文档源码即时生成《出厂签收体检单》与问题定位卡 | `POST /verify-live` |
-| **打开制造验证面板...** | 打开三模式中文工作台（一键实检 / 外部生产包与 `.evar` 变体 / 离线 JSON & AI 联动），支持一键打开 `report.html` 双面交互叠图 | `POST /verify` · `POST /variants` · `POST /open-report` |
-| **导入校验报告 JSON...** | 纯离线加载 `verify_findings.json` 或 `agent_report.json` 并在 PCB 画布高亮定位（无需启动本地服务） | 纯离线浏览器模式 |
-| **开启 / 关闭 AI 实时联动 (:49635)** | 连接本地伴侣与 MCP Server，允许外部 AI Agent 实时推送报告并自动缩放高亮当前 PCB 画布 | `GET /events` · `POST /events/ack` · `POST /locate` |
-| **清除画布校验高亮** | 一键清除画布上的全部临时指示框、选中态与网络高亮 | `POST /clear`（只读清理） |
+| 菜单项 | 说明 | 是否需要打开 `.exe` | 对应接口 / 运行模式 |
+| :--- | :--- | :---: | :--- |
+| **一键导出并校验当前 PCB** | 只读导出当前 PCB 的 Gerber / BOM / CPL 并结合文档源码即时生成《出厂签收体检单》与问题定位卡 | **需要** | `POST /verify-live` |
+| **打开制造验证面板...** | 打开三模式中文工作台（一键实检 / 外部生产包与 `.evar` 变体 / 离线 JSON & AI 联动），支持一键打开 `report.html` | 实检/外部包需要 | `POST /verify` · `POST /variants` · `POST /open-report` |
+| **导入校验报告 JSON...** | 纯离线加载 `verify_findings.json` 或 `agent_report.json` 并在 PCB 画布高亮定位 | 不需要 | 纯离线浏览器模式 |
+| **开启 / 关闭 AI 实时联动 (:49635)** | 连接本地伴侣与 MCP Server，允许外部 AI Agent 实时推送报告并自动缩放高亮当前 PCB 画布 | **需要** | `GET /events` · `POST /events/ack` · `POST /locate` |
+| **清除画布校验高亮** | 一键清除画布上的全部临时指示框、选中态与网络高亮 | 不需要 | `POST /clear`（只读清理） |
 
 ### 与嘉立创 EDA 内置 DRC 的定位差异
 
 - **内置 DRC**：检查**设计期板内几何规则**（线宽、线距、安全间距等）。
-- **FabVerify 制造验证助手**：检查“**设计意图 → 最终生产包链路**”是否严格等价（阻焊/钢网漏开窗、PTH/NPTH/`G85` 槽孔偏差、CPL 坐标偏移/旋偏、BOM/CPL/`.evar` 变体错配、以及 2L/4L 真实铜皮光栅连通域开短路）。
+- **FabVerify 制造验证助手**：检查“**设计意图 → 最终生产包链路**”是否严格等价（阻焊/钢网漏开窗与空层事故、PTH/NPTH/`G85` 槽孔/叠孔/孔到板边距离偏差、CPL 坐标偏移/旋偏、BOM/CPL/`.evar` 变体与立创 `Cxxxx`/数量错配、以及 1–16+L 多层真实铜皮光栅连通域开短路）。
 
 ---
 
-## 四、安装、权限配置与伴侣服务启动
-
-1. **安装扩展**：在嘉立创 EDA 专业版扩展广场直接搜索 **FabVerify 制造验证助手** 安装，或访问 [扩展广场页面](https://jlc-ext.com/item/luciferc/fab-verify-inspector)；也可在 **高级 → 扩展管理器 → 导入** 本地 `.eext` 包。
-2. **开启必需权限（重要）**：在 **已安装** 列表点击本扩展下方的 **配置**，务必勾选：
-   - ✅ **显示在顶部菜单**
-   - ✅ **允许外部交互** *（用于连接本机 `127.0.0.1:49635` 本地伴侣引擎及系统目录选择器；仅离线导入 JSON 报告时可不勾选）*
-3. **启动本地伴侣服务**（使用“一键实检 / 外部生产包 / AI 联动”前启动）：
-   - **Windows 免 Python 单文件版**：从 [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases) 下载并双击运行 `jlc-verify-bridge.exe`，双击即自动静默常驻 Windows 右下角系统托盘（无黑框，右键托盘图标可打开状态页、`report.html`、复制地址或退出）。
-   - **Python CLI 模式**：安装后在终端运行 `jlc-verify-bridge serve --port 49635`。
-4. **开始校验**：打开任意 PCB 文档，点击顶部菜单 **FabVerify → 一键导出并校验当前 PCB**，即可查看《出厂签收体检单》与完整双面交互叠图。
-
----
-
-## 五、严格只读与 100% 本地回环隐私承诺
+## 四、严格只读与 100% 本地回环隐私承诺
 
 - **零写入 / 零修改**：仅调用只读文档读取、制造文件导出、图元高亮选中、指示标记绘制与视口缩放 API，**绝不创建、修改或删除任何原理图或 PCB 图元**。
-- **100% 本地运算**：所有 `.eprj3` / Gerber / BOM / CPL 解析与光栅连通域校验均在您自己的电脑上完成，HTTP 通信严格限制在回环地址 `127.0.0.1:49635`，**绝不向任何外部服务器上传您的工程源码或生产文件**。
+- **100% 本地运算**：所有 `.eprj3` / Gerber / BOM / CPL 解析与光栅连通域校验均在您自己的电脑上完成，HTTP 通信严格限制在本机回环地址（默认 `127.0.0.1:49635`，冲突时自动切换备用端口 `39635 / 29635 / 19635 / 49636 / 49637`），**绝不向任何外部服务器上传您的工程源码或生产文件**。
 
-### 可选彩蛋：创世验板师 · 黑油沉金铭牌（v0.3.1 / v0.3.2）
+### 可选彩蛋：创世验板师 · 黑油沉金铭牌（v0.3.1+）
 
 - 前 **1,000** 位在 GitHub 点亮 ★ Star 的支持者，可点击面板右上角 **「✦ 沉金铭牌」** 免费铸造唯一编号的 **ENIG-1K 黑油沉金纪念铭牌**（支持一键下载 PNG 纪念图），并解锁同步生效于面板、桌面伴侣小窗与 `report.html` 的**哑光黑油 + 24K 沉金主题**。
 - **纯自愿、零上传**：仅在你主动点击「铸造铭牌」时只读查询一次 GitHub 公开 API 并离线封存至本机；不点 Star 全部校验功能照常 100% 免费离线使用。
@@ -83,8 +94,12 @@
 
 ## English Overview
 
-**FabVerify Inspector** (`v0.3.2`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector:
-- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.3.2`)**: Every run (even `PASS`) displays board size & `≤100×100mm` free-proto hint, SMT side/BOM/DNP breakdown, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 2L/4L copper overlay (`report.html` with `Inner1`/`Inner2` views and live ENIG theme sync).
-- **One-Click Live PCB Verify & `.evar` Variant Checks**: Fast-probes `127.0.0.1:49635` before exporting, auto-opens the onboarding guide if the companion isn't started, warns on extension/bridge version skew, and offers one-click sanitized diagnostic copy for [GitHub Issues](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues).
+**FabVerify Inspector** (`v0.4.0`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector:
+- **30-Second Setup (Two Local Components, 100% Offline)**:
+  1. Install the extension and check both **显示在顶部菜单** (Show in Top Menu) and **允许外部交互** (Allow External Interaction) in Extension Manager → Configure.
+  2. Download and double-click **`jlc-verify-bridge.exe`** from [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) — keep it running in the Windows system tray while verifying (auto-falls back across `49635 → 39635 / 29635 / 19635 / 49636 / 49637` if Windows reserves `49635`).
+  3. Open any PCB → top menu **FabVerify → 一键导出并校验当前 PCB**.
+- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.4.0`)**: Every run (even `PASS`) displays board size & multi-layer free-proto tier hints (`1–4L ≤100×100mm`, `6L ENIG ≤50×50mm`), SMT side/BOM/DNP breakdown with double-sided minor-side SMT cost-saving hint, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 1–16+L copper overlay (`report.html` with dynamic `Inner1..InnerN` views and live ENIG theme sync).
+- **Pre-Order Practical Checks (`v0.4.0`)**: Stacked/overlapping drill hits, hole-to-board-edge `< 0.25mm` clearance (castellated half-holes exempted), `Cxxxx` LCSC format, BOM Quantity vs. designator count, and silent empty mask/paste Gerber layers.
 - **ENIG-1K Genesis Badge & Theme (`v0.3.1`)**: Optional matte-black + 24K ENIG gold genesis badge & synced theme for the first 1,000 GitHub stargazers (PNG plaque export included).
-- **Marketplace & Releases**: [EDA Extension Marketplace](https://jlc-ext.com/item/luciferc/fab-verify-inspector) | [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases).
+- **Marketplace & Issues**: [EDA Extension Marketplace](https://jlc-ext.com/item/luciferc/fab-verify-inspector) | [GitHub Issues](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues).

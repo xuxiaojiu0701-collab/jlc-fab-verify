@@ -17,6 +17,7 @@ from .copper_render import (
     DEFAULT_COPPER_COLOR,
     SECONDARY_BOTTOM_COLOR,
     composite_copper_onto_pil,
+    get_copper_layer_color,
     render_copper_layer_data_uri,
 )
 from .html_report import write_interactive_html_report
@@ -188,7 +189,7 @@ def _crop_copper_specs(
     copper_ops = getattr(parsed_fab, "copper_ops_by_layer", None) or {}
     finding_layer = str(finding.get("layer") or "").strip().lower()
     if finding_layer in copper_ops:
-        return [(finding_layer, COPPER_LAYER_COLORS.get(finding_layer, DEFAULT_COPPER_COLOR), 0.88)]
+        return [(finding_layer, get_copper_layer_color(finding_layer), 0.88)]
     specs: list[tuple[str, tuple[int, int, int], float]] = []
     if "bottom" in copper_ops:
         specs.append(("bottom", SECONDARY_BOTTOM_COLOR, 0.42))
@@ -404,7 +405,7 @@ def _render_board_png(
     font = ImageFont.load_default()
 
     # Real Gerber copper layer for this side (moderate opacity so finding boxes stay high-contrast)
-    side_rgb = COPPER_LAYER_COLORS.get(side, DEFAULT_COPPER_COLOR)
+    side_rgb = get_copper_layer_color(side)
     composite_copper_onto_pil(
         img,
         parsed_fab,
@@ -569,7 +570,7 @@ def _render_board_svg(
         width_px=w_int,
         height_px=h_int,
         top_offset_px=legend_h,
-        rgb=COPPER_LAYER_COLORS.get(side, DEFAULT_COPPER_COLOR),
+        rgb=get_copper_layer_color(side),
     )
     if copper_uri:
         parts.append(

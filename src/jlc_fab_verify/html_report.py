@@ -5,11 +5,12 @@ from __future__ import annotations
 import base64
 import html
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from .aligner import transform_point
-from .copper_render import COPPER_LAYER_COLORS, DEFAULT_COPPER_COLOR, render_copper_layer_data_uri
+from .copper_render import get_copper_layer_color, render_copper_layer_data_uri
 from .eda_bridge import build_locate_script, finding_to_mil_geometry, normalize_findings_payload
 from .enig_badge import load_badge_state
 
@@ -60,7 +61,7 @@ def _mm_to_px(
 
 def _finding_matches_side(finding: dict[str, Any], side: str) -> bool:
     layer = finding.get("layer")
-    if side in {"inner1", "inner2"}:
+    if isinstance(side, str) and side.startswith("inner"):
         return layer in {side, "multi", "outline", None}
     if isinstance(layer, str) and layer.startswith("inner"):
         return True
@@ -157,7 +158,7 @@ def _build_interactive_svg(
         width_px=w_int,
         height_px=h_int,
         top_offset_px=0,
-        rgb=COPPER_LAYER_COLORS.get(side, DEFAULT_COPPER_COLOR),
+        rgb=get_copper_layer_color(side),
     )
     if copper_uri:
         parts.append(
@@ -302,11 +303,14 @@ def write_interactive_html_report(
 
     copper_ops_map = getattr(parsed_fab, "copper_ops_by_layer", None) or {}
     copper_pol_map = getattr(parsed_fab, "copper_polarity_by_layer", None) or {}
-    inner_sides = [
-        s
-        for s in ("inner1", "inner2")
-        if s in copper_ops_map or str(copper_pol_map.get(s) or "").upper() == "NEG"
-    ]
+    discovered_inners: set[str] = set()
+    for key in copper_ops_map.keys():
+        if isinstance(key, str) and re.fullmatch(r"inner\d+", key):
+            discovered_inners.add(key)
+    for key, pol in copper_pol_map.items():
+        if isinstance(key, str) and re.fullmatch(r"inner\d+", key) and str(pol or "").upper() == "NEG":
+            discovered_inners.add(key)
+    inner_sides = sorted(discovered_inners, key=lambda name: int(name[5:]))
     all_sides = ["top", "bottom", *inner_sides]
 
     normalized = normalize_findings_payload(verify_findings)
@@ -339,12 +343,12 @@ def write_interactive_html_report(
 
     inner_buttons_html = "".join(
         f'<button class="btn side-btn" data-side-mode="{s}" type="button">'
-        f'{"Inner1" if s == "inner1" else "Inner2"}</button>'
+        f'Inner{s[5:]}</button>'
         for s in inner_sides
     )
     inner_panes_html = "".join(
         f'<div id="pane-{s}" class="svg-pane hidden">'
-        f'<div class="pane-label">{"INNER 1 LAYER" if s == "inner1" else "INNER 2 LAYER"}</div>'
+        f'<div class="pane-label">INNER {s[5:]} LAYER</div>'
         f"{svg_by_side[s]}</div>"
         for s in inner_sides
     )
@@ -701,6 +705,7 @@ def write_interactive_html_report(
     const REPORT = JSON.parse(dataEl.textContent || "{{}}");
     const FINDINGS = Array.isArray(REPORT.findings) ? REPORT.findings : [];
     const ALL_SIDES = Array.isArray(REPORT.all_sides) && REPORT.all_sides.length ? REPORT.all_sides : ["top", "bottom"];
+    const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
     const MM_TO_MIL = 1.0 / 0.0254;
     const I18N = {{
       zh: {{
@@ -883,7 +888,12 @@ def write_interactive_html_report(
       const counts = REPORT.counts || {{ fatal: 0, error: 0, warn: 0 }};
       document.querySelectorAll(".side-btn").forEach((btn) => {{
         const mode = btn.getAttribute("data-side-mode");
-        if (t[mode]) btn.textContent = t[mode];
+        const mInner = mode ? /^inner(\\d+)$/.exec(mode) : null;
+        if (mInner) {{
+          btn.textContent = state.lang === "zh" ? ("内层" + mInner[1] + " Inner" + mInner[1]) : ("Inner" + mInner[1]);
+        }} else if (t[mode]) {{
+          btn.textContent = t[mode];
+        }}
       }});
       document.querySelectorAll(".sev-pill").forEach((btn) => {{
         const sev = btn.getAttribute("data-sev");
@@ -1246,22 +1256,66 @@ def write_interactive_html_report(
       return await resp.json();
     }}
 
+    function firstHealthyBridgeUrl(urls) {{
+      return new Promise((resolve) => {{
+        if (!urls || !urls.length) {{
+          resolve(null);
+          return;
+        }}
+        let settled = false;
+        let remaining = urls.length;
+        urls.forEach((base) => {{
+          fetch(base + "/health?probe_gateway=0", {{ method: "GET" }})
+            .then((r) => (r && r.ok ? r.json() : null))
+            .then((d) => {{
+              if (!settled && d && d.ok && d.service === "jlc-verify-bridge") {{
+                settled = true;
+                resolve({{ url: base, health: d }});
+                return;
+              }}
+              remaining -= 1;
+              if (!settled && remaining <= 0) resolve(null);
+            }})
+            .catch(() => {{
+              remaining -= 1;
+              if (!settled && remaining <= 0) resolve(null);
+            }});
+        }});
+      }});
+    }}
+
+    function applyBridgeHealthPill(pill, health) {{
+      const extOk = Boolean(health.extension_connected);
+      const gwOk = Boolean(health.gateway && health.gateway.connected);
+      state.bridgeConnected = Boolean(health.ok);
+      if (extOk) {{
+        pill.textContent = "Bridge + EasyEDA .eext Connected";
+      }} else if (gwOk) {{
+        pill.textContent = "Bridge + EasyEDA Gateway Connected";
+      }} else {{
+        pill.textContent = "Companion Online (Waiting for .eext / Gateway)";
+      }}
+      pill.className = "pill " + ((extOk || gwOk) ? "pill-ok" : "");
+    }}
+
     async function testBridge() {{
       const pill = document.getElementById("bridge-status");
+      const inputEl = document.getElementById("bridge-url");
+      const curBase = (inputEl.value || "").trim().replace(/\\/+$/, "");
       try {{
         const health = await bridgeFetch("/health", {{ method: "GET" }});
-        const extOk = Boolean(health.extension_connected);
-        const gwOk = Boolean(health.gateway && health.gateway.connected);
-        state.bridgeConnected = Boolean(health.ok);
-        if (extOk) {{
-          pill.textContent = "Bridge + EasyEDA .eext Connected";
-        }} else if (gwOk) {{
-          pill.textContent = "Bridge + EasyEDA Gateway Connected";
-        }} else {{
-          pill.textContent = "Companion Online (Waiting for .eext / Gateway)";
-        }}
-        pill.className = "pill " + ((extOk || gwOk) ? "pill-ok" : "");
+        applyBridgeHealthPill(pill, health);
       }} catch (err) {{
+        if (/^http:\\/\\/(127\\.0\\.0\\.1|localhost):49635$/i.test(curBase)) {{
+          const host = /^http:\\/\\/localhost/i.test(curBase) ? "localhost" : "127.0.0.1";
+          const rest = BRIDGE_CANDIDATE_PORTS.filter((p) => p !== 49635).map((p) => "http://" + host + ":" + String(p));
+          const found = await firstHealthyBridgeUrl(rest);
+          if (found) {{
+            inputEl.value = found.url;
+            applyBridgeHealthPill(pill, found.health);
+            return;
+          }}
+        }}
         state.bridgeConnected = false;
         pill.textContent = "Bridge Offline (Dual-mode fallback)";
         pill.className = "pill";
@@ -1433,6 +1487,10 @@ def write_interactive_html_report(
       }}
     }});
 
+    if (window.location.protocol === "http:" && /^(127\\.0\\.0\\.1|localhost)$/i.test(window.location.hostname) && window.location.origin) {{
+      const bridgeInput = document.getElementById("bridge-url");
+      if (bridgeInput) bridgeInput.value = window.location.origin;
+    }}
     ALL_SIDES.forEach((s) => setupSvgInteractions(s, svgBySide[s]));
     applyLanguage("zh");
     syncMarkerHighlights();

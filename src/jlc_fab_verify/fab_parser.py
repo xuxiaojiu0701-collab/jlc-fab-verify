@@ -128,6 +128,9 @@ class BomRow:
     lcsc_code: str | None = None
     manufacturer_part: str = ""
     quantity_raw: int = 1
+    row_index: int = 0
+    row_designator_count: int = 1
+    has_explicit_quantity: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,6 +171,9 @@ class ParsedFabPackage:
     bom_rows: list[BomRow] = field(default_factory=list)
     cpl_rows: list[CplRow] = field(default_factory=list)
     classified_files: dict[str, list[str]] = field(default_factory=dict)
+    silkscreen_files: dict[str, str | None] = field(
+        default_factory=lambda: {"top_silkscreen": None, "bottom_silkscreen": None}
+    )
 
     def to_index_dict(self, alignment: dict[str, Any] | None = None) -> dict[str, Any]:
         """Serialize to Schema v1.0 fab_package_index payload."""
@@ -255,6 +261,8 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
             "top_paste",
             "bottom_paste",
             "outline",
+            "top_silkscreen",
+            "bottom_silkscreen",
             "drill_pth",
             "drill_npth",
         ):
@@ -280,6 +288,8 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
             "top_paste",
             "bottom_paste",
             "outline",
+            "top_silkscreen",
+            "bottom_silkscreen",
         ):
             if _match_regex_list(layer_name, g04_cfg.get(role)):
                 return "inner_copper" if role == "inner_coppers" else role
@@ -294,6 +304,8 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
             "top_paste",
             "bottom_paste",
             "outline",
+            "top_silkscreen",
+            "bottom_silkscreen",
         ):
             if role == "outline" and suffix == ".gm1":
                 continue
@@ -329,6 +341,8 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
         "top_paste",
         "bottom_paste",
         "outline",
+        "top_silkscreen",
+        "bottom_silkscreen",
     ):
         if _match_regex_list(name, fn_cfg.get(role), search=True):
             return "inner_copper" if role == "inner_coppers" else role
@@ -336,9 +350,15 @@ def _classify_fab_file(rel_path: str, head_text: str, patterns_cfg: dict[str, An
     return "other"
 
 
-def _inner_layer_sort_key(rel_path: str) -> tuple[int, str]:
-    m = re.search(r"\.g(\d+)$", rel_path, re.IGNORECASE) or re.search(
-        r"(?:InnerLayer|inner)(\d+)", rel_path, re.IGNORECASE
+def _inner_layer_sort_key(rel_path: str, head_text: str = "") -> tuple[int, str]:
+    if head_text:
+        m_x2 = re.search(r"%TF\.FileFunction,Copper,L(\d+),Inr", head_text, re.IGNORECASE)
+        if m_x2:
+            return (int(m_x2.group(1)), rel_path)
+    m = (
+        re.search(r"\.g(?:p)?(\d+)$", rel_path, re.IGNORECASE)
+        or re.search(r"(?:InnerLayer|Inner|In|L)\s*(\d+)", rel_path, re.IGNORECASE)
+        or re.search(r"内层\s*(\d+)", rel_path)
     )
     return (int(m.group(1)) if m else 9999, rel_path)
 
@@ -1822,12 +1842,18 @@ def _parse_bom_file(path: Path) -> list[BomRow]:
     qty_col = _pick_col(headers, ("quantity", "qty", "数量"))
 
     out: list[BomRow] = []
-    for row in rows:
+    for row_idx, row in enumerate(rows, start=1):
         tokens = [t.strip() for t in DESIGNATOR_SPLIT_RE.split(row.get(des_col, "")) if t.strip()]
         qty_raw = 1
+        has_explicit_quantity = False
         if qty_col and row.get(qty_col):
             try:
-                qty_raw = int(float(row[qty_col]))
+                raw_val = float(row[qty_col])
+                if raw_val.is_integer() and int(raw_val) >= 0:
+                    qty_raw = int(raw_val)
+                    has_explicit_quantity = True
+                else:
+                    qty_raw = int(raw_val)
             except ValueError:
                 qty_raw = len(tokens) or 1
         lcsc_raw = row.get(lcsc_col, "").strip() if lcsc_col else ""
@@ -1841,6 +1867,9 @@ def _parse_bom_file(path: Path) -> list[BomRow]:
                     lcsc_code=lcsc_raw or None,
                     manufacturer_part=row.get(mpn_col, "") if mpn_col else "",
                     quantity_raw=qty_raw,
+                    row_index=row_idx,
+                    row_designator_count=len(tokens),
+                    has_explicit_quantity=has_explicit_quantity,
                 )
             )
     return out
@@ -2008,6 +2037,10 @@ def load_fabrication_package(
         "bom_file": None,
     }
     classified_files: dict[str, list[str]] = {}
+    silkscreen_files: dict[str, str | None] = {
+        "top_silkscreen": None,
+        "bottom_silkscreen": None,
+    }
     flashes_by_layer: dict[str, list[GerberFlash]] = {
         "top_mask": [],
         "bottom_mask": [],
@@ -2019,6 +2052,7 @@ def load_fabrication_package(
     copper_bboxes_mm: dict[str, tuple[float, float, float, float]] = {}
     inner_copper_raw: dict[str, tuple[list[GerberDrawOp], tuple[float, float, float, float] | None]] = {}
     inner_copper_polarity_raw: dict[str, str] = {}
+    inner_copper_heads: dict[str, str] = {}
     outline_segments: list[OutlineSegment] = []
     outline_points: list[tuple[float, float]] = []
     outline_bbox_mm: tuple[float, float, float, float] | None = None
@@ -2068,8 +2102,12 @@ def load_fabrication_package(
             }:
                 if files_index[role] is None:
                     files_index[role] = rel
+            elif role in {"top_silkscreen", "bottom_silkscreen"}:
+                if silkscreen_files[role] is None:
+                    silkscreen_files[role] = rel
             elif role == "inner_copper":
                 inner_copper_candidates.append(rel)
+                inner_copper_heads[rel] = head
             elif role == "drill_pth" and files_index["drill_pth"] is None:
                 files_index["drill_pth"] = rel
             elif role == "drill_npth" and files_index["drill_npth"] is None:
@@ -2150,7 +2188,10 @@ def load_fabrication_package(
             elif role == "cpl_file" and not cpl_rows:
                 cpl_rows = _parse_cpl_file(file_path)
 
-        sorted_inners = sorted(inner_copper_candidates, key=_inner_layer_sort_key)
+        sorted_inners = sorted(
+            inner_copper_candidates,
+            key=lambda r: _inner_layer_sort_key(r, inner_copper_heads.get(r, "")),
+        )
         files_index["inner_coppers"] = sorted_inners
         for idx, rel_inner in enumerate(sorted_inners, start=1):
             if rel_inner in inner_copper_raw:
@@ -2204,6 +2245,7 @@ def load_fabrication_package(
         bom_rows=bom_rows,
         cpl_rows=cpl_rows,
         classified_files=classified_files,
+        silkscreen_files=silkscreen_files,
     )
 
 

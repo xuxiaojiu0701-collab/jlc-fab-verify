@@ -18,10 +18,12 @@ from . import SCHEMA_VERSION, __version__
 from ._resources import resolve_bundled_path
 from .agent_report import compare_agent_reports
 from .eda_bridge import (
+    BRIDGE_CANDIDATE_PORTS,
     DEFAULT_BRIDGE_PORT,
     EasyEDABridgeClient,
     _find_finding,
     _validate_loopback_url,
+    discover_running_bridge_url,
     load_findings_from_path,
 )
 from .exit_codes import (
@@ -304,14 +306,19 @@ def _validate_project_path(raw: Any) -> Path:
     return proj_path
 
 
-def _resolve_bridge_url(explicit_url: str | None = None) -> str | None:
+def _resolve_bridge_url(explicit_url: str | None = None, *, discover: bool = True) -> str | None:
     if isinstance(explicit_url, str) and explicit_url.strip():
         return _validate_loopback_url(explicit_url.strip())
     if os.environ.get("JLC_VERIFY_DISABLE_BRIDGE_SYNC", "").strip().lower() in {"1", "true", "yes"}:
         return None
     env_url = os.environ.get("JLC_VERIFY_BRIDGE_URL", "").strip()
-    candidate = env_url or f"http://127.0.0.1:{DEFAULT_BRIDGE_PORT}"
-    return _validate_loopback_url(candidate)
+    if env_url:
+        return _validate_loopback_url(env_url)
+    if discover:
+        found = discover_running_bridge_url(host="127.0.0.1", ports=BRIDGE_CANDIDATE_PORTS, timeout=0.2)
+        if found:
+            return _validate_loopback_url(found)
+    return _validate_loopback_url(f"http://127.0.0.1:{DEFAULT_BRIDGE_PORT}")
 
 
 def _bridge_http_json(

@@ -49,7 +49,7 @@ DEFAULT_COVERAGE = [
     "connectivity",
 ]
 DEFAULT_LIMITATIONS = [
-    "Supports 2-layer and 4-layer rigid single boards with through-hole PTH/NPTH only.",
+    "Supports 1-layer to multi-layer (2/4/6/8+ layer) rigid single boards with through-hole PTH/NPTH only.",
     "Blind/buried vias, panelization (.epan2), rigid-flex, and ODB++/IPC-2581 are not supported.",
 ]
 

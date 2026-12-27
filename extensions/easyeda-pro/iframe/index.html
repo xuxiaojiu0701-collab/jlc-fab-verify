@@ -215,7 +215,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.3.2</span></div>
+      <div class="title">FabVerify <span class="ver">v0.4.0</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -244,7 +244,7 @@
       <input id="live-variant" class="input" type="text" value="default" placeholder="default"/>
       <button id="btn-verify-live" class="btn primary" type="button">一键导出并校验当前 PCB</button>
     </div>
-    <div class="hint">以只读方式调用嘉立创 EDA API 导出 Gerber/BOM/CPL 并发送至本机 jlc-verify-bridge (:49635) 执行校验。</div>
+    <div class="hint">以只读方式调用嘉立创 EDA API 导出 Gerber/BOM/CPL 并发送至本机 jlc-verify-bridge（默认 :49635，端口被占用/保留时自动切换备用端口）执行校验。</div>
   </div>
 
   <div id="pane-external" class="pane">
@@ -285,7 +285,7 @@
 
   <div id="bridge-guide-card" class="guide-card" aria-label="本地伴侣引擎连接指引">
     <div class="guide-head">
-      <div class="guide-title">未检测到本地校验引擎 (127.0.0.1:49635)</div>
+      <div class="guide-title">未检测到本地校验引擎（默认 49635，已自动探测备用端口）</div>
       <div class="guide-head-actions">
         <button id="btn-recheck-bridge" class="btn sm primary" type="button">重新检测</button>
         <button id="btn-dismiss-guide" class="btn sm" type="button">收起</button>
@@ -396,7 +396,8 @@
   (function() {
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
-    const EXT_VERSION = "0.3.2";
+    const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
+    const EXT_VERSION = "0.4.0";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -722,9 +723,17 @@
       statusEl.textContent = msg;
     }
 
+    function syncBridgeUrl(nextUrl) {
+      if (typeof nextUrl !== "string") return false;
+      const cleaned = nextUrl.trim().replace(/\/+$/, "");
+      if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d{1,5})?$/i.test(cleaned)) return false;
+      bridgeUrl = cleaned;
+      return true;
+    }
+
     function isBridgeOfflineError(err) {
       const msg = String(err && err.message ? err.message : err || "");
-      return /无法连接|伴侣服务|ECONNREFUSED|Failed to fetch|NetworkError|外部交互|49635/i.test(msg);
+      return /无法连接|伴侣服务|ECONNREFUSED|Failed to fetch|NetworkError|外部交互|返回异常响应|返回空响应|49635|39635|29635|19635|49636|49637/i.test(msg);
     }
 
     function setBridgeOnline(isOnline, forceShowOnOffline) {
@@ -955,7 +964,9 @@
           const sz = bs.board_size_mm;
           const freeOk = bs.jlc_free_proto_eligible === true;
           const cutTxt = bs.cutout_count ? (" · 挖槽 " + bs.cutout_count) : "";
-          const freeTxt = freeOk ? "≤100×100mm 免费打样尺寸" : "超出 100×100mm 尺寸";
+          const freeTxt = bs.jlc_free_proto_hint_zh
+            ? String(bs.jlc_free_proto_hint_zh)
+            : (freeOk ? "≤100×100mm 免费打样尺寸" : "超出 100×100mm 尺寸");
           addKpiBox(
             "板框与工艺",
             Number(sz.width).toFixed(1) + " × " + Number(sz.height).toFixed(1) + " mm",
@@ -980,6 +991,17 @@
           );
           if (missLcsc > 0 && Array.isArray(c.missing_lcsc_designators) && c.missing_lcsc_designators.length > 0 && signoffKpisEl.lastElementChild) {
             signoffKpisEl.lastElementChild.title = "缺少立创编号位号（前8个）：" + c.missing_lcsc_designators.join(", ");
+          }
+          if (c.double_side_smt_cost_alert && c.smt_cost_hint_zh && signoffKpisEl.lastElementChild) {
+            const costHintEl = document.createElement("div");
+            costHintEl.className = "kpi-sub warn";
+            costHintEl.textContent = String(c.smt_cost_hint_zh);
+            signoffKpisEl.lastElementChild.appendChild(costHintEl);
+            if (Array.isArray(c.minor_smt_designators) && c.minor_smt_designators.length > 0) {
+              const prevTitle = signoffKpisEl.lastElementChild.title;
+              const smtTitle = "少面贴片位号：" + c.minor_smt_designators.join(", ");
+              signoffKpisEl.lastElementChild.title = prevTitle ? (prevTitle + " | " + smtTitle) : smtTitle;
+            }
           }
         } else {
           addKpiBox("器件与贴片", "暂无数据", "离线报告不含 BOM 统计", "muted");
@@ -1363,21 +1385,67 @@
       return true;
     }
 
+    function firstHealthyFallbackFetch(urls) {
+      return new Promise((resolve) => {
+        if (!urls || urls.length === 0) {
+          resolve(null);
+          return;
+        }
+        let settled = false;
+        let remaining = urls.length;
+        urls.forEach((base) => {
+          fetch(base + "/health?probe_gateway=0", { cache: "no-store" })
+            .then((resp) => (resp && resp.ok ? resp.json() : null))
+            .then((data) => {
+              if (!settled && data && data.ok && data.service === "jlc-verify-bridge") {
+                settled = true;
+                resolve(Object.assign({}, data, { bridge_url: base }));
+                return;
+              }
+              remaining -= 1;
+              if (!settled && remaining <= 0) resolve(null);
+            })
+            .catch(() => {
+              remaining -= 1;
+              if (!settled && remaining <= 0) resolve(null);
+            });
+        });
+      });
+    }
+
     async function fetchBridgeHealth() {
       try {
         const resp = await fetch(bridgeUrl + "/health?probe_gateway=0", { cache: "no-store" });
         if (resp && resp.ok) {
-          return await resp.json();
+          const data = await resp.json();
+          if (data && data.ok && data.service === "jlc-verify-bridge") {
+            return Object.assign({}, data, { bridge_url: bridgeUrl });
+          }
         }
       } catch (_err) {
-        // Fallback to extension host RPC when iframe fetch is blocked
+        // Fallback to extension host RPC or candidate ports
       }
       if (hasEdaBus()) {
         try {
-          return await eda.sys_MessageBus.rpcCall("jlc_fab_verify.getBridgeHealth", { bridgeUrl });
+          const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.getBridgeHealth", { bridgeUrl });
+          if (res && res.ok) {
+            if (res.bridge_url) syncBridgeUrl(res.bridge_url);
+            return res;
+          }
         } catch (_err2) {
           // Silent when companion bridge is offline
         }
+        return null;
+      }
+      const m = /^http:\/\/(127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/i.exec(bridgeUrl);
+      const host = m ? m[1] : "127.0.0.1";
+      const rest = BRIDGE_CANDIDATE_PORTS
+        .map((p) => "http://" + host + ":" + String(p))
+        .filter((u) => u !== bridgeUrl);
+      const found = await firstHealthyFallbackFetch(rest);
+      if (found && found.bridge_url) {
+        syncBridgeUrl(found.bridge_url);
+        return found;
       }
       return null;
     }
@@ -1445,6 +1513,9 @@
         }
 
         const health = await fetchBridgeHealth();
+        if (health && health.ok && health.bridge_url) {
+          syncBridgeUrl(health.bridge_url);
+        }
         setBridgeOnline(Boolean(health && health.ok), false);
         if (health && health.ok && health.version) {
           lastBridgeVersion = String(health.version);
@@ -1843,11 +1914,12 @@
     });
 
     document.getElementById("btn-recheck-bridge").addEventListener("click", async () => {
-      setStatus("正在重新检测本地校验引擎 (127.0.0.1:49635)...");
+      setStatus("正在检测本地校验引擎（默认 49635，自动探测备用端口）...");
       const health = await fetchBridgeHealth();
       if (health && health.ok) {
+        if (health.bridge_url) syncBridgeUrl(health.bridge_url);
         setBridgeOnline(true, false);
-        setStatus("已检测到本地校验引擎在线 (127.0.0.1:49635)！");
+        setStatus("已检测到本地校验引擎在线 (" + bridgeUrl.replace(/^http:\/\//, "") + ")！");
         await syncLastReportFromHost();
       } else {
         setBridgeOnline(false, true);

@@ -4,6 +4,7 @@ var edaEsbuildExportName = (() => {
   const MM_TO_MIL = 1.0 / 0.0254;
   const PANEL_ID = 'jlc_fab_verify_inspector_panel';
   const DEFAULT_BRIDGE_URL = 'http://127.0.0.1:49635';
+  const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
   const STORAGE_PROJECT_PATH_KEY = 'jlc_fab_verify_last_project_path';
   const STORAGE_BRIDGE_URL_KEY = 'jlc_fab_verify_bridge_url';
   const RPC_LOCATE = 'jlc_fab_verify.locate';
@@ -448,13 +449,150 @@ var edaEsbuildExportName = (() => {
   function _formatBridgeNetworkError(url, err) {
     const msg = String(err && err.message ? err.message : err);
     if (/external|interaction|permission|allow|外部交互|权限/i.test(msg)) {
-      return new Error(
+      const permErr = new Error(
         '访问本地伴侣服务被阻止：请在「扩展管理器 -> 已安装 -> 配置」中勾选「允许外部交互」。(' + msg + ')'
       );
+      permErr.isBridgeOffline = true;
+      return permErr;
     }
-    return new Error(
+    const connErr = new Error(
       '无法连接本地伴侣服务 (' + url + ')：请确认已运行 jlc-verify-bridge.exe（或 jlc-verify-bridge serve），且扩展已勾选「允许外部交互」。(' + msg + ')'
     );
+    connErr.isBridgeOffline = true;
+    return connErr;
+  }
+
+  function _isBridgeOfflineFailure(err) {
+    return Boolean(
+      err &&
+      (err.isBridgeOffline ||
+        err.isEmptyServerError ||
+        /无法连接|伴侣服务|ECONNREFUSED|Failed to fetch|NetworkError|外部交互|权限|返回异常响应|返回空响应/i.test(
+          String(err.message || err)
+        ))
+    );
+  }
+
+  function _isValidBridgeHealth(data) {
+    return Boolean(
+      data &&
+      typeof data === 'object' &&
+      data.ok === true &&
+      data.service === 'jlc-verify-bridge'
+    );
+  }
+
+  function _candidateBridgeUrls(rawUrl) {
+    const primary = _normalizeBridgeUrl(rawUrl);
+    const m = /^http:\/\/(127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/i.exec(primary);
+    const host = m ? m[1] : '127.0.0.1';
+    const port = m && m[2] ? Number(m[2]) : 80;
+    const explicit = typeof rawUrl === 'string' && rawUrl.trim().length > 0;
+    if (explicit && !BRIDGE_CANDIDATE_PORTS.includes(port)) {
+      return [primary];
+    }
+    const out = [primary];
+    for (const p of BRIDGE_CANDIDATE_PORTS) {
+      const cand = 'http://' + host + ':' + String(p);
+      if (!out.includes(cand)) out.push(cand);
+    }
+    return out;
+  }
+
+  async function _probeSingleBridgeHealth(baseUrl, timeoutMs) {
+    const ctrl = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = ctrl ? setTimeout(() => {
+      try {
+        ctrl.abort();
+      } catch (_err) {
+        // Ignore abort errors
+      }
+    }, Number(timeoutMs) || 1800) : null;
+    try {
+      const data = await _bridgeFetchJson(baseUrl + '/health?probe_gateway=0', {
+        method: 'GET',
+        signal: ctrl ? ctrl.signal : undefined,
+      });
+      if (_isValidBridgeHealth(data)) {
+        return { bridgeUrl: baseUrl, health: data };
+      }
+      throw new Error('Not a jlc-verify-bridge service');
+    } finally {
+      if (timer !== null) clearTimeout(timer);
+    }
+  }
+
+  function _firstHealthyProbe(urls, timeoutMs) {
+    return new Promise((resolve) => {
+      if (!urls || urls.length === 0) {
+        resolve(null);
+        return;
+      }
+      let settled = false;
+      let remaining = urls.length;
+      urls.forEach((u) => {
+        _probeSingleBridgeHealth(u, timeoutMs).then(
+          (res) => {
+            if (!settled) {
+              settled = true;
+              resolve(res);
+            }
+          },
+          () => {
+            remaining -= 1;
+            if (!settled && remaining <= 0) {
+              resolve(null);
+            }
+          }
+        );
+      });
+    });
+  }
+
+  async function discoverBridgeUrl(rawUrl) {
+    const candidates = _candidateBridgeUrls(rawUrl);
+    let firstErr = null;
+    try {
+      const first = await _probeSingleBridgeHealth(candidates[0], 1800);
+      if (first.bridgeUrl !== activeBridgeUrl) {
+        activeBridgeUrl = first.bridgeUrl;
+        _publishBridgeState();
+      }
+      return first;
+    } catch (err) {
+      firstErr = err;
+    }
+    if (candidates.length > 1 && _isBridgeOfflineFailure(firstErr)) {
+      const found = await _firstHealthyProbe(candidates.slice(1), 1500);
+      if (found) {
+        if (found.bridgeUrl !== activeBridgeUrl) {
+          activeBridgeUrl = found.bridgeUrl;
+          _publishBridgeState();
+        }
+        return found;
+      }
+    }
+    throw firstErr || _formatBridgeNetworkError(candidates[0], new Error('no bridge reachable'));
+  }
+
+  async function _callWithBridgeDiscovery(rawUrl, fn) {
+    const primary = _normalizeBridgeUrl(rawUrl);
+    try {
+      return await fn(primary);
+    } catch (err) {
+      if (_isBridgeOfflineFailure(err) && _candidateBridgeUrls(rawUrl).length > 1) {
+        let found = null;
+        try {
+          found = await discoverBridgeUrl(rawUrl);
+        } catch (_discErr) {
+          found = null;
+        }
+        if (found && found.bridgeUrl && found.bridgeUrl !== primary) {
+          return await fn(found.bridgeUrl);
+        }
+      }
+      throw err;
+    }
   }
 
   async function _parseBridgeResponse(resp, url, responseType) {
@@ -482,6 +620,7 @@ var edaEsbuildExportName = (() => {
           );
           err.httpStatus = status;
           err.isEmptyServerError = true;
+          err.isBridgeOffline = true;
           throw err;
         }
         throw new Error('HTTP ' + status);
@@ -500,21 +639,38 @@ var edaEsbuildExportName = (() => {
     } catch (_readErr) {
       text = '';
     }
+    let parsedJson = null;
     let parsed = {};
     if (text && text.trim()) {
       try {
-        parsed = JSON.parse(text);
+        const candidate = JSON.parse(text);
+        if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+          parsedJson = candidate;
+          parsed = candidate;
+        } else {
+          parsed = { ok: false, error: text };
+        }
       } catch (_err) {
         parsed = { ok: false, error: text };
       }
     }
+    const isGenuineBridgeJsonError = Boolean(
+      parsedJson &&
+      parsedJson.ok === false &&
+      typeof parsedJson.error === 'string' &&
+      parsedJson.error.trim()
+    );
     if (resp.ok === false || status >= 400) {
-      if (status >= 500 && (!text || !text.trim())) {
+      if (status >= 500 && !isGenuineBridgeJsonError) {
+        const snippet = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 80);
         const err = new Error(
-          '无法连接本地伴侣服务 (' + url + ')，返回空响应 (HTTP ' + status + ')：请先双击运行 jlc-verify-bridge.exe（双击后自动常驻右下角系统托盘），同时确认扩展配置已勾选「允许外部交互」。'
+          '无法连接本地伴侣服务 (' + url + ')，返回异常响应 (HTTP ' + status +
+          (snippet ? ': ' + snippet : '') +
+          ')：请先双击运行 jlc-verify-bridge.exe（双击后自动常驻右下角系统托盘），同时确认扩展配置已勾选「允许外部交互」。'
         );
         err.httpStatus = status;
         err.isEmptyServerError = true;
+        err.isBridgeOffline = true;
         throw err;
       }
       const err = new Error(parsed.error || ('HTTP ' + status));
@@ -634,11 +790,12 @@ var edaEsbuildExportName = (() => {
     if (!cropUrl || !/^\/report\/crops\/[A-Za-z0-9._-]+\.png(?:\?v=\d+)?$/.test(cropUrl)) {
       throw new Error('无效的铜皮证据图路径: ' + cropUrl);
     }
-    const baseUrl = _normalizeBridgeUrl(bridgeUrl);
-    const ab = await _bridgeFetchJson(baseUrl + cropUrl, {
-      method: 'GET',
-      responseType: 'arrayBuffer',
-    });
+    const ab = await _callWithBridgeDiscovery(bridgeUrl, (u) =>
+      _bridgeFetchJson(u + cropUrl, {
+        method: 'GET',
+        responseType: 'arrayBuffer',
+      })
+    );
     const b64 = await _arrayBufferToBase64(ab);
     return 'data:image/png;base64,' + b64;
   }
@@ -929,13 +1086,14 @@ var edaEsbuildExportName = (() => {
       typeof options === 'object' &&
       (options._fromRpc || options.bridgeUrl || options.bridge_url || options.autoOpenPanel === false || options.projectPath || options.project_path)
     );
-    const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
+    let bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
     if (!isProgrammatic) {
       try {
-        await _bridgeFetchJson(bridgeUrl + '/health?probe_gateway=0', { method: 'GET' });
+        const found = await discoverBridgeUrl(opts.bridgeUrl || opts.bridge_url);
+        bridgeUrl = found.bridgeUrl;
       } catch (probeErr) {
         const probeMsg = String(probeErr && probeErr.message ? probeErr.message : probeErr);
-        _toast('FabVerify：未检测到本地校验引擎 (127.0.0.1:49635)，已打开 3 步引导面板。', 'error', 8);
+        _toast('FabVerify：未检测到本地校验引擎（已自动探测 49635/39635 等端口），已打开 3 步引导面板。', 'error', 8);
         if (opts.autoOpenPanel !== false) {
           await openVerifyPanel();
         }
@@ -945,10 +1103,12 @@ var edaEsbuildExportName = (() => {
     _toast('FabVerify：正在导出当前 PCB 生产文件并执行本地校验...', 'info', 4);
     try {
       const bundle = await exportLiveBundle(opts);
-      const resp = await _bridgeFetchJson(bridgeUrl + '/verify-live', {
-        method: 'POST',
-        body: bundle,
-      });
+      const resp = await _callWithBridgeDiscovery(bridgeUrl, (u) =>
+        _bridgeFetchJson(u + '/verify-live', {
+          method: 'POST',
+          body: bundle,
+        })
+      );
       const normalized = _publishLoadedReport(resp.report);
       const count = Array.isArray(normalized.findings) ? normalized.findings.length : 0;
       const hasIncompleteFp = Array.isArray(normalized.degraded_checks) && normalized.degraded_checks.some(
@@ -968,7 +1128,7 @@ var edaEsbuildExportName = (() => {
     } catch (err) {
       const msg = String(err && err.message ? err.message : err);
       _toast('FabVerify 实检失败：' + msg, 'error', 8);
-      if (!isProgrammatic && opts.autoOpenPanel !== false && /无法连接|伴侣|ECONNREFUSED|外部交互|权限|49635/i.test(msg)) {
+      if (!isProgrammatic && opts.autoOpenPanel !== false && _isBridgeOfflineFailure(err)) {
         await openVerifyPanel();
       }
       if (isProgrammatic) {
@@ -981,70 +1141,77 @@ var edaEsbuildExportName = (() => {
   async function verifyExternalPackage(params) {
     ensureRpcServices();
     const opts = params || {};
-    const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
-    const resp = await _bridgeFetchJson(bridgeUrl + '/verify', {
-      method: 'POST',
-      body: {
-        project_path: opts.projectPath || opts.project_path,
-        package_path: opts.packagePath || opts.package_path,
-        variant: String(opts.variant || 'default'),
-        strict: Boolean(opts.strict),
-        overlay_format: String(opts.overlayFormat || opts.overlay_format || 'png'),
-      },
-    });
+    const resp = await _callWithBridgeDiscovery(opts.bridgeUrl || opts.bridge_url, (u) =>
+      _bridgeFetchJson(u + '/verify', {
+        method: 'POST',
+        body: {
+          project_path: opts.projectPath || opts.project_path,
+          package_path: opts.packagePath || opts.package_path,
+          variant: String(opts.variant || 'default'),
+          strict: Boolean(opts.strict),
+          overlay_format: String(opts.overlayFormat || opts.overlay_format || 'png'),
+        },
+      })
+    );
     return _publishLoadedReport(resp.report);
   }
 
   async function listVariantsViaBridge(params) {
     const opts = params || {};
-    const bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
-    return await _bridgeFetchJson(bridgeUrl + '/variants', {
-      method: 'POST',
-      body: { project_path: opts.projectPath || opts.project_path },
-    });
+    return await _callWithBridgeDiscovery(opts.bridgeUrl || opts.bridge_url, (u) =>
+      _bridgeFetchJson(u + '/variants', {
+        method: 'POST',
+        body: { project_path: opts.projectPath || opts.project_path },
+      })
+    );
   }
 
   async function syncFromBridge(bridgeUrl) {
-    const baseUrl = _normalizeBridgeUrl(bridgeUrl);
-    const payload = await _bridgeFetchJson(baseUrl + '/report/findings', { method: 'GET' });
+    const payload = await _callWithBridgeDiscovery(bridgeUrl, (u) =>
+      _bridgeFetchJson(u + '/report/findings', { method: 'GET' })
+    );
     return _publishLoadedReport(payload);
   }
 
   async function getBridgeHealth(bridgeUrl) {
-    const baseUrl = _normalizeBridgeUrl(bridgeUrl);
-    return await _bridgeFetchJson(baseUrl + '/health?probe_gateway=0', { method: 'GET' });
+    const found = await discoverBridgeUrl(bridgeUrl);
+    return Object.assign({}, found.health, { bridge_url: found.bridgeUrl });
   }
 
   async function openInteractiveReport(opts) {
-    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
-    return await _bridgeFetchJson(bridgeUrl + '/open-report', {
-      method: 'POST',
-      body: {},
-    });
+    return await _callWithBridgeDiscovery(opts && (opts.bridgeUrl || opts.bridge_url), (u) =>
+      _bridgeFetchJson(u + '/open-report', {
+        method: 'POST',
+        body: {},
+      })
+    );
   }
 
   async function getEnigBadge(opts) {
-    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
-    return await _bridgeFetchJson(bridgeUrl + '/badge', {
-      method: 'GET',
-    });
+    return await _callWithBridgeDiscovery(opts && (opts.bridgeUrl || opts.bridge_url), (u) =>
+      _bridgeFetchJson(u + '/badge', {
+        method: 'GET',
+      })
+    );
   }
 
   async function forgeEnigBadge(opts) {
-    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
     const username = opts && (opts.githubUsername || opts.github_username || '');
-    return await _bridgeFetchJson(bridgeUrl + '/badge/forge', {
-      method: 'POST',
-      body: { github_username: String(username || '') },
-    });
+    return await _callWithBridgeDiscovery(opts && (opts.bridgeUrl || opts.bridge_url), (u) =>
+      _bridgeFetchJson(u + '/badge/forge', {
+        method: 'POST',
+        body: { github_username: String(username || '') },
+      })
+    );
   }
 
   async function setEnigTheme(opts) {
-    const bridgeUrl = _normalizeBridgeUrl(opts && (opts.bridgeUrl || opts.bridge_url));
-    return await _bridgeFetchJson(bridgeUrl + '/badge/theme', {
-      method: 'POST',
-      body: { enabled: Boolean(opts && opts.enabled) },
-    });
+    return await _callWithBridgeDiscovery(opts && (opts.bridgeUrl || opts.bridge_url), (u) =>
+      _bridgeFetchJson(u + '/badge/theme', {
+        method: 'POST',
+        body: { enabled: Boolean(opts && opts.enabled) },
+      })
+    );
   }
 
   async function pollBridgeEventsOnce(bridgeUrl, waitSec, signal) {
@@ -1149,6 +1316,8 @@ var edaEsbuildExportName = (() => {
           if (!bridgeLoopRunning || myEpoch !== bridgeLoopEpoch) break;
           bridgeConnected = false;
           _publishBridgeState();
+          await discoverBridgeUrl(activeBridgeUrl).catch(() => null);
+          if (!bridgeLoopRunning || myEpoch !== bridgeLoopEpoch) break;
           await new Promise((resolve) => setTimeout(resolve, 2000));
         } finally {
           if (activePollAbortController === ctrl) {
@@ -1292,6 +1461,8 @@ var edaEsbuildExportName = (() => {
     listVariantsViaBridge,
     syncFromBridge,
     getBridgeHealth,
+    BRIDGE_CANDIDATE_PORTS,
+    discoverBridgeUrl,
     fetchCropDataUri,
     openInteractiveReport,
     getEnigBadge,

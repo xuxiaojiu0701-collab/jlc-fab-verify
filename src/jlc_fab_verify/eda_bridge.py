@@ -6,6 +6,7 @@ import argparse
 import base64
 import binascii
 import collections
+import concurrent.futures
 import email.parser
 import email.policy
 import errno
@@ -24,6 +25,7 @@ import uuid
 import webbrowser
 import zipfile
 from collections import Counter
+from collections.abc import Sequence
 from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -53,6 +55,7 @@ from .win_tray import open_desktop_window, run_server_with_tray, should_enable_t
 MM_TO_MIL = 1.0 / 0.0254
 DEFAULT_GATEWAY_PORTS = tuple(range(49620, 49630))
 DEFAULT_BRIDGE_PORT = 49635
+BRIDGE_CANDIDATE_PORTS: tuple[int, ...] = (49635, 39635, 29635, 19635, 49636, 49637)
 DEFAULT_EEXT_UUID = "6a6c63666162766572696679696e7370"
 MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024
 MAX_LIVE_UPLOAD_BODY_BYTES = 64 * 1024 * 1024
@@ -558,6 +561,8 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
 
     board_size_mm: dict[str, Any] | None = None
     jlc_free_proto_eligible: bool | None = None
+    jlc_free_proto_tier: str | None = None
+    jlc_free_proto_hint_zh: str | None = None
     cutout_count: int | None = None
     components_summary: dict[str, Any] | None = None
     pads_and_drills: dict[str, Any] | None = None
@@ -585,7 +590,26 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                                 "height": round(h, 2),
                                 "area_cm2": round(area_cm2, 2),
                             }
-                            jlc_free_proto_eligible = bool(w <= 100.0 and h <= 100.0 and layer_count <= 4)
+                            if layer_count <= 4 and w <= 100.0 and h <= 100.0:
+                                jlc_free_proto_eligible = True
+                                jlc_free_proto_tier = "free_1_4l_100x100"
+                                jlc_free_proto_hint_zh = "≤100×100mm 免费打样尺寸"
+                            elif layer_count == 6 and w <= 50.0 and h <= 50.0:
+                                jlc_free_proto_eligible = True
+                                jlc_free_proto_tier = "free_6l_enig_50x50"
+                                jlc_free_proto_hint_zh = "≤50×50mm 6层沉金免费打样尺寸"
+                            elif layer_count == 6:
+                                jlc_free_proto_eligible = False
+                                jlc_free_proto_tier = "paid_6l_over_50x50"
+                                jlc_free_proto_hint_zh = "6层板超出 50×50mm 免费尺寸"
+                            elif layer_count <= 4:
+                                jlc_free_proto_eligible = False
+                                jlc_free_proto_tier = "paid_1_4l_over_100x100"
+                                jlc_free_proto_hint_zh = "超出 100×100mm 免费尺寸"
+                            else:
+                                jlc_free_proto_eligible = False
+                                jlc_free_proto_tier = "paid_multilayer"
+                                jlc_free_proto_hint_zh = f"{layer_count}层高端多层工艺"
                     cutouts = dt.get("cutouts")
                     cutout_count = len(cutouts) if isinstance(cutouts, list) else 0
 
@@ -609,6 +633,53 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                         for c in in_bom_comps
                         if not str(c.get("lcsc_code") or "").strip()
                     ]
+                    pads = [p for p in (dt.get("pads") or []) if isinstance(p, dict)]
+                    smd_comp_keys = {
+                        str(p.get("component_key"))
+                        for p in pads
+                        if p.get("component_key") and float(p.get("hole_diameter_mm") or 0.0) == 0.0
+                    }
+                    if pads:
+                        smd_top_list = [
+                            c
+                            for c in in_bom_comps
+                            if str(c.get("side") or "") == "top"
+                            and str(c.get("component_key") or "") in smd_comp_keys
+                        ]
+                        smd_bot_list = [
+                            c
+                            for c in in_bom_comps
+                            if str(c.get("side") or "") == "bottom"
+                            and str(c.get("component_key") or "") in smd_comp_keys
+                        ]
+                    else:
+                        smd_top_list = [c for c in in_bom_comps if str(c.get("side") or "") == "top"]
+                        smd_bot_list = [c for c in in_bom_comps if str(c.get("side") or "") == "bottom"]
+                    double_side_smt_cost_alert = bool(
+                        smd_top_list and smd_bot_list and min(len(smd_top_list), len(smd_bot_list)) <= 5
+                    )
+                    minor_smt_side: str | None = None
+                    minor_smt_count = 0
+                    minor_smt_designators: list[str] = []
+                    smt_cost_hint_zh: str | None = None
+                    if double_side_smt_cost_alert:
+                        if len(smd_bot_list) <= len(smd_top_list):
+                            minor_smt_side = "bottom"
+                            minor_zh = "底面"
+                            minor_comps = smd_bot_list
+                        else:
+                            minor_smt_side = "top"
+                            minor_zh = "顶面"
+                            minor_comps = smd_top_list
+                        minor_smt_count = len(minor_comps)
+                        minor_smt_designators = sorted(
+                            str(c.get("designator") or "") for c in minor_comps if c.get("designator")
+                        )[:8]
+                        sample_txt = ", ".join(minor_smt_designators[:4])
+                        smt_cost_hint_zh = (
+                            f"省钱提示：{minor_zh}仅 {minor_smt_count} 颗贴片"
+                            f"（{sample_txt}），移至单面可省双面 SMT 费"
+                        )
                     components_summary = {
                         "total": len(comps),
                         "in_bom": len(in_bom_comps),
@@ -616,13 +687,19 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                         "non_bom": non_bom_count,
                         "top": top_count,
                         "bottom": bottom_count,
+                        "smd_top": len(smd_top_list),
+                        "smd_bottom": len(smd_bot_list),
+                        "double_side_smt_cost_alert": double_side_smt_cost_alert,
+                        "minor_smt_side": minor_smt_side,
+                        "minor_smt_count": minor_smt_count,
+                        "minor_smt_designators": minor_smt_designators,
+                        "smt_cost_hint_zh": smt_cost_hint_zh,
                         "unique_footprints": len(uniq_fps),
                         "smt_sides": smt_sides,
                         "missing_lcsc_count": len(missing_lcsc_list),
                         "missing_lcsc_designators": [d for d in missing_lcsc_list if d][:8],
                     }
 
-                    pads = [p for p in (dt.get("pads") or []) if isinstance(p, dict)]
                     vias = [v for v in (dt.get("vias") or []) if isinstance(v, dict)]
                     nets = dt.get("nets") or []
                     pth_hole_count = sum(
@@ -698,6 +775,8 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
         "peak_memory_mb": payload.get("peak_memory_mb"),
         "board_size_mm": board_size_mm,
         "jlc_free_proto_eligible": jlc_free_proto_eligible,
+        "jlc_free_proto_tier": jlc_free_proto_tier,
+        "jlc_free_proto_hint_zh": jlc_free_proto_hint_zh,
         "cutout_count": cutout_count,
         "components": components_summary,
         "pads_and_drills": pads_and_drills,
@@ -3813,6 +3892,134 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def is_bridge_health_payload(data: Any) -> bool:
+    """Return True if data matches the jlc-verify-bridge /health response contract."""
+    return (
+        isinstance(data, dict)
+        and data.get("ok") is True
+        and data.get("service") == "jlc-verify-bridge"
+    )
+
+
+def probe_bridge_health(url: str, *, timeout: float = 0.25) -> dict[str, Any] | None:
+    """Probe a loopback URL's /health endpoint and return payload iff it is jlc-verify-bridge."""
+    try:
+        safe_url = _validate_loopback_url(url)
+    except ValueError:
+        return None
+    try:
+        with urllib.request.urlopen(f"{safe_url}/health?probe_gateway=0", timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else None
+            return parsed if is_bridge_health_payload(parsed) else None
+    except (urllib.error.URLError, TimeoutError, OSError, json.JSONDecodeError, ValueError):
+        return None
+
+
+def discover_running_bridge_url(
+    *,
+    host: str = "127.0.0.1",
+    ports: Sequence[int] = BRIDGE_CANDIDATE_PORTS,
+    timeout: float = 0.2,
+) -> str | None:
+    """Discover a running jlc-verify-bridge instance across candidate loopback ports."""
+    safe_host = _validate_loopback_host(host)
+    unique_ports: list[int] = []
+    seen: set[int] = set()
+    for p in ports:
+        pi = int(p)
+        if pi not in seen:
+            seen.add(pi)
+            unique_ports.append(pi)
+    if not unique_ports:
+        return None
+
+    first_url = f"http://{safe_host}:{unique_ports[0]}"
+    if probe_bridge_health(first_url, timeout=timeout) is not None:
+        return first_url
+
+    rest = unique_ports[1:]
+    if not rest:
+        return None
+
+    urls = [f"http://{safe_host}:{p}" for p in rest]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(urls))) as ex:
+        results = list(ex.map(lambda u: probe_bridge_health(u, timeout=timeout), urls))
+    for u, health in zip(urls, results):
+        if health is not None:
+            return u
+    return None
+
+
+def bind_bridge_server_with_fallback(
+    *,
+    report_path: Path | None = None,
+    host: str = "127.0.0.1",
+    port: int = DEFAULT_BRIDGE_PORT,
+    candidate_ports: Sequence[int] | None = None,
+    gateway_url: str | None = None,
+    verbose: bool = False,
+    badge_path: Path | None = None,
+    server_factory: Callable[..., ThreadingHTTPServer] | None = None,
+    probe_fn: Callable[[str], dict[str, Any] | None] | None = None,
+) -> tuple[ThreadingHTTPServer | None, dict[str, Any]]:
+    """Bind companion bridge server, auto-falling back past reserved/occupied default ports."""
+    safe_host = _validate_loopback_host(host)
+    req_port = int(port)
+    if candidate_ports is not None:
+        ports_to_try = tuple(int(p) for p in candidate_ports)
+    elif req_port == DEFAULT_BRIDGE_PORT:
+        ports_to_try = BRIDGE_CANDIDATE_PORTS
+    else:
+        ports_to_try = (req_port,)
+
+    factory = server_factory or create_bridge_server
+    prober = probe_fn or (lambda u: probe_bridge_health(u, timeout=0.4))
+    attempted: list[dict[str, Any]] = []
+    last_exc: OSError | None = None
+
+    for cand_port in ports_to_try:
+        try:
+            srv = factory(
+                report_path=report_path,
+                host=safe_host,
+                port=cand_port,
+                gateway_url=gateway_url,
+                verbose=verbose,
+                badge_path=badge_path,
+            )
+            bound_port = int(srv.server_address[1])
+            return srv, {
+                "status": "bound",
+                "port": bound_port,
+                "requested_port": req_port,
+                "fallback_used": int(cand_port) != req_port,
+                "attempted_ports": attempted,
+            }
+        except OSError as exc:
+            winerr = getattr(exc, "winerror", None)
+            if exc.errno == errno.EADDRINUSE or winerr in {10048, 10013}:
+                last_exc = exc
+                attempted.append({"port": int(cand_port), "errno": exc.errno, "winerror": winerr})
+                cand_url = f"http://{safe_host}:{cand_port}"
+                probe_data = prober(cand_url)
+                if is_bridge_health_payload(probe_data):
+                    return None, {
+                        "status": "existing_bridge",
+                        "url": f"{cand_url}/",
+                        "port": int(cand_port),
+                        "attempted_ports": attempted,
+                    }
+                continue
+            raise
+
+    return None, {
+        "status": "exhausted",
+        "attempted_ports": attempted,
+        "last_error": last_exc,
+    }
+
+
 def _resolve_cli_argv(argv: list[str] | None) -> list[str]:
     """Default empty invocation (e.g. double-clicking standalone .exe) to local companion serve."""
     raw = list(sys.argv[1:]) if argv is None else list(argv)
@@ -3858,58 +4065,32 @@ def main(argv: list[str] | None = None) -> int:
                 invoked_empty_argv=invoked_empty,
                 tray_flag=getattr(args, "tray", None),
             )
-            try:
-                srv = create_bridge_server(
-                    report_path=args.report,
-                    host=args.host,
-                    port=args.port,
-                    gateway_url=args.gateway_url,
-                    verbose=not use_tray,
-                )
-            except OSError as exc:
-                winerr = getattr(exc, "winerror", None)
-                if exc.errno == errno.EADDRINUSE or winerr in {10048, 10013}:
-                    running_url = f"http://{args.host}:{args.port}/"
-                    existing_is_bridge = False
-                    try:
-                        with urllib.request.urlopen(f"{running_url}health?probe_gateway=0", timeout=0.8) as probe_resp:
-                            probe_data = json.loads(probe_resp.read().decode("utf-8", errors="replace"))
-                            existing_is_bridge = bool(
-                                isinstance(probe_data, dict)
-                                and probe_data.get("ok") is True
-                                and probe_data.get("service") == "jlc-verify-bridge"
-                            )
-                    except Exception:
-                        existing_is_bridge = False
+            srv, bind_info = bind_bridge_server_with_fallback(
+                report_path=args.report,
+                host=args.host,
+                port=args.port,
+                gateway_url=args.gateway_url,
+                verbose=not use_tray,
+            )
+            if srv is None:
+                if bind_info.get("status") == "existing_bridge":
+                    running_url = str(bind_info["url"])
                     if use_tray:
-                        if existing_is_bridge:
-                            opened = open_desktop_window(running_url)
-                            if not opened:
-                                show_info_messagebox(
-                                    "FabVerify 本地引擎",
-                                    f"FabVerify 本地引擎已在运行中（{running_url}）。\n"
-                                    "可在 Windows 右下角任务栏托盘找到图标。",
-                                )
-                            return 0
-                        err_detail = (
-                            f"无法绑定端口 {args.port}（可能是 Windows 系统保留端口权限冲突 WSAEACCES 10013，"
-                            f"或被其他程序占用）。\n\n请尝试在终端使用备用端口启动：\n"
-                            f"jlc-verify-bridge serve --port 49636"
-                        )
-                        show_info_messagebox("FabVerify 本地引擎启动失败", err_detail)
-                        return 2
+                        opened = open_desktop_window(running_url)
+                        if not opened:
+                            show_info_messagebox(
+                                "FabVerify 本地引擎",
+                                f"FabVerify 本地引擎已在运行中（{running_url}）。\n"
+                                "可在 Windows 右下角任务栏托盘找到图标。",
+                            )
+                        return 0
                     print(
                         json.dumps(
                             {
                                 "ok": False,
                                 "error": (
-                                    f"Port {args.port} on {args.host} is already in use or blocked "
-                                    f"(errno={exc.errno}, winerror={winerr}). "
-                                    + (
-                                        "Another jlc-verify-bridge instance appears to be running."
-                                        if existing_is_bridge
-                                        else "Try specifying an alternate port such as --port 49636."
-                                    )
+                                    f"Port {bind_info['port']} on {args.host} already hosts a running "
+                                    f"jlc-verify-bridge instance ({running_url})."
                                 ),
                             },
                             ensure_ascii=False,
@@ -3917,7 +4098,32 @@ def main(argv: list[str] | None = None) -> int:
                         file=sys.stderr,
                     )
                     return 2
-                raise
+
+                ports_str = ", ".join(str(x["port"]) for x in bind_info.get("attempted_ports") or [])
+                if use_tray:
+                    err_detail = (
+                        f"已自动尝试端口 {ports_str} 均无法绑定（可能是 Windows 系统保留端口权限冲突 "
+                        "WSAEACCES 10013、杀毒软件拦截或端口全部被占用）。\n\n"
+                        "请放行 jlc-verify-bridge.exe 或在终端指定其他端口启动：\n"
+                        "jlc-verify-bridge serve --port 28635"
+                    )
+                    show_info_messagebox("FabVerify 本地引擎启动失败", err_detail)
+                    return 2
+                print(
+                    json.dumps(
+                        {
+                            "ok": False,
+                            "error": (
+                                f"Unable to bind companion bridge on {args.host}; "
+                                f"attempted ports: [{ports_str}]."
+                            ),
+                            "attempted_ports": bind_info.get("attempted_ports") or [],
+                        },
+                        ensure_ascii=False,
+                    ),
+                    file=sys.stderr,
+                )
+                return 2
             host_addr, bound_port = srv.server_address[:2]
             status_url = f"http://{host_addr}:{bound_port}/"
             if use_tray:
@@ -3947,17 +4153,21 @@ def main(argv: list[str] | None = None) -> int:
                     report_html_checker=_latest_report_html_url,
                     ico_path=ico_path,
                 )
-            print(
-                "\n".join(
-                    [
-                        f"[jlc-verify-bridge] v{__version__} listening on http://{host_addr}:{bound_port}",
-                        f"[jlc-verify-bridge] status UI : {status_url}",
-                        "[jlc-verify-bridge] EasyEDA Pro: import jlc-fab-verify-inspector.eext & enable '允许外部交互'",
-                        "[jlc-verify-bridge] Keep this window open while verifying. Press Ctrl+C to stop.",
-                    ]
-                ),
-                file=sys.stderr,
+            lines = [
+                f"[jlc-verify-bridge] v{__version__} listening on http://{host_addr}:{bound_port}",
+                f"[jlc-verify-bridge] status UI : {status_url}",
+            ]
+            if bind_info.get("fallback_used"):
+                lines.append(
+                    f"[jlc-verify-bridge] default port {args.port} unavailable; auto-switched to port {bound_port}"
+                )
+            lines.extend(
+                [
+                    "[jlc-verify-bridge] EasyEDA Pro: import jlc-fab-verify-inspector.eext & enable '允许外部交互'",
+                    "[jlc-verify-bridge] Keep this window open while verifying. Press Ctrl+C to stop.",
+                ]
             )
+            print("\n".join(lines), file=sys.stderr)
             try:
                 srv.serve_forever()
             except KeyboardInterrupt:
