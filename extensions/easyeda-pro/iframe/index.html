@@ -252,12 +252,22 @@
   body.theme-enig .welcome-card { background:#12110e; border-color:rgba(212,175,55,0.34); }
   body.theme-enig .welcome-title { color:#fde68a; }
   body.theme-enig .welcome-chip { background:#0a0907; border-color:rgba(212,175,55,0.28); color:#fde68a; }
+  .hero-actions { display:flex; gap:8px; align-items:stretch; }
+  .hero-actions .hero-verify-btn { flex:1; }
+  .hero-quick-btn { flex:0 0 auto; white-space:nowrap; font-size:12.5px; padding:10px 12px; border-color:#2a4f6e; color:#7dd3fc; background:#0d2236; }
+  .hero-quick-btn:hover { border-color:#38bdf8; color:#e0f2fe; }
+  .signoff-cost-tips { display:none; margin-top:8px; padding:8px 10px; border-radius:8px; background:rgba(245,158,11,0.09); border:1px solid rgba(245,158,11,0.34); font-size:11.5px; color:#fde68a; }
+  .signoff-cost-tips.visible { display:block; }
+  .signoff-cost-tips strong { color:#fef3c7; }
+  .cost-tip-line { margin-top:3px; color:#e2e8f0; }
+  body.theme-enig .signoff-cost-tips { background:rgba(212,175,55,0.09); border-color:rgba(212,175,55,0.38); color:#fde68a; }
+  body.theme-enig .hero-quick-btn { background:#1a150b; border-color:rgba(212,175,55,0.4); color:#fde68a; }
 </style>
 </head>
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.4.1</span></div>
+      <div class="title">FabVerify <span class="ver">v0.5.0</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -275,8 +285,11 @@
   </div>
 
   <div id="pane-live" class="pane active">
-    <button id="btn-verify-live" class="btn primary hero-verify-btn" type="button">一键导出并校验当前 PCB</button>
-    <div class="hero-sub">点一次自动完成导出与体检，生成《出厂签收体检单》、白话改板建议与多层交互铜皮叠图（100% 本地只读，绝不改原工程）。</div>
+    <div class="hero-actions">
+      <button id="btn-verify-live" class="btn primary hero-verify-btn" type="button">一键导出并校验当前 PCB</button>
+      <button id="btn-verify-quick" class="btn hero-quick-btn" type="button" title="无需下载 jlc-verify-bridge.exe，直接在插件内秒查位号重复、立创料号、同值多料号换料费与双面贴片省钱提示">⚡ 免 .exe 极速体检</button>
+    </div>
+    <div class="hero-sub">点主按钮跑完整铜皮光栅校验 + 交互手焊助手 (iBOM)；没开 .exe 时也可点右侧「免 .exe 极速体检」秒查位号 / 料号 / 省钱项（100% 本地只读）。</div>
     <details id="live-advanced-opts" class="advanced-details">
       <summary>高级选项（可选：指定 .eprj3 目录 / 装配变体）</summary>
       <div class="advanced-body">
@@ -373,6 +386,7 @@
     </div>
     <div id="signoff-kpis" class="kpi-grid"></div>
     <div id="signoff-diff" class="signoff-diff"></div>
+    <div id="signoff-cost-tips" class="signoff-cost-tips"></div>
     <div id="signoff-checks" class="checks-strip"></div>
   </div>
 
@@ -1114,6 +1128,26 @@
         signoffDiffEl.className = "signoff-diff visible " + stKey;
       }
 
+      const costTipsEl = document.getElementById("signoff-cost-tips");
+      if (costTipsEl) {
+        costTipsEl.textContent = "";
+        const tipsArr = bs && bs.cost_tips && Array.isArray(bs.cost_tips.tips) ? bs.cost_tips.tips : [];
+        if (tipsArr.length > 0) {
+          costTipsEl.className = "signoff-cost-tips visible";
+          const head = document.createElement("strong");
+          head.textContent = "💰 打样省钱 & 账单排雷（" + tipsArr.length + " 项建议）";
+          costTipsEl.appendChild(head);
+          tipsArr.slice(0, 5).forEach((tp) => {
+            const ln = document.createElement("div");
+            ln.className = "cost-tip-line";
+            ln.textContent = "• " + String(tp.title || "") + (tp.detail ? (" — " + String(tp.detail)) : "");
+            costTipsEl.appendChild(ln);
+          });
+        } else {
+          costTipsEl.className = "signoff-cost-tips";
+        }
+      }
+
       const matrix = bs && Array.isArray(bs.checks_matrix) && bs.checks_matrix.length > 0
         ? bs.checks_matrix
         : buildFallbackChecksMatrix(rep);
@@ -1797,6 +1831,31 @@
       }
     });
 
+    const btnVerifyQuick = document.getElementById("btn-verify-quick");
+    if (btnVerifyQuick) {
+      btnVerifyQuick.addEventListener("click", async () => {
+        if (!hasEdaBus()) {
+          setStatus("免 .exe 极速体检需要在嘉立创 EDA 扩展宿主内运行。");
+          return;
+        }
+        if (btnVerifyQuick.disabled) return;
+        const origLabel = btnVerifyQuick.textContent;
+        btnVerifyQuick.disabled = true;
+        btnVerifyQuick.textContent = "扫描中...";
+        setStatus("正在执行免 .exe 纯 JS 轻量体检（位号 / 立创料号 / 省钱项）...");
+        try {
+          const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.verifyQuickOffline", {}, 30000);
+          applyReport(res);
+          setStatus("免 .exe 轻量体检完成；启动 jlc-verify-bridge.exe 可运行完整铜皮光栅校验与 iBOM 手焊助手。");
+        } catch (err) {
+          setStatus("免 .exe 轻量体检失败: " + String(err));
+        } finally {
+          btnVerifyQuick.disabled = false;
+          btnVerifyQuick.textContent = origLabel;
+        }
+      });
+    }
+
     const btnVerifyLive = document.getElementById("btn-verify-live");
     btnVerifyLive.addEventListener("click", async () => {
       if (!hasEdaBus()) {
@@ -1818,7 +1877,17 @@
         }, 120000);
         applyReport(res);
       } catch (err) {
-        if (isBridgeOfflineError(err)) setBridgeOnline(false, true);
+        if (isBridgeOfflineError(err)) {
+          setBridgeOnline(false, true);
+          try {
+            const qRes = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.verifyQuickOffline", {}, 30000);
+            applyReport(qRes);
+            setStatus("未检测到本地伴侣 .exe，已自动完成免 .exe 轻量体检！如需铜皮光栅断短路请启动 jlc-verify-bridge.exe。");
+            return;
+          } catch (_qErr) {
+            // fall through to offline status message
+          }
+        }
         setStatus("一键实检失败: " + String(err));
         await syncLastReportFromHost();
       } finally {

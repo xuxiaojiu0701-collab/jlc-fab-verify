@@ -15,6 +15,7 @@ var edaEsbuildExportName = (() => {
   const RPC_PICK_PACKAGE = 'jlc_fab_verify.pickPackagePath';
   const RPC_GET_CONTEXT = 'jlc_fab_verify.getProjectContext';
   const RPC_VERIFY_LIVE = 'jlc_fab_verify.verifyLive';
+  const RPC_VERIFY_QUICK_OFFLINE = 'jlc_fab_verify.verifyQuickOffline';
   const RPC_VERIFY_EXT = 'jlc_fab_verify.verifyExternal';
   const RPC_LIST_VARIANTS = 'jlc_fab_verify.listVariants';
   const RPC_SYNC_BRIDGE = 'jlc_fab_verify.syncBridge';
@@ -1078,6 +1079,358 @@ var edaEsbuildExportName = (() => {
     return bundle;
   }
 
+  function _normalizeQuickPkg(rawFp) {
+    const txt = String(rawFp || '').trim().toLowerCase();
+    if (!txt) return '';
+    const pkgM = /(?:^|[^0-9])(0201|0402|0603|0805|1206|1210|2010|2512)(?:[^0-9]|$)/.exec(txt);
+    if (pkgM) return pkgM[1];
+    return txt.replace(/^(?:r|c|l|res|cap|ind)[-_]/i, '').replace(/[\s_\-]+/g, '_');
+  }
+
+  function _fmtQuickNum(v) {
+    return String(Number(v).toFixed(6)).replace(/\.?0+$/, '') || '0';
+  }
+
+  function _normalizeQuickVal(rawVal, des) {
+    const cleaned = String(rawVal || '').replace(/[μµ]/g, 'u').replace(/Ω/g, 'Ω').replace(/\s+/g, '').trim();
+    if (!cleaned || /^(?:n\/?a|none|null|dnp|nc|tbd|\?|-|--|unknown)$/i.test(cleaned)) return '';
+    const prefM = /^[A-Za-z]+/.exec(String(des || '').trim());
+    const pref = prefM ? prefM[0].toUpperCase() : '';
+    const noTol = cleaned.replace(/[±+\-]?\d+(?:\.\d+)?%/g, '');
+    if (pref === 'C' || pref === 'EC' || pref === 'TC' || /^\d+(?:\.\d+)?(?:pf|nf|uf|mf|f)$/i.test(cleaned)) {
+      const baseC = noTol.replace(/\d+(?:\.\d+)?v$/i, '');
+      const mC = /^(\d+(?:\.\d+)?)(pf|nf|uf|mf|f)$/i.exec(baseC);
+      if (mC) {
+        const mult = { pf: 1, nf: 1e3, uf: 1e6, mf: 1e9, f: 1e12 }[mC[2].toLowerCase()];
+        const pf = Number(mC[1]) * mult;
+        if (pf >= 1e6) return _fmtQuickNum(pf / 1e6) + 'uF';
+        if (pf >= 1e3) return _fmtQuickNum(pf / 1e3) + 'nF';
+        return _fmtQuickNum(pf) + 'pF';
+      }
+    }
+    if (pref === 'R' || pref === 'RN' || pref === 'RP' || pref === 'RV') {
+      const mIn = /^(\d+)([rRkKmM])(\d+)$/.exec(noTol);
+      let ohm = -1;
+      if (mIn) {
+        const mul = { R: 1, K: 1e3, M: 1e6 }[mIn[2].toUpperCase()];
+        ohm = Number(mIn[1] + '.' + mIn[3]) * mul;
+      } else {
+        const mS = /^(\d+(?:\.\d+)?)(mΩ|mohm|Ω|ohm|r|k|kΩ|kohm|m|meg|g)?$/i.exec(noTol);
+        if (mS) {
+          const u = (mS[2] || '').toLowerCase();
+          const mul = (u === 'mω' || u === 'mohm') ? 1e-3
+            : (u === 'k' || u === 'kω' || u === 'kohm') ? 1e3
+            : (u === 'm' || u === 'meg') ? 1e6
+            : (u === 'g') ? 1e9 : 1;
+          ohm = Number(mS[1]) * mul;
+        }
+      }
+      if (ohm > 0) {
+        if (ohm >= 1e6) return _fmtQuickNum(ohm / 1e6) + 'M';
+        if (ohm >= 1e3) return _fmtQuickNum(ohm / 1e3) + 'k';
+        return _fmtQuickNum(ohm) + 'R';
+      }
+    }
+    return cleaned.toLowerCase();
+  }
+
+  function _readCompSide(comp) {
+    const raw = _getVal(comp, 'getState_Layer', ['layer', 'side']);
+    const s = String(raw || '').toLowerCase();
+    if (s === '2' || s.includes('bot')) return 'bottom';
+    return 'top';
+  }
+
+  function _readCompAttr(comp, key) {
+    try {
+      const other = _getVal(comp, 'getState_OtherProperty', ['otherProperty']);
+      if (other && typeof other === 'object') {
+        for (const k of Object.keys(other)) {
+          if (String(k).trim().toLowerCase() === key.toLowerCase() && other[k] !== undefined && other[k] !== null) {
+            return String(other[k]).trim();
+          }
+        }
+      }
+    } catch (_err) {
+      // Ignore optional attribute fallback
+    }
+    return '';
+  }
+
+  async function runQuickOfflineCheck(options) {
+    ensureRpcServices();
+    const opts = options || {};
+    if (typeof eda === 'undefined' || !eda.pcb_PrimitiveComponent || typeof eda.pcb_PrimitiveComponent.getAll !== 'function') {
+      throw new Error('当前环境未检测到已打开的 PCB 文档（eda.pcb_PrimitiveComponent.getAll 不可用）。');
+    }
+    const t0 = Date.now();
+    const rawComps = await eda.pcb_PrimitiveComponent.getAll();
+    const comps = Array.isArray(rawComps) ? rawComps : [];
+    const findings = [];
+    let seq = 0;
+    const pushFinding = (sev, checkType, rcc, side, desList, pidList, xMm, yMm, expected, actual, zhTitle, zhWhat, zhImpact, zhSteps) => {
+      seq += 1;
+      const item = {
+        finding_id: 'Q-' + String(seq).padStart(4, '0'),
+        check_type: checkType,
+        root_cause_code: rcc,
+        severity: sev,
+        layer: side || 'multi',
+        designators: desList || [],
+        net_names: [],
+        pcb_primitive_ids: pidList || [],
+        location_mm: { x: _r3(xMm), y: _r3(yMm), bbox_mm: [_r3(xMm - 1), _r3(yMm - 1), _r3(xMm + 1), _r3(yMm + 1)] },
+        expected: expected,
+        actual: actual,
+        likely_cause: zhImpact,
+        remediation_steps: zhSteps || [],
+        zh_title: zhTitle,
+        zh_what: zhWhat,
+        zh_impact: zhImpact,
+        zh_fix_steps: zhSteps || [],
+      };
+      item.mil_geometry = findingToMilGeometry(item);
+      findings.push(item);
+    };
+
+    const lcscRe = /^C\d{4,}$/i;
+    const seenDes = new Map();
+    const specBuckets = new Map();
+    const topDes = [];
+    const botDes = [];
+    const missingLcscDes = [];
+    const parsedComps = [];
+
+    for (const c of comps) {
+      const des = String(_getVal(c, 'getState_Designator', ['designator', 'name']) || '').trim();
+      if (!des) continue;
+      const pid = String(_getVal(c, 'getState_PrimitiveId', ['primitiveId', 'id']) || '');
+      const xMil = Number(_getVal(c, 'getState_X', ['x']) || 0);
+      const yMil = Number(_getVal(c, 'getState_Y', ['y']) || 0);
+      const xMm = _r3(xMil * 0.0254);
+      const yMm = _r3(yMil * 0.0254);
+      const side = _readCompSide(c);
+      const fpObj = _getVal(c, 'getState_Footprint', ['footprint']);
+      const fpName = String(
+        (fpObj && typeof fpObj === 'object' ? (fpObj.name || fpObj.title || '') : fpObj) ||
+        _readCompAttr(c, 'Footprint') ||
+        ''
+      ).trim();
+      const val = String(
+        _getVal(c, 'getState_Value', ['value']) ||
+        _readCompAttr(c, 'Value') ||
+        _readCompAttr(c, 'Comment') ||
+        ''
+      ).trim();
+      const lcsc = String(
+        _readCompAttr(c, 'Supplier Part') ||
+        _readCompAttr(c, 'LCSC Part Name') ||
+        _readCompAttr(c, 'Manufacturer Part') && _readCompAttr(c, 'LCSC') ||
+        _readCompAttr(c, 'LCSC') ||
+        _getVal(c, 'getState_SupplierId', ['supplierId', 'lcsc']) ||
+        ''
+      ).trim().toUpperCase();
+      const addIntoBomRaw = _readCompAttr(c, 'Add into BOM');
+      const isDnp = /^(no|false|0|否)$/i.test(addIntoBomRaw);
+
+      parsedComps.push({ des, pid, xMm, yMm, side, fpName, val, lcsc, isDnp });
+      if (!isDnp) {
+        if (side === 'bottom') botDes.push(des);
+        else topDes.push(des);
+      }
+
+      if (!seenDes.has(des)) seenDes.set(des, []);
+      seenDes.get(des).push({ pid, xMm, yMm, side });
+
+      if (!isDnp) {
+        if (!lcsc) {
+          missingLcscDes.push(des);
+        } else if (!lcscRe.test(lcsc)) {
+          pushFinding(
+            'warn', 'bom_cpl', 'BOM_LCSC_FORMAT_INVALID', side, [des], pid ? [pid] : [], xMm, yMm,
+            'Valid LCSC code matching Cxxxx',
+            'Invalid Supplier Part: ' + lcsc,
+            '立创料号格式异常（' + des + '）',
+            '当前器件填入的立创编号「' + lcsc + '」不符合 C+数字 格式。',
+            '导出 BOM 到嘉立创 SMT 配单时可能无法自动匹配现货。',
+            ['选中该器件，在右侧属性「Supplier Part」重新填写正确的立创 Cxxxx 编号。']
+          );
+        }
+        if (/^(\?|tbd|待定)$/i.test(val)) {
+          pushFinding(
+            'warn', 'bom_cpl', 'BOM_PLACEHOLDER_VALUE', side, [des], pid ? [pid] : [], xMm, yMm,
+            'Concrete component value',
+            'Placeholder value: ' + val,
+            '器件值疑似占位符（' + des + '）',
+            '器件 ' + des + ' 的值仍为「' + val + '」。',
+            '可能导致贴错值或采购核对困难。',
+            ['在原理图中补全正式参数值并更新到 PCB。']
+          );
+        }
+        const prefM = /^[A-Za-z]+/.exec(des);
+        const pref = prefM ? prefM[0].toUpperCase() : '';
+        if ((pref === 'R' || pref === 'C' || pref === 'L') && lcscRe.test(lcsc)) {
+          const vn = _normalizeQuickVal(val, des);
+          const pn = _normalizeQuickPkg(fpName);
+          if (vn && pn) {
+            const key = pref + '|' + pn + '|' + vn;
+            if (!specBuckets.has(key)) specBuckets.set(key, new Map());
+            const byCode = specBuckets.get(key);
+            if (!byCode.has(lcsc)) byCode.set(lcsc, []);
+            byCode.get(lcsc).push({ des, pid, xMm, yMm, side, pn, vn });
+          }
+        }
+      }
+    }
+
+    for (const [des, list] of seenDes.entries()) {
+      if (list.length > 1) {
+        const first = list[0];
+        pushFinding(
+          'error', 'bom_cpl', 'BOM_DUPLICATE_ROW', first.side, [des], list.map((x) => x.pid).filter(Boolean),
+          first.xMm, first.yMm,
+          'Unique designator across PCB',
+          'Duplicate designator count: ' + list.length,
+          '重复位号（' + des + ' ×' + list.length + '）',
+          'PCB 上存在 ' + list.length + ' 颗同名位号 ' + des + '。',
+          'BOM 与贴片坐标会冲突错乱，可能导致漏贴或贴错位置。',
+          ['在嘉立创 EDA 中重新按顺序编号位号，确认全板唯一。']
+        );
+      }
+    }
+
+    const dupGroups = [];
+    let extraFeeders = 0;
+    for (const [specKey, byCode] of specBuckets.entries()) {
+      if (byCode.size < 2) continue;
+      const parts = specKey.split('|');
+      const extraCnt = byCode.size - 1;
+      extraFeeders += extraCnt;
+      const codeNames = Array.from(byCode.keys()).sort();
+      const allItems = [];
+      for (const arr of byCode.values()) {
+        for (const it of arr) allItems.push(it);
+      }
+      const first = allItems[0];
+      dupGroups.push({
+        prefix: parts[0],
+        package: parts[1],
+        value: parts[2],
+        distinct_lcsc_count: byCode.size,
+        extra_feeder_count: extraCnt,
+        codes: codeNames.map((code) => ({
+          lcsc_code: code,
+          designators: byCode.get(code).map((x) => x.des),
+          count: byCode.get(code).length,
+        })),
+      });
+      pushFinding(
+        'warn', 'bom_cpl', 'DUPLICATE_SPEC_MULTI_LCSC', first.side,
+        allItems.map((x) => x.des).slice(0, 12),
+        allItems.map((x) => x.pid).filter(Boolean).slice(0, 12),
+        first.xMm, first.yMm,
+        'Single unified LCSC code per passive spec',
+        parts[1] + ' ' + parts[2] + ' uses ' + codeNames.join(' / '),
+        '同值同封装用了 ' + byCode.size + ' 个料号（多交 SMT 换料费）',
+        parts[1] + ' ' + parts[2] + ' 同时使用了 ' + codeNames.join('、') + '。',
+        '嘉立创 SMT 会按不同料号重复收取换料/编带费（多出 ' + extraCnt + ' 次）。',
+        ['把这些同规格器件统一替换为同一个基础库料号即可省钱。']
+      );
+    }
+
+    const costTipsList = [];
+    if (dupGroups.length > 0) {
+      costTipsList.push({
+        code: 'DUPLICATE_SPEC_MULTI_LCSC',
+        severity: 'warn',
+        title: '发现 ' + dupGroups.length + ' 组同值同封装多料号（可少交 ' + extraFeeders + ' 次换料费）',
+        detail: '如 ' + dupGroups[0].package + ' ' + dupGroups[0].value + ' 建议统一为一个基础库料号。',
+      });
+    }
+    const doubleSideMinor = topDes.length > 0 && botDes.length > 0 && Math.min(topDes.length, botDes.length) <= 5;
+    if (doubleSideMinor) {
+      const minorZh = botDes.length <= topDes.length ? '底面' : '顶面';
+      const minorArr = botDes.length <= topDes.length ? botDes : topDes;
+      costTipsList.push({
+        code: 'DOUBLE_SIDE_MINOR_SMT',
+        severity: 'warn',
+        title: '双面贴片：' + minorZh + '仅 ' + minorArr.length + ' 颗器件',
+        detail: '如 ' + minorArr.slice(0, 4).join(', ') + '，移至单面可省双面 SMT 开机与钢网费。',
+      });
+    }
+    if (missingLcscDes.length > 0) {
+      costTipsList.push({
+        code: 'MISSING_LCSC_PARTS',
+        severity: 'info',
+        title: missingLcscDes.length + ' 颗器件缺少立创编号',
+        detail: '如 ' + missingLcscDes.slice(0, 5).join(', ') + '；如需 SMT 贴片请补全 Cxxxx 编号。',
+      });
+    }
+
+    const counts = { fatal: 0, error: 0, warn: 0, total: findings.length };
+    for (const f of findings) {
+      if (f.severity === 'fatal') counts.fatal += 1;
+      else if (f.severity === 'error') counts.error += 1;
+      else counts.warn += 1;
+    }
+
+    const hasBlocking = counts.fatal > 0 || counts.error > 0;
+    const rawReport = {
+      source_type: 'quick_offline',
+      source_mode: 'quick_offline',
+      status: hasBlocking ? 'fail' : 'pass',
+      variant: 'default',
+      layer_count: 2,
+      runtime_ms: Math.max(1, Date.now() - t0),
+      counts,
+      zh_summary: '⚡ 免 .exe 轻量体检完成（扫描 ' + parsedComps.length + ' 颗器件）：发现 ' + counts.error + ' 项错误、' + counts.warn + ' 项省钱/规范提示。如需 1-bit 铜皮光栅断短路、阻焊/钢网开窗与交互手焊图（iBOM），请启动本地伴侣 jlc-verify-bridge.exe。',
+      board_summary: {
+        layer_count: 2,
+        variant: 'default',
+        components: {
+          total: parsedComps.length,
+          in_bom: topDes.length + botDes.length,
+          dnp: parsedComps.length - topDes.length - botDes.length,
+          top: topDes.length,
+          bottom: botDes.length,
+          smt_sides: (topDes.length && botDes.length) ? '双面贴片' : (botDes.length ? '仅底面 (Bottom)' : '仅顶面 (Top)'),
+          missing_lcsc_count: missingLcscDes.length,
+          missing_lcsc_designators: missingLcscDes.slice(0, 8),
+          double_side_smt_cost_alert: doubleSideMinor,
+          smt_cost_hint_zh: doubleSideMinor ? costTipsList.find((x) => x.code === 'DOUBLE_SIDE_MINOR_SMT').detail : null,
+        },
+        cost_tips: {
+          duplicate_spec_groups: dupGroups,
+          extra_feeder_count: extraFeeders,
+          missing_lcsc_count: missingLcscDes.length,
+          tips: costTipsList,
+        },
+        checks_matrix: [
+          { key: 'bom_cpl', label_zh: '位号/料号/省钱体检', status: hasBlocking ? 'fail' : (counts.warn ? 'warn' : 'pass'), count: counts.total },
+          { key: 'connectivity', label_zh: '铜皮光栅 (需 .exe)', status: 'skip', count: 0 },
+        ],
+      },
+      degraded_checks: [
+        {
+          check_name: 'copper_raster_and_gerber',
+          reason: '未连接本地伴侣 jlc-verify-bridge.exe，本次仅运行免 .exe 纯 JS 轻量体检。',
+          fallback_applied: 'quick_offline_js_only',
+        },
+      ],
+      findings,
+    };
+    const normalized = _publishLoadedReport(rawReport);
+    _toast(
+      'FabVerify 免 .exe 轻量体检完成：' + parsedComps.length + ' 颗器件，' + counts.total + ' 项提示（启动 .exe 可跑完整铜皮光栅校验）。',
+      hasBlocking ? 'warn' : 'info',
+      6
+    );
+    if (opts.autoOpenPanel !== false) {
+      await openVerifyPanel();
+    }
+    return normalized;
+  }
+
   async function verifyCurrentPcbLive(options) {
     ensureRpcServices();
     const opts = options || {};
@@ -1093,11 +1446,16 @@ var edaEsbuildExportName = (() => {
         bridgeUrl = found.bridgeUrl;
       } catch (probeErr) {
         const probeMsg = String(probeErr && probeErr.message ? probeErr.message : probeErr);
-        _toast('FabVerify：未检测到本地校验引擎（已自动探测 49635/39635 等端口），已打开 3 步引导面板。', 'error', 8);
-        if (opts.autoOpenPanel !== false) {
-          await openVerifyPanel();
+        try {
+          const quickRes = await runQuickOfflineCheck({ autoOpenPanel: opts.autoOpenPanel });
+          return quickRes;
+        } catch (_quickErr) {
+          _toast('FabVerify：未检测到本地校验引擎（已自动探测 49635/39635 等端口），已打开 3 步引导面板。', 'error', 8);
+          if (opts.autoOpenPanel !== false) {
+            await openVerifyPanel();
+          }
+          return { ok: false, error: probeMsg };
         }
-        return { ok: false, error: probeMsg };
       }
     }
     _toast('FabVerify：正在导出当前 PCB 生产文件并执行本地校验...', 'info', 4);
@@ -1363,6 +1721,9 @@ var edaEsbuildExportName = (() => {
     eda.sys_MessageBus.rpcService(RPC_VERIFY_LIVE, async (opts) =>
       verifyCurrentPcbLive(Object.assign({ autoOpenPanel: false, _fromRpc: true }, opts || {}))
     );
+    eda.sys_MessageBus.rpcService(RPC_VERIFY_QUICK_OFFLINE, async (opts) =>
+      runQuickOfflineCheck(Object.assign({ autoOpenPanel: false }, opts || {}))
+    );
     eda.sys_MessageBus.rpcService(RPC_VERIFY_EXT, async (opts) => verifyExternalPackage(opts));
     eda.sys_MessageBus.rpcService(RPC_LIST_VARIANTS, async (opts) => listVariantsViaBridge(opts));
     eda.sys_MessageBus.rpcService(RPC_SYNC_BRIDGE, async (opts) => syncFromBridge(opts && opts.bridgeUrl));
@@ -1457,6 +1818,7 @@ var edaEsbuildExportName = (() => {
     getCurrentProjectContext,
     exportLiveBundle,
     verifyCurrentPcbLive,
+    runQuickOfflineCheck,
     verifyExternalPackage,
     listVariantsViaBridge,
     syncFromBridge,

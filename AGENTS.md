@@ -4,7 +4,7 @@
 
 ## 1. 项目定位与当前版本
 
-- **项目名称**：`jlc-fab-verify`（嘉立创 EDA 专业版扩展名：**FabVerify 制造验证助手**，`v0.4.1`）
+- **项目名称**：`jlc-fab-verify`（嘉立创 EDA 专业版扩展名：**FabVerify 制造验证助手**，`v0.5.0`）
 - **核心作用**：以 `.eprj3` 源工程（`.epcb2` / `.esch2` / `.evar`）为设计意图真值，对导出的制造包（Gerber RS-274X + Excellon 钻孔 + 阻焊/钢网 + BOM `.xlsx`/`.csv` + UTF-16 CPL）做**纯只读、零 GUI 依赖、100% 确定性**跨源一致性核验，在打板与 SMT 下单前拦截漏层、混包、漏开窗、DNP 漏网、旋偏、`G85` 槽孔错配与铜皮物理断短路。
 - **官方入口**：
   - 在线交互展台（免安装直接体验）：https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/

@@ -11,6 +11,7 @@ from typing import Any
 
 from .aligner import transform_point
 from .copper_render import get_copper_layer_color, render_copper_layer_data_uri
+from .cost_optimizer import analyze_order_cost_tips, build_interactive_bom_groups
 from .eda_bridge import build_locate_script, finding_to_mil_geometry, normalize_findings_payload
 from .enig_badge import load_badge_state
 
@@ -266,7 +267,7 @@ def _build_interactive_svg(
             f'font-family="monospace" font-size="11" font-weight="700">{fid}</text>'
             "</g>"
         )
-    parts.append("</g></svg>")
+    parts.append('</g><g data-layer="ibom_hl" class="ibom-hl-layer"></g></svg>')
 
     meta = {
         "x0_mm": round(bounds[0], 6),
@@ -353,6 +354,35 @@ def write_interactive_html_report(
         for s in inner_sides
     )
 
+    bom_rows = getattr(parsed_fab, "bom_rows", None)
+    cost_tips = analyze_order_cost_tips(design_truth, bom_rows)
+    ibom_groups = build_interactive_bom_groups(design_truth, bom_rows)
+    if effective_out_dir.is_dir():
+        try:
+            (effective_out_dir / "order_cost_tips.json").write_text(
+                json.dumps(cost_tips, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+    cost_tips_html = ""
+    raw_tips = list(cost_tips.get("tips") or [])
+    if raw_tips:
+        tip_items = "".join(
+            f'<div class="cost-tip-chip cost-tip-{html.escape(str(tp.get("severity") or "info"))}">'
+            f'<strong>{html.escape(str(tp.get("title") or ""))}</strong>'
+            f'<span>{html.escape(str(tp.get("detail") or ""))}</span>'
+            f"</div>"
+            for tp in raw_tips[:6]
+        )
+        cost_tips_html = (
+            '<div class="cost-tips-strip">'
+            '<div class="cost-tips-head">💰 打样省钱 &amp; 账单排雷提示</div>'
+            f'<div class="cost-tips-grid">{tip_items}</div>'
+            "</div>"
+        )
+
     embedded_data = {
         "schema_version": verify_findings.get("schema_version", "1.0"),
         "project_id": project_id,
@@ -373,6 +403,8 @@ def write_interactive_html_report(
         "svg_meta": meta_by_side,
         "all_sides": all_sides,
         "inner_sides": inner_sides,
+        "cost_tips": cost_tips,
+        "ibom_groups": ibom_groups,
     }
 
     coverage_html = ", ".join(
@@ -532,6 +564,25 @@ def write_interactive_html_report(
   body.theme-enig tr.finding-row.selected {{ background: #261e0f; outline: 1px solid #eab308; }}
   body.theme-enig tr.finding-row:hover {{ background: #1f190d; }}
   body.theme-enig .card {{ box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }}
+  .cost-tips-strip {{ margin: 0 18px 10px; padding: 10px 12px; border-radius: 10px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.32); }}
+  .cost-tips-head {{ font-size: 12px; font-weight: 700; color: #fde68a; margin-bottom: 6px; }}
+  .cost-tips-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }}
+  .cost-tip-chip {{ font-size: 11.5px; padding: 7px 9px; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 2px; }}
+  .cost-tip-chip.cost-tip-warn {{ border-color: rgba(245, 158, 11, 0.45); }}
+  .cost-tip-chip strong {{ color: #fef3c7; }}
+  .cost-tip-chip span {{ color: #cbd5e1; }}
+  .ibom-progress-wrap {{ display: flex; align-items: center; gap: 10px; margin-bottom: 8px; font-size: 12px; }}
+  .ibom-progress-bar {{ flex: 1; height: 8px; background: #0f172a; border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }}
+  .ibom-progress-fill {{ height: 100%; width: 0%; background: linear-gradient(90deg, #10b981, #34d399); transition: width 0.18s ease; }}
+  .ibom-row {{ cursor: pointer; }}
+  .ibom-row.selected {{ background: rgba(16, 185, 129, 0.16); outline: 1px solid #10b981; }}
+  .ibom-row.soldered td {{ opacity: 0.48; text-decoration: line-through; }}
+  .ibom-chips {{ display: flex; gap: 5px; flex-wrap: wrap; margin-top: 6px; }}
+  .ibom-chip {{ font-family: monospace; font-size: 11px; padding: 2px 7px; border-radius: 6px; border: 1px solid rgba(52, 211, 153, 0.45); background: rgba(16, 185, 129, 0.14); color: #a7f3d0; cursor: pointer; }}
+  .ibom-chip:hover {{ background: rgba(16, 185, 129, 0.28); }}
+  .ibom-detail-bar {{ margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid var(--border); font-size: 12px; }}
+  @keyframes ibomPulse {{ 0%, 100% {{ fill-opacity: 0.22; stroke-width: 2.6; }} 50% {{ fill-opacity: 0.42; stroke-width: 3.6; }} }}
+  .ibom-hl-rect {{ animation: ibomPulse 1.6s ease-in-out infinite; }}
 </style>
 </head>
 <body{body_cls_attr}>
@@ -582,6 +633,7 @@ def write_interactive_html_report(
       {degraded_html}
     </div>
   </details>
+  {cost_tips_html}
 
   <div class="workbench">
     <div class="card">
@@ -629,9 +681,10 @@ def write_interactive_html_report(
         <div style="display:flex;gap:6px;">
           <button id="btn-view-list" class="btn active" type="button">List</button>
           <button id="btn-view-group" class="btn" type="button">Grouped</button>
+          <button id="btn-view-ibom" class="btn" type="button">手焊贴片 (iBOM)</button>
         </div>
       </div>
-      <div class="filter-bar">
+      <div id="findings-filter-row" class="filter-bar">
         <button class="btn active sev-pill" data-sev="all" type="button">All</button>
         <button class="btn sev-pill" data-sev="fatal" type="button">Fatal ({counts['fatal']})</button>
         <button class="btn sev-pill" data-sev="error" type="button">Error ({counts['error']})</button>
@@ -654,6 +707,31 @@ def write_interactive_html_report(
         </table>
       </div>
       <div id="findings-group-wrap" class="findings-scroll hidden"></div>
+
+      <div id="ibom-wrap" class="hidden">
+        <div class="ibom-progress-wrap">
+          <strong id="ibom-progress-lbl">已焊 0 / 0 颗（0%）</strong>
+          <div class="ibom-progress-bar"><div id="ibom-progress-fill" class="ibom-progress-fill"></div></div>
+          <button id="btn-ibom-reset" class="btn" type="button">清空进度</button>
+        </div>
+        <div class="filter-bar">
+          <button class="btn active ibom-side-pill" data-ibom-side="all" type="button">全部</button>
+          <button class="btn ibom-side-pill" data-ibom-side="top" type="button">顶面</button>
+          <button class="btn ibom-side-pill" data-ibom-side="bottom" type="button">底面</button>
+          <button class="btn ibom-side-pill" data-ibom-side="todo" type="button">未焊</button>
+          <button class="btn ibom-side-pill" data-ibom-side="done" type="button">已焊</button>
+          <input id="ibom-search" class="input" type="search" placeholder="搜阻容值/封装/位号/Cxxxx..." style="flex:1;min-width:140px;"/>
+        </div>
+        <div class="findings-scroll">
+          <table>
+            <thead>
+              <tr><th>✓</th><th>面</th><th>规格值</th><th>封装</th><th>料号</th><th>数量</th></tr>
+            </thead>
+            <tbody id="ibom-tbody"></tbody>
+          </table>
+        </div>
+        <div id="ibom-detail-bar" class="ibom-detail-bar hidden"></div>
+      </div>
 
       <div id="inspector-panel" class="inspector">
         <div id="inspector-empty" style="color:var(--muted);font-size:12px;">
@@ -732,6 +810,7 @@ def write_interactive_html_report(
         layFindings: "缺陷框",
         list: "列表",
         group: "按根因分组",
+        ibom: "手焊贴片 (iBOM)",
         all: "全部",
         fatal: "致命",
         error: "错误",
@@ -775,6 +854,7 @@ def write_interactive_html_report(
         layFindings: "Findings",
         list: "List",
         group: "Grouped",
+        ibom: "Solder iBOM",
         all: "All",
         fatal: "Fatal",
         error: "Error",
@@ -874,6 +954,7 @@ def write_interactive_html_report(
       setText("lbl-lay-findings", t.layFindings);
       setText("btn-view-list", t.list);
       setText("btn-view-group", t.group);
+      setText("btn-view-ibom", t.ibom);
       setText("pass-empty-state", t.passBanner);
       setText("inspector-empty", t.insEmpty);
       setText("lbl-ins-refs", t.refs);
@@ -1373,19 +1454,249 @@ def write_interactive_html_report(
       renderFindingsTable();
     }});
     document.getElementById("btn-view-list").addEventListener("click", () => {{
-      state.viewMode = "list";
-      listWrap.classList.toggle("hidden", !FINDINGS.length);
-      groupWrap.classList.add("hidden");
-      document.getElementById("btn-view-list").classList.add("active");
-      document.getElementById("btn-view-group").classList.remove("active");
+      setViewMode("list");
     }});
     document.getElementById("btn-view-group").addEventListener("click", () => {{
-      state.viewMode = "group";
-      listWrap.classList.add("hidden");
-      groupWrap.classList.toggle("hidden", !FINDINGS.length);
-      document.getElementById("btn-view-list").classList.remove("active");
-      document.getElementById("btn-view-group").classList.add("active");
+      setViewMode("group");
     }});
+    document.getElementById("btn-view-ibom").addEventListener("click", () => {{
+      setViewMode("ibom");
+    }});
+
+    const IBOM_GROUPS = Array.isArray(REPORT.ibom_groups) ? REPORT.ibom_groups : [];
+    const IBOM_STORAGE_KEY = "jlc_fab_verify_ibom_" + String(REPORT.project_id || "board") + "_" + String(REPORT.variant || "default");
+    const ibomState = {{ side: "all", search: "", selectedId: null, soldered: {{}} }};
+    try {{
+      const savedIbom = localStorage.getItem(IBOM_STORAGE_KEY);
+      if (savedIbom) {{
+        const parsedIbom = JSON.parse(savedIbom);
+        if (parsedIbom && typeof parsedIbom === "object") ibomState.soldered = parsedIbom;
+      }}
+    }} catch (_err) {{}}
+
+    function saveIbomState() {{
+      try {{ localStorage.setItem(IBOM_STORAGE_KEY, JSON.stringify(ibomState.soldered)); }} catch (_err) {{}}
+    }}
+
+    function clearIbomHighlights() {{
+      document.querySelectorAll("g.ibom-hl-layer").forEach((g) => {{ g.textContent = ""; }});
+    }}
+
+    function renderIbomHighlights(grp) {{
+      clearIbomHighlights();
+      if (!grp || !Array.isArray(grp.parts)) return;
+      const svgNs = "http://www.w3.org/2000/svg";
+      grp.parts.forEach((pt) => {{
+        const side = pt.side === "bottom" ? "bottom" : "top";
+        const svg = svgBySide[side];
+        const meta = (REPORT.svg_meta || {{}})[side];
+        if (!svg || !meta) return;
+        const hlLayer = svg.querySelector("g.ibom-hl-layer");
+        if (!hlLayer) return;
+        const b = Array.isArray(pt.bbox_mm) && pt.bbox_mm.length === 4
+          ? pt.bbox_mm
+          : [pt.x_mm - 0.8, pt.y_mm - 0.8, pt.x_mm + 0.8, pt.y_mm + 0.8];
+        const p0x = meta.margin_px + (b[0] - meta.x0_mm) * meta.scale;
+        const p0y = meta.margin_px + (meta.y1_mm - b[3]) * meta.scale;
+        const p1x = meta.margin_px + (b[2] - meta.x0_mm) * meta.scale;
+        const p1y = meta.margin_px + (meta.y1_mm - b[1]) * meta.scale;
+        const pad = 4;
+        const rect = document.createElementNS(svgNs, "rect");
+        rect.setAttribute("class", "ibom-hl-rect");
+        rect.setAttribute("x", String(p0x - pad));
+        rect.setAttribute("y", String(p0y - pad));
+        rect.setAttribute("width", String(Math.max(10, p1x - p0x + pad * 2)));
+        rect.setAttribute("height", String(Math.max(10, p1y - p0y + pad * 2)));
+        rect.setAttribute("rx", "3");
+        rect.setAttribute("fill", "#10b981");
+        rect.setAttribute("fill-opacity", "0.26");
+        rect.setAttribute("stroke", "#34d399");
+        rect.setAttribute("stroke-width", "2.8");
+        const label = document.createElementNS(svgNs, "text");
+        label.setAttribute("x", String(p0x - pad));
+        label.setAttribute("y", String(Math.max(12, p0y - pad - 3)));
+        label.setAttribute("fill", "#6ee7b7");
+        label.setAttribute("font-family", "monospace");
+        label.setAttribute("font-size", "11");
+        label.setAttribute("font-weight", "700");
+        label.textContent = String(pt.designator || "");
+        hlLayer.appendChild(rect);
+        hlLayer.appendChild(label);
+      }});
+    }}
+
+    function zoomSvgToPoint(side, xMm, yMm, spanMm) {{
+      const svg = svgBySide[side];
+      const meta = (REPORT.svg_meta || {{}})[side];
+      if (!svg || !meta) return;
+      if (state.sideMode !== side && state.sideMode !== "split") setSideMode(side);
+      const px = meta.margin_px + (xMm - meta.x0_mm) * meta.scale;
+      const py = meta.margin_px + (meta.y1_mm - yMm) * meta.scale;
+      const half = Math.max(40, (spanMm || 12) * meta.scale * 0.5);
+      const vw = half * 2;
+      const vh = vw * (meta.height_px / Math.max(meta.width_px, 1));
+      const vb = {{ x: px - vw * 0.5, y: py - vh * 0.5, w: vw, h: vh }};
+      state.viewBoxes[side] = vb;
+      svg.setAttribute("viewBox", vb.x + " " + vb.y + " " + vb.w + " " + vb.h);
+    }}
+
+    function renderIbomDetail(grp) {{
+      const bar = document.getElementById("ibom-detail-bar");
+      if (!bar) return;
+      bar.textContent = "";
+      if (!grp) {{
+        bar.classList.add("hidden");
+        return;
+      }}
+      bar.classList.remove("hidden");
+      const title = document.createElement("div");
+      title.style.fontWeight = "700";
+      title.textContent = (grp.side === "bottom" ? "底面" : "顶面") + " · " + grp.value + " · " + grp.footprint + (grp.lcsc_code ? (" · " + grp.lcsc_code) : "") + "（点击位号单颗聚焦）";
+      bar.appendChild(title);
+      const chips = document.createElement("div");
+      chips.className = "ibom-chips";
+      (grp.parts || []).forEach((pt) => {{
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "ibom-chip";
+        btn.textContent = pt.designator;
+        btn.addEventListener("click", (ev) => {{
+          ev.stopPropagation();
+          zoomSvgToPoint(pt.side === "bottom" ? "bottom" : "top", pt.x_mm, pt.y_mm, 14);
+        }});
+        chips.appendChild(btn);
+      }});
+      bar.appendChild(chips);
+    }}
+
+    function renderIbomTable() {{
+      const tbodyIbom = document.getElementById("ibom-tbody");
+      const fillEl = document.getElementById("ibom-progress-fill");
+      const lblEl = document.getElementById("ibom-progress-lbl");
+      if (!tbodyIbom) return;
+
+      let totalParts = 0;
+      let doneParts = 0;
+      IBOM_GROUPS.forEach((g) => {{
+        const cnt = (g.parts || []).length;
+        if (g.bom_status !== "dnp") {{
+          totalParts += cnt;
+          if (ibomState.soldered[g.group_id]) doneParts += cnt;
+        }}
+      }});
+      const pct = totalParts > 0 ? Math.round((doneParts / totalParts) * 100) : 0;
+      if (fillEl) fillEl.style.width = pct + "%";
+      if (lblEl) lblEl.textContent = "已焊 " + doneParts + " / " + totalParts + " 颗（" + pct + "%）";
+
+      const q = (ibomState.search || "").trim().toLowerCase();
+      const filtered = IBOM_GROUPS.filter((g) => {{
+        const isDone = Boolean(ibomState.soldered[g.group_id]);
+        if (ibomState.side === "top" && g.side !== "top") return false;
+        if (ibomState.side === "bottom" && g.side !== "bottom") return false;
+        if (ibomState.side === "todo" && isDone) return false;
+        if (ibomState.side === "done" && !isDone) return false;
+        if (q) {{
+          const hay = [g.value, g.footprint, g.lcsc_code, (g.parts || []).map((p) => p.designator).join(" ")].join(" ").toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }}
+        return true;
+      }});
+
+      tbodyIbom.textContent = "";
+      filtered.forEach((g) => {{
+        const isDone = Boolean(ibomState.soldered[g.group_id]);
+        const tr = document.createElement("tr");
+        tr.className = "ibom-row" + (g.group_id === ibomState.selectedId ? " selected" : "") + (isDone ? " soldered" : "");
+
+        const tdChk = document.createElement("td");
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = isDone;
+        cb.addEventListener("click", (ev) => ev.stopPropagation());
+        cb.addEventListener("change", () => {{
+          if (cb.checked) ibomState.soldered[g.group_id] = 1;
+          else delete ibomState.soldered[g.group_id];
+          saveIbomState();
+          renderIbomTable();
+        }});
+        tdChk.appendChild(cb);
+
+        const tdSide = document.createElement("td");
+        tdSide.textContent = g.side === "bottom" ? "底" : "顶";
+        const tdVal = document.createElement("td");
+        tdVal.textContent = g.value + (g.bom_status === "dnp" ? " (DNP)" : "");
+        const tdFp = document.createElement("td");
+        tdFp.textContent = g.footprint;
+        const tdLcsc = document.createElement("td");
+        tdLcsc.textContent = g.lcsc_code || "-";
+        const tdCnt = document.createElement("td");
+        tdCnt.textContent = String((g.parts || []).length);
+
+        tr.append(tdChk, tdSide, tdVal, tdFp, tdLcsc, tdCnt);
+        tr.addEventListener("click", () => {{
+          ibomState.selectedId = g.group_id;
+          if (state.sideMode !== g.side && state.sideMode !== "split") setSideMode(g.side);
+          renderIbomHighlights(g);
+          renderIbomDetail(g);
+          renderIbomTable();
+        }});
+        tbodyIbom.appendChild(tr);
+      }});
+    }}
+
+    function setViewMode(mode) {{
+      state.viewMode = mode;
+      const filterRow = document.getElementById("findings-filter-row");
+      const passBanner = document.getElementById("pass-empty-state");
+      const inspector = document.getElementById("inspector-panel");
+      const ibomWrap = document.getElementById("ibom-wrap");
+      document.getElementById("btn-view-list").classList.toggle("active", mode === "list");
+      document.getElementById("btn-view-group").classList.toggle("active", mode === "group");
+      document.getElementById("btn-view-ibom").classList.toggle("active", mode === "ibom");
+      if (mode === "ibom") {{
+        listWrap.classList.add("hidden");
+        groupWrap.classList.add("hidden");
+        if (filterRow) filterRow.classList.add("hidden");
+        if (passBanner) passBanner.classList.add("hidden");
+        if (inspector) inspector.classList.add("hidden");
+        if (ibomWrap) ibomWrap.classList.remove("hidden");
+        if (!ibomState.selectedId && IBOM_GROUPS.length) ibomState.selectedId = IBOM_GROUPS[0].group_id;
+        renderIbomTable();
+        const curGrp = IBOM_GROUPS.find((x) => x.group_id === ibomState.selectedId);
+        if (curGrp) {{ renderIbomHighlights(curGrp); renderIbomDetail(curGrp); }}
+      }} else {{
+        clearIbomHighlights();
+        if (ibomWrap) ibomWrap.classList.add("hidden");
+        if (filterRow) filterRow.classList.remove("hidden");
+        if (inspector) inspector.classList.remove("hidden");
+        if (passBanner) passBanner.classList.toggle("hidden", FINDINGS.length > 0);
+        listWrap.classList.toggle("hidden", mode !== "list" || FINDINGS.length === 0);
+        groupWrap.classList.toggle("hidden", mode !== "group" || FINDINGS.length === 0);
+      }}
+    }}
+
+    document.querySelectorAll(".ibom-side-pill").forEach((btn) => {{
+      btn.addEventListener("click", () => {{
+        ibomState.side = btn.getAttribute("data-ibom-side") || "all";
+        document.querySelectorAll(".ibom-side-pill").forEach((b) => b.classList.toggle("active", b === btn));
+        renderIbomTable();
+      }});
+    }});
+    const ibomSearchEl = document.getElementById("ibom-search");
+    if (ibomSearchEl) {{
+      ibomSearchEl.addEventListener("input", () => {{
+        ibomState.search = ibomSearchEl.value || "";
+        renderIbomTable();
+      }});
+    }}
+    const ibomResetBtn = document.getElementById("btn-ibom-reset");
+    if (ibomResetBtn) {{
+      ibomResetBtn.addEventListener("click", () => {{
+        ibomState.soldered = {{}};
+        saveIbomState();
+        renderIbomTable();
+      }});
+    }}
 
     document.getElementById("btn-test-bridge").addEventListener("click", testBridge);
     document.getElementById("btn-clear-eda").addEventListener("click", async () => {{

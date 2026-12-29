@@ -1,0 +1,430 @@
+"""Deterministic JLCPCB cost-saving tips & interactive BOM grouping helpers."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+import re
+from typing import Any
+
+_IGNORED_VALUES = {
+    "",
+    "-",
+    "--",
+    "n/a",
+    "na",
+    "none",
+    "null",
+    "dnp",
+    "nc",
+    "tbd",
+    "?",
+    "unknown",
+    "testpoint",
+    "tp",
+}
+
+_LCSC_RE = re.compile(r"^C\d{4,}$", re.IGNORECASE)
+_CAP_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(pf|nf|uf|µf|μf|mf|f)$", re.IGNORECASE)
+_RES_SUFFIX_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(mΩ|mohm|Ω|ohm|r|k|kΩ|kohm|m|mΩ|meg|g)?$", re.IGNORECASE)
+_RES_INLINE_RE = re.compile(r"^(\d+)([rRkKmM])(\d+)$")
+_FP_PREFIX_RE = re.compile(r"^(?:R|C|L|RES|CAP|IND)[-_]", re.IGNORECASE)
+_STD_PKG_RE = re.compile(r"(?:^|[^0-9])(0201|0402|0603|0805|1206|1210|2010|2512)(?:[^0-9]|$)")
+_TOL_RE = re.compile(r"\s*[±+\-]?\s*\d+(?:\.\d+)?%\s*")
+_VOLT_RE = re.compile(r"\s*\d+(?:\.\d+)?v\s*$", re.IGNORECASE)
+
+
+def _format_num(val: float) -> str:
+    txt = f"{val:.6f}".rstrip("0").rstrip(".")
+    return txt or "0"
+
+
+def normalize_package_key(raw_fp: str) -> str:
+    """Normalize package/footprint string so SMD passives group consistently."""
+    txt = str(raw_fp or "").strip().lower()
+    if not txt:
+        return ""
+    m = _STD_PKG_RE.search(txt)
+    if m:
+        return m.group(1)
+    txt = _FP_PREFIX_RE.sub("", txt)
+    txt = re.sub(r"[\s_\-]+", "_", txt)
+    return txt
+
+
+def normalize_component_value(raw_val: str, designator: str = "") -> str:
+    """Normalize passive values (e.g. 0.1uF == 100nF, 4k7 == 4.7k, 10kΩ == 10k)."""
+    txt = str(raw_val or "").strip()
+    if not txt:
+        return ""
+    # Remove common tolerance / trailing voltage tags for grouping passives
+    des_prefix = re.match(r"^[A-Za-z]+", str(designator or "").strip())
+    prefix = des_prefix.group(0).upper() if des_prefix else ""
+
+    cleaned = txt.replace("μ", "u").replace("µ", "u").replace("Ω", "Ω").strip()
+    cleaned_no_ws = re.sub(r"\s+", "", cleaned)
+    if cleaned_no_ws.lower() in _IGNORED_VALUES:
+        return ""
+
+    is_cap = prefix in {"C", "EC", "TC"}
+    is_res = prefix in {"R", "RN", "RP", "RV"}
+
+    if is_cap or _CAP_RE.match(cleaned_no_ws):
+        base = _TOL_RE.sub("", cleaned_no_ws)
+        base = _VOLT_RE.sub("", base)
+        m = _CAP_RE.match(base)
+        if m:
+            num = float(m.group(1))
+            unit = m.group(2).lower()
+            mult_pf = {"pf": 1.0, "nf": 1e3, "uf": 1e6, "mf": 1e9, "f": 1e12}.get(unit)
+            if mult_pf is not None and num > 0:
+                pf = num * mult_pf
+                if pf >= 1e6:
+                    return f"{_format_num(pf / 1e6)}uF"
+                if pf >= 1e3:
+                    return f"{_format_num(pf / 1e3)}nF"
+                return f"{_format_num(pf)}pF"
+
+    if is_res:
+        base = _TOL_RE.sub("", cleaned_no_ws)
+        m_inline = _RES_INLINE_RE.match(base)
+        if m_inline:
+            whole, unit, frac = m_inline.group(1), m_inline.group(2).upper(), m_inline.group(3)
+            num = float(f"{whole}.{frac}")
+            ohm = num * {"R": 1.0, "K": 1e3, "M": 1e6}[unit]
+        else:
+            m_suf = _RES_SUFFIX_RE.match(base)
+            if m_suf:
+                num = float(m_suf.group(1))
+                u = (m_suf.group(2) or "").lower()
+                if u in {"mω", "mohm"}:
+                    ohm = num * 1e-3
+                elif u in {"k", "kω", "kohm"}:
+                    ohm = num * 1e3
+                elif u in {"m", "meg"}:
+                    ohm = num * 1e6
+                elif u == "g":
+                    ohm = num * 1e9
+                else:
+                    ohm = num
+            else:
+                ohm = -1.0
+        if ohm > 0:
+            if ohm >= 1e6:
+                return f"{_format_num(ohm / 1e6)}M"
+            if ohm >= 1e3:
+                return f"{_format_num(ohm / 1e3)}k"
+            return f"{_format_num(ohm)}R"
+
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _extract_bom_value_map(bom_rows: list[Any] | None) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """Extract designator -> (value, footprint, lcsc_code) maps from parsed BomRow or dicts."""
+    val_map: dict[str, str] = {}
+    fp_map: dict[str, str] = {}
+    lcsc_map: dict[str, str] = {}
+    if not bom_rows:
+        return val_map, fp_map, lcsc_map
+    for row in bom_rows:
+        if isinstance(row, dict):
+            des = str(row.get("designator") or "").strip()
+            raw_val = str(row.get("value") or row.get("comment") or "").strip()
+            raw_fp = str(row.get("footprint") or "").strip()
+            raw_lcsc = str(row.get("lcsc_code") or "").strip()
+        else:
+            des = str(getattr(row, "designator", "") or "").strip()
+            raw_val = str(getattr(row, "value", "") or getattr(row, "comment", "") or "").strip()
+            raw_fp = str(getattr(row, "footprint", "") or "").strip()
+            raw_lcsc = str(getattr(row, "lcsc_code", "") or "").strip()
+        if not des:
+            continue
+        if raw_val and des not in val_map:
+            val_map[des] = raw_val
+        if raw_fp and des not in fp_map:
+            fp_map[des] = raw_fp
+        if raw_lcsc and des not in lcsc_map:
+            lcsc_map[des] = raw_lcsc
+    return val_map, fp_map, lcsc_map
+
+
+def _board_dims_from_truth(design_truth: dict[str, Any]) -> tuple[float, float] | None:
+    outline_pts = design_truth.get("board_outline_mm") or []
+    xs = [float(p[0]) for p in outline_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+    ys = [float(p[1]) for p in outline_pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+    if not xs or not ys:
+        return None
+    return (max(xs) - min(xs), max(ys) - min(ys))
+
+
+def analyze_order_cost_tips(
+    design_truth: dict[str, Any],
+    bom_rows: list[Any] | None = None,
+) -> dict[str, Any]:
+    """Return deterministic JLCPCB pre-order cost-saving tips and duplicate-spec groups."""
+    meta = design_truth.get("meta") if isinstance(design_truth.get("meta"), dict) else {}
+    layer_count = int(meta.get("layer_count") or 2)
+    dims = _board_dims_from_truth(design_truth)
+    comps = [c for c in (design_truth.get("components") or []) if isinstance(c, dict)]
+    in_bom = [c for c in comps if str(c.get("bom_status") or "") == "in_bom"]
+    pads = [p for p in (design_truth.get("pads") or []) if isinstance(p, dict)]
+    vias = [v for v in (design_truth.get("vias") or []) if isinstance(v, dict)]
+
+    val_map, fp_map, lcsc_map = _extract_bom_value_map(bom_rows)
+    tips: list[dict[str, str]] = []
+
+    # 1. Free-proto near-miss size check
+    near_miss_free_proto = False
+    free_proto_excess_mm: dict[str, float] | None = None
+    if dims is not None:
+        w, h = dims
+        if layer_count <= 4 and (w > 100.0 or h > 100.0) and w <= 105.0 and h <= 105.0:
+            near_miss_free_proto = True
+            dx = round(max(0.0, w - 100.0), 2)
+            dy = round(max(0.0, h - 100.0), 2)
+            free_proto_excess_mm = {"limit_mm": 100.0, "dx_mm": dx, "dy_mm": dy}
+            excess_parts = []
+            if dx > 0:
+                excess_parts.append(f"宽超 {dx:g}mm")
+            if dy > 0:
+                excess_parts.append(f"高超 {dy:g}mm")
+            tips.append(
+                {
+                    "code": "FREE_PROTO_NEAR_MISS",
+                    "severity": "warn",
+                    "title": "免费打样券卡线（1–4L 100×100mm）",
+                    "detail": f"当前板框 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），略微收窄即可享受 1–4 层免费打样尺寸。",
+                }
+            )
+        elif layer_count == 6 and (w > 50.0 or h > 50.0) and w <= 55.0 and h <= 55.0:
+            near_miss_free_proto = True
+            dx = round(max(0.0, w - 50.0), 2)
+            dy = round(max(0.0, h - 50.0), 2)
+            free_proto_excess_mm = {"limit_mm": 50.0, "dx_mm": dx, "dy_mm": dy}
+            excess_parts = []
+            if dx > 0:
+                excess_parts.append(f"宽超 {dx:g}mm")
+            if dy > 0:
+                excess_parts.append(f"高超 {dy:g}mm")
+            tips.append(
+                {
+                    "code": "FREE_PROTO_NEAR_MISS_6L",
+                    "severity": "warn",
+                    "title": "6 层沉金免费券卡线（50×50mm）",
+                    "detail": f"当前板框 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），略微收窄至 ≤50×50mm 可免 6 层沉金打样费。",
+                }
+            )
+
+    # 2. Same value + same package with multiple distinct LCSC codes (extra feeder swap fees)
+    spec_buckets: dict[tuple[str, str, str], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    missing_lcsc_des: list[str] = []
+    for comp in in_bom:
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        lcsc = str(lcsc_map.get(des) or comp.get("lcsc_code") or "").strip().upper()
+        if not lcsc:
+            missing_lcsc_des.append(des)
+        elif not _LCSC_RE.match(lcsc):
+            continue
+        raw_val = val_map.get(des) or str(comp.get("value") or "")
+        raw_fp = fp_map.get(des) or str(comp.get("footprint_norm") or "")
+        des_pref_m = re.match(r"^[A-Za-z]+", des)
+        des_pref = des_pref_m.group(0).upper() if des_pref_m else ""
+        # Group passives (R/C/L) by normalized spec + package to avoid false positives on ICs/connectors
+        if des_pref not in {"R", "C", "L"}:
+            continue
+        val_norm = normalize_component_value(raw_val, des)
+        pkg_norm = normalize_package_key(raw_fp)
+        if not val_norm or not pkg_norm or not lcsc:
+            continue
+        spec_buckets[(des_pref, pkg_norm, val_norm)][lcsc].append(des)
+
+    duplicate_spec_groups: list[dict[str, Any]] = []
+    total_extra_feeders = 0
+    for (des_pref, pkg_norm, val_norm), by_lcsc in sorted(spec_buckets.items()):
+        if len(by_lcsc) < 2:
+            continue
+        extra_cnt = len(by_lcsc) - 1
+        total_extra_feeders += extra_cnt
+        codes_summary = [
+            {"lcsc_code": code, "designators": sorted(dess), "count": len(dess)}
+            for code, dess in sorted(by_lcsc.items())
+        ]
+        duplicate_spec_groups.append(
+            {
+                "prefix": des_pref,
+                "package": pkg_norm,
+                "value": val_norm,
+                "distinct_lcsc_count": len(by_lcsc),
+                "extra_feeder_count": extra_cnt,
+                "codes": codes_summary,
+            }
+        )
+
+    if duplicate_spec_groups:
+        sample = duplicate_spec_groups[0]
+        sample_codes = " / ".join(c["lcsc_code"] for c in sample["codes"][:3])
+        tips.append(
+            {
+                "code": "DUPLICATE_SPEC_MULTI_LCSC",
+                "severity": "warn",
+                "title": f"发现 {len(duplicate_spec_groups)} 组同值同封装多料号（可少交 {total_extra_feeders} 次换料费）",
+                "detail": (
+                    f"如 {sample['package']} {sample['value']} 同时使用了 {sample_codes}，"
+                    "建议统一为一个基础库料号以降低 SMT 换料与编带费。"
+                ),
+            }
+        )
+
+    # 3. Double-sided minor-side SMT alert
+    smd_comp_keys = {
+        str(p.get("component_key"))
+        for p in pads
+        if p.get("component_key") and float(p.get("hole_diameter_mm") or 0.0) == 0.0
+    }
+    if pads:
+        smd_top = [c for c in in_bom if str(c.get("side") or "") == "top" and str(c.get("component_key") or "") in smd_comp_keys]
+        smd_bot = [c for c in in_bom if str(c.get("side") or "") == "bottom" and str(c.get("component_key") or "") in smd_comp_keys]
+    else:
+        smd_top = [c for c in in_bom if str(c.get("side") or "") == "top"]
+        smd_bot = [c for c in in_bom if str(c.get("side") or "") == "bottom"]
+    if smd_top and smd_bot and min(len(smd_top), len(smd_bot)) <= 5:
+        minor_zh = "底面" if len(smd_bot) <= len(smd_top) else "顶面"
+        minor_comps = smd_bot if len(smd_bot) <= len(smd_top) else smd_top
+        sample_des = ", ".join(sorted(str(c.get("designator") or "") for c in minor_comps if c.get("designator"))[:4])
+        tips.append(
+            {
+                "code": "DOUBLE_SIDE_MINOR_SMT",
+                "severity": "warn",
+                "title": f"双面贴片：{minor_zh}仅 {len(minor_comps)} 颗 SMD",
+                "detail": f"位号（{sample_des}）若挪至另一面，可省一整面 SMT 开机与钢网费用。",
+            }
+        )
+
+    # 4. Small via/drill tier surcharge warning (< 0.30mm on 1-2L or < 0.20mm on 4L+)
+    hole_diams = [float(p.get("hole_diameter_mm") or 0.0) for p in pads if float(p.get("hole_diameter_mm") or 0.0) > 0.0]
+    hole_diams.extend(float(v.get("hole_diameter_mm") or 0.0) for v in vias if float(v.get("hole_diameter_mm") or 0.0) > 0.0)
+    if hole_diams:
+        min_d = min(hole_diams)
+        if layer_count <= 2 and min_d < 0.30:
+            tips.append(
+                {
+                    "code": "SMALL_DRILL_TIER_2L",
+                    "severity": "info",
+                    "title": f"双层板含小孔径（最小 {min_d:.2f}mm）",
+                    "detail": "嘉立创 1–2 层板 ≤0.20mm 或特定小孔可能触发工艺加价，常规过孔建议 ≥0.30mm。",
+                }
+            )
+        elif layer_count >= 4 and min_d < 0.20:
+            tips.append(
+                {
+                    "code": "SMALL_DRILL_TIER_ML",
+                    "severity": "info",
+                    "title": f"多层板含超小孔径（最小 {min_d:.2f}mm）",
+                    "detail": "多层板 <0.20mm 过孔可能增加打样/批量费用，非 BGA 密集区建议 ≥0.20mm。",
+                }
+            )
+
+    # 5. Missing LCSC codes summary
+    if missing_lcsc_des:
+        sample_miss = ", ".join(sorted(missing_lcsc_des)[:5])
+        tips.append(
+            {
+                "code": "MISSING_LCSC_PARTS",
+                "severity": "info",
+                "title": f"{len(missing_lcsc_des)} 颗 BOM 器件缺少立创编号",
+                "detail": f"如 {sample_miss}；若需要嘉立创 SMT 贴片，请在下单前补全 Cxxxx 编号。",
+            }
+        )
+
+    return {
+        "near_miss_free_proto": near_miss_free_proto,
+        "free_proto_excess_mm": free_proto_excess_mm,
+        "duplicate_spec_groups": duplicate_spec_groups,
+        "extra_feeder_count": total_extra_feeders,
+        "missing_lcsc_count": len(missing_lcsc_des),
+        "tips": tips,
+    }
+
+
+def build_interactive_bom_groups(
+    design_truth: dict[str, Any],
+    bom_rows: list[Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Build compact interactive hand-solder (iBOM) groups from truth + BOM rows."""
+    val_map, fp_map, lcsc_map = _extract_bom_value_map(bom_rows)
+    pads_by_comp: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for pad in design_truth.get("pads") or []:
+        ck = pad.get("component_key")
+        if ck:
+            pads_by_comp[str(ck)].append(pad)
+
+    buckets: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    for comp in sorted(
+        (c for c in (design_truth.get("components") or []) if isinstance(c, dict)),
+        key=lambda c: str(c.get("designator") or ""),
+    ):
+        bom_status = str(comp.get("bom_status") or "unknown")
+        if bom_status == "non_bom_mechanical":
+            continue
+        des = str(comp.get("designator") or "").strip()
+        if not des:
+            continue
+        side = str(comp.get("side") or "top")
+        if side not in {"top", "bottom"}:
+            side = "top"
+        raw_val = val_map.get(des) or str(comp.get("value") or "")
+        raw_fp = fp_map.get(des) or str(comp.get("footprint_norm") or "")
+        lcsc = str(lcsc_map.get(des) or comp.get("lcsc_code") or "").strip().upper()
+        value_disp = raw_val.strip() or "-"
+        fp_disp = raw_fp.strip() or "-"
+        group_key = (
+            side,
+            "dnp" if bom_status == "dnp" else "in_bom",
+            normalize_component_value(raw_val, des) or value_disp.lower(),
+            normalize_package_key(raw_fp) or fp_disp.lower(),
+            lcsc,
+        )
+        if group_key not in buckets:
+            gid = f"ibom_{len(buckets) + 1}"
+            buckets[group_key] = {
+                "group_id": gid,
+                "side": side,
+                "bom_status": "dnp" if bom_status == "dnp" else "in_bom",
+                "value": value_disp,
+                "footprint": fp_disp,
+                "lcsc_code": lcsc,
+                "parts": [],
+            }
+        cx = round(float(comp.get("x_mm") or 0.0), 3)
+        cy = round(float(comp.get("y_mm") or 0.0), 3)
+        cpads = pads_by_comp.get(str(comp.get("component_key") or ""), [])
+        if cpads:
+            xs = [float(p.get("x_mm") or cx) for p in cpads]
+            ys = [float(p.get("y_mm") or cy) for p in cpads]
+            hw = max(0.45, max(float(p.get("width_mm") or 0.4) for p in cpads) * 0.5)
+            hh = max(0.45, max(float(p.get("height_mm") or 0.4) for p in cpads) * 0.5)
+            bbox = [round(min(xs) - hw, 3), round(min(ys) - hh, 3), round(max(xs) + hw, 3), round(max(ys) + hh, 3)]
+        else:
+            bbox = [round(cx - 0.8, 3), round(cy - 0.8, 3), round(cx + 0.8, 3), round(cy + 0.8, 3)]
+        buckets[group_key]["parts"].append(
+            {
+                "designator": des,
+                "x_mm": cx,
+                "y_mm": cy,
+                "bbox_mm": bbox,
+                "side": side,
+            }
+        )
+
+    groups = list(buckets.values())
+    groups.sort(
+        key=lambda g: (
+            0 if g["bom_status"] == "in_bom" else 1,
+            0 if g["side"] == "top" else 1,
+            -len(g["parts"]),
+            str(g["value"]).lower(),
+            str(g["footprint"]).lower(),
+        )
+    )
+    return groups

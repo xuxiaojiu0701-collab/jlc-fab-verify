@@ -37,6 +37,7 @@ from PIL import Image, ImageDraw
 from . import __version__
 from ._resources import resolve_bundled_path
 from .agent_report import build_remediation_playbook, classify_finding_root_cause, compare_agent_reports
+from .cost_optimizer import analyze_order_cost_tips
 from .enig_badge import (
     GITHUB_REPO_URL,
     BadgeAlreadySealedError,
@@ -574,13 +575,24 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
     components_summary: dict[str, Any] | None = None
     pads_and_drills: dict[str, Any] | None = None
     fab_files: dict[str, Any] | None = None
+    cost_tips: dict[str, Any] | None = None
 
     if report_dir is not None:
+        tips_path = Path(report_dir) / "order_cost_tips.json"
+        if tips_path.is_file():
+            try:
+                loaded_tips = json.loads(tips_path.read_text(encoding="utf-8"))
+                if isinstance(loaded_tips, dict):
+                    cost_tips = loaded_tips
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                pass
         dt_path = Path(report_dir) / "design_truth.json"
         if dt_path.is_file():
             try:
                 dt = json.loads(dt_path.read_text(encoding="utf-8"))
                 if isinstance(dt, dict):
+                    if cost_tips is None:
+                        cost_tips = analyze_order_cost_tips(dt)
                     meta = dt.get("meta") if isinstance(dt.get("meta"), dict) else {}
                     if isinstance(meta.get("layer_count"), int):
                         layer_count = int(meta["layer_count"])
@@ -789,6 +801,7 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
         "pads_and_drills": pads_and_drills,
         "fab_files": fab_files,
         "checks_matrix": checks_matrix,
+        "cost_tips": cost_tips,
     }
 
 
