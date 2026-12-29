@@ -30,6 +30,7 @@ out/
 tmp_out/
 spike_out/
 demo_showcase/
+_site/
 .cache/
 *.tmp
 

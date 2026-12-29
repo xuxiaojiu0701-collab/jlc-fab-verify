@@ -7,7 +7,7 @@
 [![JLCEDA Marketplace](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%E6%89%A9%E5%B1%95%E5%B9%BF%E5%9C%BA-FabVerify%20%E5%B7%B2%E4%B8%8A%E6%9E%B6-00b894)](https://jlc-ext.com/item/luciferc/fab-verify-inspector)
 ![Track](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%20AI%E7%94%9F%E6%80%81%E7%83%AD%E8%BA%AB%E8%B5%9B-%E5%B7%A5%E5%85%B7%E7%94%9F%E6%80%81%E8%B5%9B%E9%81%93-red)
 
-> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 参赛赛道：工具生态赛道 ｜ 开源协议：MIT License ｜ [嘉立创 EDA 扩展广场（已上架）](https://jlc-ext.com/item/luciferc/fab-verify-inspector) ｜ [完整量化评测报告](docs/EVALUATION_REPORT.md)
+> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 参赛赛道：工具生态赛道 ｜ 开源协议：MIT License ｜ [🌐 在线交互展台（免安装直接体验）](https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/) ｜ [嘉立创 EDA 扩展广场（已上架）](https://jlc-ext.com/item/luciferc/fab-verify-inspector) ｜ [完整量化评测报告](docs/EVALUATION_REPORT.md)
 
 `jlc-fab-verify` 是一款面向嘉立创 EDA 专业版（`.eprj3`）的**纯只读、零 GUI 依赖、100% 确定性**跨源生产包一致性核验引擎。它直接以 `.eprj3` 源工程（`.epcb2` / `.esch2` / `.evar`）为设计意图真值，对导出的 Gerber RS-274X、Excellon 钻孔（含 `G85` 槽孔与负片内电层）、钢网开孔、BOM `.xlsx` 与 UTF-16 CPL 进行反向几何提取、反作弊刚体配准与 1-bit 无抗锯齿光栅连通域重建，在打样与 SMT 贴片下单前拦截致命交付错漏，并通过单文件交互式 `report.html`、EasyEDA Pro 原生扩展（`.eext` + `jlc-verify-bridge`）与原生 MCP Server（`jlc-verify-mcp`）打通人工复检与 AI Agent 闭环修复。
 
@@ -28,6 +28,34 @@
 | **仅查看别人导出的 JSON 报告需要 `.exe` 吗？** | **不需要**。点击顶部菜单 **「导入校验报告 JSON...」** 即可纯离线在画布高亮定位缺陷。 |
 
 > 开发者 / CLI / MCP / CI 自动化接入方式详见下文 [快速开始](#快速开始)。
+
+---
+
+## 🤖 给 AI 智能体的一键安装与使用指令（Copy & Paste for AI）
+
+不想自己折腾环境或一步步看文档？**直接复制下面对应的一段话发给你的 AI**（Claude Code / Codex / Cursor / Antigravity / Gemini CLI，或豆包 / DeepSeek / ChatGPT / Kimi）：
+
+- **如果你有 AI 编程助手（自动克隆、装 CLI、挂载 MCP、跑冒烟自检）**：
+
+```text
+请先阅读 https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/blob/main/AGENTS.md（同时参考 skills/jlc-fab-verify/SKILL.md 和 docs/MCP_AND_SKILL_GUIDE.md），帮我以只读方式安装并接入 jlc-fab-verify：
+1. 检查 Python 3.10+ 和 Git（若我不想装 Python，请改按 AGENTS.md 路径 A 带我安装嘉立创插件 + jlc-verify-bridge.exe）。
+2. 克隆仓库执行 pip install -e .，把 jlc-verify-mcp 挂载到我当前使用的 AI 客户端 MCP 中。
+3. 严禁修改我的 .eprj3 源工程和生产包目录，报告输出到独立目录；排查时优先用 verify_fab_package（overlay_format="none"）。
+4. 用 examples/board_b_4layer 跑一次冒烟验证，确认返回 PASS（退出码 0），完成后告诉我以后如何发路径给你核验。
+```
+
+- **如果你不想装 Python（纯硬件工程师，让 AI 手把手带你用 `.eext` + `.exe`）**：
+
+```text
+请先阅读 https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/blob/main/extensions/easyeda-pro/README.md 和 AGENTS.md 的「路径 A」，用最通俗的中文一步步带我在嘉立创 EDA 专业版安装并运行「FabVerify 制造验证助手」+ 下载启动 jlc-verify-bridge.exe（务必提醒我勾选「显示在顶部菜单」和「允许外部交互」）；遇到 HTTP 500 或任何报错时，帮我按白话定位原因。
+```
+
+- **装好后，每次打样前直接发给 AI（验厂 + 复验闭环）**：
+
+```text
+请用 jlc-fab-verify 只读核验我的打样包：工程路径=<.eprj3目录>，生产包=<zip或目录>，变体=<default或.evar变体名>。按根因分组列出阻断项、位号、网络、mm 坐标和嘉立创 EDA 修改位置；我修完重新导出后，再用 compare_verification_runs 对比确认 RESOLVED 且 0 新增回归。
+```
 
 ---
 
@@ -91,7 +119,7 @@ flowchart LR
 
 - **交互式离线 `report.html` 工作台**（[html_report.py](src/jlc_fab_verify/html_report.py)）：零外部 CDN、单文件双击即开；Top/Bottom/Split 以及多层板动态 **`Inner1..InnerN` 内电层** SVG 交互视口内嵌对齐的 1-bit Gerber 铜皮叠图、**中英文一键切换**（默认中文并呈现白话解释）、回环模式 **黑油沉金 ENIG 主题实时同步**、滚轮缩放/拖拽平移、`(mm | mil)` 实时坐标读取、分层显隐（含 `Copper`）、按严重度/检查项/图层/根因聚类过滤、内嵌 Base64 证据图灯箱，并支持一键生成定位脚本与客户端 `.eext` / Gateway 联动跳转。
 - **EasyEDA Pro 客户端三模式联动**（[eda_bridge.py](src/jlc_fab_verify/eda_bridge.py)、[extensions/easyeda-pro/](extensions/easyeda-pro/README.md)、[扩展广场直达](https://jlc-ext.com/item/luciferc/fab-verify-inspector)）：
-  - **Mode A — 离线只读 JSON 核查**：零本地服务，在 EasyEDA Pro 扩展广场搜索 **FabVerify 制造验证助手** 或导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.4.0`），直接载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
+  - **Mode A — 离线只读 JSON 核查**：零本地服务，在 EasyEDA Pro 扩展广场搜索 **FabVerify 制造验证助手** 或导入 `extensions/easyeda-pro/jlc-fab-verify-inspector.eext`（`v0.4.1`），直接载入 `verify_findings.json` / `agent_report.json` 并一键只读高亮/聚焦 PCB 器件、焊盘与网络。
   - **Mode B — 客户端一键实检、《出厂签收体检单》与 `.evar` 变体校对**：搭配本地免 Python 单文件 `jlc-verify-bridge.exe`（Windows 双击无黑框弹出独立深色桌面小窗并常驻右下角系统托盘，默认 `http://127.0.0.1:49635/`，遇 Windows 系统保留端口冲突自动切换备用端口 `39635 / 29635 / 19635 / 49636 / 49637`，扩展与 MCP 自动探测发现），在 EasyEDA Pro 顶部菜单点击 **FabVerify → 一键导出并校验当前 PCB** 即刻生成《出厂签收体检单》（板框尺寸与免费打样分档提示——含 `1–4L ≤100×100mm` 与 `6L沉金 ≤50×50mm`、BOM/CPL/DNP 对账、双面少量贴片省钱提示、缺立创编号与最小钻孔/环宽指标、对比上次校验闭环进度条、7 维核验灯条含 `net_open`/`net_short`），并可一键在浏览器打开多层交互叠图 `report.html`。
   - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` 双向闭环**：AI 编程助手调用 `jlc-verify-mcp` 时自动同步结果到活跃网桥，`locate_finding_in_easyeda` 优先经由已连接的 `.eext` 实时高亮居中画布（离线时回退至 `Run API Gateway` 或确定性只读 JS）。
   - **可选彩蛋 — ENIG-1K 黑油沉金创世铭牌**：前 1,000 位 GitHub Star 支持者可在桌面伴侣或面板自愿铸造唯一编号纪念铭牌（支持导出 PNG），解锁三端同步的哑光黑油 + 24K 沉金外观；不点 Star 全部功能照常 100% 免费离线使用。
@@ -303,6 +331,7 @@ PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase
 jlc-fab-verify/
 ├── .github/workflows/fab-verify.yml          # 无头 Linux CI 全量门禁 + Windows 打包工作流
 ├── .env.example                              # 零密钥多模型评测环境变量模板（复制为 .env 使用）
+├── AGENTS.md                                 # 给 AI 智能体的安装、MCP 挂载与 5 步核验指南
 ├── benchmarks/                               # 多模型兼容性 5 任务标准评测与 17 项厂商注册表
 ├── config/
 │   ├── layer_patterns.yaml                   # Gerber X2 / 嘉立创 / Protel 层识别规则
@@ -320,6 +349,7 @@ jlc-fab-verify/
 │   ├── bridge_exe_entry.py                   # PyInstaller 单文件网桥入口
 │   ├── build_bridge_exe.py                   # 构建 jlc-verify-bridge.exe + Release Zip + 冒烟测试
 │   ├── build_eext.py                         # 确定性打包 jlc-fab-verify-inspector.eext
+│   ├── build_pages_site.py                   # 生成 GitHub Pages 在线交互展台（_site/）
 │   ├── generate_readme_assets.py             # 只读生成 README 展示 PNG 证据图
 │   ├── run_demo_showcase.py                  # 一键运行 5 场景演示套并生成离线 index.html 总控台
 │   └── spike/                                # Phase 0 技术探针脚本

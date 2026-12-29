@@ -2,6 +2,7 @@
 
 > **以工程设计意图为绝对真值的全链路只读“出厂签收质检员”**：一键比对当前 PCB 或外部导出的 **Gerber + Excellon 钻孔 + BOM + 坐标文件（CPL）** 与原工程设计意图之间的制造等价性偏差，**每次校验均生成可视化《出厂签收体检单》与 7 维核验灯条**，支持一键打开多层交互铜皮叠图（`report.html`）、画布标红定位缺陷区域与 AI Agent（MCP）双向实时联动。
 
+- **在线交互展台（免安装先体验）**：https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/
 - **官方扩展广场**：https://jlc-ext.com/item/luciferc/fab-verify-inspector
 - **GitHub 开源仓库**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify
 - **免 Python 本地引擎下载（必下 · Releases）**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest
@@ -30,6 +31,16 @@
 | **双击 `.exe` 后怎么确认它在运行？** | 首次双击会弹出深色状态小窗；关闭小窗后在 Windows 右下角任务栏托盘找到 **FabVerify 盾牌图标**（右键可重新打开状态页、`report.html`、复制地址或退出）。 |
 | **Windows 提示端口冲突（`WSAEACCES 10013`）？** | `v0.4.0+` 已支持自动避让（`49635 → 39635 / 29635 / 19635 / 49636 / 49637`），WSL2 / Docker / Hyper-V 保留端口会自动切换，扩展也会自动发现。 |
 | **不想下载 `.exe` 能用吗？** | 仅查看别人或 CI 导出的 `verify_findings.json` / `agent_report.json` 时**无需 `.exe`**，点击菜单「导入校验报告 JSON...」即可离线画布高亮定位；但「一键实检当前 PCB」与「外部生产包校验」需要本地 `.exe` 引擎。 |
+
+### 🤖 不想自己看教程？复制这段话发给你的 AI 带你装
+
+直接复制下面这段话发给豆包 / DeepSeek / ChatGPT / Kimi（或 Claude Code / Codex / Cursor）：
+
+```text
+请先阅读 https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/blob/main/extensions/easyeda-pro/README.md 和 AGENTS.md，用最通俗的中文一步步带我在嘉立创 EDA 专业版安装并运行「FabVerify 制造验证助手」（不需要装 Python）：提醒我勾选「显示在顶部菜单」和「允许外部交互」，从 Releases 最新版下载并双击运行 jlc-verify-bridge.exe（关闭小窗后常驻右下角托盘盾牌图标，100% 本地离线不上传工程）。如果我遇到 HTTP 500 或任何报错，请结合截图帮我排查。
+```
+
+> 开发者 / AI 编程助手也可直接读取仓库根目录 [`AGENTS.md`](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/blob/main/AGENTS.md) 一键安装 CLI 与 MCP Server（`jlc-verify-mcp`）。
 
 ---
 
