@@ -1377,13 +1377,18 @@ var edaEsbuildExportName = (() => {
         _readCompAttr(c, 'Comment') ||
         ''
       ).trim();
-      const lcsc = String(
+      const explicitSupplierPart = String(
         _readCompAttr(c, 'Supplier Part') ||
-        _readCompAttr(c, 'LCSC Part Name') ||
+        _readCompAttr(c, 'Supplier Part Number') ||
         _readCompAttr(c, 'LCSC') ||
-        _getVal(c, 'getState_SupplierId', ['supplierId', 'lcsc']) ||
+        _readCompAttr(c, 'LCSC Part') ||
         ''
       ).trim().toUpperCase();
+      const rawSupplierId = String(
+        _getVal(c, 'getState_SupplierId', ['supplierId', 'lcsc']) || ''
+      ).trim().toUpperCase();
+      const lcsc = explicitSupplierPart || (lcscRe.test(rawSupplierId) ? rawSupplierId : '');
+      const isIgnoredVendorText = /^(lcsc|立创|立创商城|-|n\/a|none)$/i.test(explicitSupplierPart);
       const addIntoBomRaw = _readCompAttr(c, 'Add into BOM');
       const isDnp = /^(no|false|0|否)$/i.test(addIntoBomRaw);
 
@@ -1397,15 +1402,15 @@ var edaEsbuildExportName = (() => {
       seenDes.get(des).push({ pid, xMm, yMm, side });
 
       if (!isDnp) {
-        if (!lcsc) {
+        if (!lcsc || isIgnoredVendorText) {
           missingLcscDes.push(des);
-        } else if (!lcscRe.test(lcsc)) {
+        } else if (explicitSupplierPart && !lcscRe.test(explicitSupplierPart)) {
           pushFinding(
             'warn', 'bom_cpl', 'BOM_LCSC_FORMAT_INVALID', side, [des], pid ? [pid] : [], xMm, yMm,
             'Valid LCSC code matching Cxxxx',
-            'Invalid Supplier Part: ' + lcsc,
+            'Invalid Supplier Part: ' + explicitSupplierPart,
             '立创料号格式异常（' + des + '）',
-            '当前器件填入的立创编号「' + lcsc + '」不符合 C+数字 格式。',
+            '当前器件填入的立创编号「' + explicitSupplierPart + '」不符合 C+数字 格式。',
             '导出 BOM 到嘉立创 SMT 配单时可能无法自动匹配现货。',
             ['选中该器件，在右侧属性「Supplier Part」重新填写正确的立创 Cxxxx 编号。']
           );
@@ -1484,25 +1489,55 @@ var edaEsbuildExportName = (() => {
     try {
       if (eda.pcb_Layer && typeof eda.pcb_Layer.getAllLayers === 'function') {
         const layers = await eda.pcb_Layer.getAllLayers();
-        if (Array.isArray(layers)) {
-          let sigCnt = 0;
+        if (Array.isArray(layers) && layers.length > 0) {
+          const hasActiveFlag = layers.some((lay) =>
+            lay && (
+              (lay.layerStatus !== undefined && lay.layerStatus !== null) ||
+              (lay.use !== undefined && lay.use !== null) ||
+              (lay.isUsing !== undefined && lay.isUsing !== null) ||
+              (lay.enabled !== undefined && lay.enabled !== null)
+            )
+          );
+          const isLayerActive = (lay) => {
+            if (!hasActiveFlag) return true;
+            if (lay.use !== undefined && lay.use !== null) return Boolean(lay.use);
+            if (lay.isUsing !== undefined && lay.isUsing !== null) return Boolean(lay.isUsing);
+            if (lay.enabled !== undefined && lay.enabled !== null) return Boolean(lay.enabled);
+            const st = lay.layerStatus;
+            if (typeof st === 'boolean') return st;
+            const stNum = Number(st);
+            if (Number.isFinite(stNum)) return stNum === 1;
+            const stStr = String(st || '').trim().toLowerCase();
+            return stStr === '1' || stStr === 'use' || stStr === 'enabled' || stStr === 'active' || stStr === 'show';
+          };
+          const copperIds = new Set();
           for (const lay of layers) {
-            const name = String((lay && (lay.name || lay.layerName)) || '').toLowerCase();
-            const ltype = String((lay && (lay.type || lay.layerType)) || '').toLowerCase();
-            const idNum = Number(lay && lay.id);
+            if (!lay || !isLayerActive(lay)) continue;
+            const name = String(lay.name || lay.layerName || '').trim().toLowerCase();
+            const ltype = String(lay.type || lay.layerType || '').trim().toLowerCase();
+            const idNum = Number(lay.id !== undefined ? lay.id : lay.layerId);
             if (
+              name.includes('silk') || name.includes('mask') || name.includes('paste') ||
+              name.includes('outline') || name.includes('mech') || name.includes('drill') ||
+              name.includes('doc') || name.includes('assembly') || name.includes('丝印') ||
+              name.includes('阻焊') || name.includes('钢网') || name.includes('锡膏') ||
+              name.includes('板框') || name.includes('装配') || name.includes('机械')
+            ) {
+              continue;
+            }
+            const isCopper =
               ltype.includes('signal') ||
               ltype.includes('copper') ||
               ltype.includes('plane') ||
-              /^(top|bottom|inner\s*\d+|l\d+)$/.test(name) ||
-              (Number.isFinite(idNum) && (idNum === 1 || idNum === 2 || (idNum >= 15 && idNum <= 52)))
-            ) {
-              if (!name.includes('silk') && !name.includes('mask') && !name.includes('paste')) {
-                sigCnt += 1;
-              }
+              /^(top|bottom|inner\s*\d*|l\d+)(?:layer)?$/i.test(name) ||
+              (Number.isFinite(idNum) && (idNum === 1 || idNum === 2 || (idNum >= 15 && idNum <= 46)));
+            if (isCopper) {
+              copperIds.add(Number.isFinite(idNum) ? ('id:' + idNum) : ('name:' + name));
             }
           }
-          if (sigCnt >= 1 && sigCnt <= 32) detectedLayerCount = sigCnt;
+          if (copperIds.size >= 1 && copperIds.size <= 32) {
+            detectedLayerCount = copperIds.size;
+          }
         }
       }
     } catch (_err) {
@@ -1515,54 +1550,157 @@ var edaEsbuildExportName = (() => {
     let quickFreeTier = null;
     let quickFreeHintZh = null;
     try {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      let foundOutline = false;
+      const extendBbox = (x, y) => {
+        const xn = Number(x);
+        const yn = Number(y);
+        if (Number.isFinite(xn) && Number.isFinite(yn)) {
+          minX = Math.min(minX, xn);
+          maxX = Math.max(maxX, xn);
+          minY = Math.min(minY, yn);
+          maxY = Math.max(maxY, yn);
+          foundOutline = true;
+        }
+      };
+      const isOutlineLayer = (rawLayer) => {
+        const lid = Number(rawLayer);
+        if (Number.isFinite(lid) && lid === 11) return true;
+        const lname = String(rawLayer || '').toLowerCase();
+        return lname.includes('outline') || lname.includes('边框') || lname.includes('板框');
+      };
+      const consumePathCoords = (src) => {
+        if (!src) return;
+        if (typeof src === 'object' && !Array.isArray(src)) {
+          if (typeof src.getSource === 'function') {
+            try { consumePathCoords(src.getSource()); } catch (_e) {}
+            return;
+          }
+          if (Array.isArray(src.path)) {
+            consumePathCoords(src.path);
+            return;
+          }
+          if (Array.isArray(src.points)) {
+            consumePathCoords(src.points);
+            return;
+          }
+          if (src.x !== undefined && src.y !== undefined) {
+            extendBbox(src.x, src.y);
+          }
+          return;
+        }
+        if (!Array.isArray(src) || src.length === 0) return;
+        if (Array.isArray(src[0])) {
+          for (const sub of src) consumePathCoords(sub);
+          return;
+        }
+        if (typeof src[0] === 'object' && src[0] !== null) {
+          for (const pt of src) consumePathCoords(pt);
+          return;
+        }
+        const head = typeof src[0] === 'string' ? src[0].toUpperCase() : '';
+        if (head === 'R' && src.length >= 5) {
+          const rx = Number(src[1]), ry = Number(src[2]), rw = Number(src[3]), rh = Number(src[4]);
+          extendBbox(rx, ry);
+          extendBbox(rx + rw, ry + rh);
+          return;
+        }
+        if (head === 'CIRCLE' && src.length >= 4) {
+          const cx = Number(src[1]), cy = Number(src[2]), cr = Math.abs(Number(src[3]));
+          extendBbox(cx - cr, cy - cr);
+          extendBbox(cx + cr, cy + cr);
+          return;
+        }
+        let idx = 0;
+        let lastX = null, lastY = null;
+        while (idx < src.length) {
+          const tok = src[idx];
+          if (typeof tok === 'string') {
+            const cmd = tok.toUpperCase();
+            if ((cmd === 'M' || cmd === 'L') && idx + 2 < src.length) {
+              lastX = Number(src[idx + 1]);
+              lastY = Number(src[idx + 2]);
+              extendBbox(lastX, lastY);
+              idx += 3;
+              continue;
+            }
+            if ((cmd === 'ARC' || cmd === 'CARC') && idx + 3 < src.length) {
+              lastX = Number(src[idx + 2]);
+              lastY = Number(src[idx + 3]);
+              extendBbox(lastX, lastY);
+              idx += 4;
+              continue;
+            }
+            idx += 1;
+            continue;
+          }
+          if (idx + 1 < src.length && Number.isFinite(Number(src[idx])) && Number.isFinite(Number(src[idx + 1]))) {
+            extendBbox(src[idx], src[idx + 1]);
+            idx += 2;
+          } else {
+            idx += 1;
+          }
+        }
+      };
+
       if (eda.pcb_PrimitiveLine && typeof eda.pcb_PrimitiveLine.getAll === 'function') {
         const allLines = await eda.pcb_PrimitiveLine.getAll();
         if (Array.isArray(allLines)) {
-          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-          let foundOutline = false;
           for (const ln of allLines) {
-            const lid = Number(_getVal(ln, 'getState_Layer', ['layer']));
-            const lname = String(_getVal(ln, 'getState_Layer', ['layer']) || '').toLowerCase();
-            if (lid === 11 || lname.includes('outline') || lname.includes('边框')) {
-              const sx = Number(_getVal(ln, 'getState_StartX', ['startX']));
-              const sy = Number(_getVal(ln, 'getState_StartY', ['startY']));
-              const ex = Number(_getVal(ln, 'getState_EndX', ['endX']));
-              const ey = Number(_getVal(ln, 'getState_EndY', ['endY']));
-              if (Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(ex) && Number.isFinite(ey)) {
-                minX = Math.min(minX, sx, ex);
-                maxX = Math.max(maxX, sx, ex);
-                minY = Math.min(minY, sy, ey);
-                maxY = Math.max(maxY, sy, ey);
-                foundOutline = true;
-              }
+            if (isOutlineLayer(_getVal(ln, 'getState_Layer', ['layer']))) {
+              extendBbox(_getVal(ln, 'getState_StartX', ['startX']), _getVal(ln, 'getState_StartY', ['startY']));
+              extendBbox(_getVal(ln, 'getState_EndX', ['endX']), _getVal(ln, 'getState_EndY', ['endY']));
             }
           }
-          if (foundOutline && maxX > minX && maxY > minY) {
-            const wMm = Math.round((maxX - minX) * 0.0254 * 100) / 100;
-            const hMm = Math.round((maxY - minY) * 0.0254 * 100) / 100;
-            quickBoardSize = { width: wMm, height: hMm, area_cm2: Math.round((wMm * hMm) / 100 * 100) / 100 };
-            if (effectiveLayerCount <= 4 && wMm <= 100 && hMm <= 100) {
-              quickFreeOk = true;
-              quickFreeTier = 'free_1_4l_100x100';
-              quickFreeHintZh = '符合 1–4L ≤100×100mm 免费打样尺寸';
-            } else if (effectiveLayerCount === 6 && wMm <= 50 && hMm <= 50) {
-              quickFreeOk = true;
-              quickFreeTier = 'free_6l_enig_50x50';
-              quickFreeHintZh = '符合 6L 沉金 ≤50×50mm 免费打样尺寸';
-            } else if (effectiveLayerCount <= 4) {
-              quickFreeOk = false;
-              quickFreeTier = 'paid_1_4l_over_100x100';
-              quickFreeHintZh = '超出 100×100mm 免费尺寸';
-            } else if (effectiveLayerCount === 6) {
-              quickFreeOk = false;
-              quickFreeTier = 'paid_6l_over_50x50';
-              quickFreeHintZh = '6 层板超出 50×50mm 免费尺寸';
-            } else {
-              quickFreeOk = false;
-              quickFreeTier = 'paid_multilayer';
-              quickFreeHintZh = effectiveLayerCount + ' 层高端多层工艺';
+        }
+      }
+      if (eda.pcb_PrimitivePolyline && typeof eda.pcb_PrimitivePolyline.getAll === 'function') {
+        const allPolys = await eda.pcb_PrimitivePolyline.getAll();
+        if (Array.isArray(allPolys)) {
+          for (const pl of allPolys) {
+            if (isOutlineLayer(_getVal(pl, 'getState_Layer', ['layer']))) {
+              const polySrc = _getVal(pl, 'getState_Polygon', ['polygon', 'path']);
+              consumePathCoords(polySrc);
             }
           }
+        }
+      }
+      if (eda.pcb_PrimitiveArc && typeof eda.pcb_PrimitiveArc.getAll === 'function') {
+        const allArcs = await eda.pcb_PrimitiveArc.getAll();
+        if (Array.isArray(allArcs)) {
+          for (const ar of allArcs) {
+            if (isOutlineLayer(_getVal(ar, 'getState_Layer', ['layer']))) {
+              extendBbox(_getVal(ar, 'getState_StartX', ['startX']), _getVal(ar, 'getState_StartY', ['startY']));
+              extendBbox(_getVal(ar, 'getState_EndX', ['endX']), _getVal(ar, 'getState_EndY', ['endY']));
+            }
+          }
+        }
+      }
+
+      if (foundOutline && maxX > minX && maxY > minY) {
+        const wMm = Math.round((maxX - minX) * 0.0254 * 100) / 100;
+        const hMm = Math.round((maxY - minY) * 0.0254 * 100) / 100;
+        quickBoardSize = { width: wMm, height: hMm, area_cm2: Math.round((wMm * hMm) / 100 * 100) / 100 };
+        if (effectiveLayerCount <= 4 && wMm <= 100 && hMm <= 100) {
+          quickFreeOk = true;
+          quickFreeTier = 'free_1_4l_100x100';
+          quickFreeHintZh = '符合 1–4L ≤100×100mm 免费打样尺寸';
+        } else if (effectiveLayerCount === 6 && wMm <= 50 && hMm <= 50) {
+          quickFreeOk = true;
+          quickFreeTier = 'free_6l_enig_50x50';
+          quickFreeHintZh = '符合 6L 沉金 ≤50×50mm 免费打样尺寸';
+        } else if (effectiveLayerCount <= 4) {
+          quickFreeOk = false;
+          quickFreeTier = 'paid_1_4l_over_100x100';
+          quickFreeHintZh = '超出 100×100mm 免费尺寸';
+        } else if (effectiveLayerCount === 6) {
+          quickFreeOk = false;
+          quickFreeTier = 'paid_6l_over_50x50';
+          quickFreeHintZh = '6 层板超出 50×50mm 免费尺寸';
+        } else {
+          quickFreeOk = false;
+          quickFreeTier = 'paid_multilayer';
+          quickFreeHintZh = effectiveLayerCount + ' 层高端多层工艺';
         }
       }
     } catch (_err) {

@@ -276,7 +276,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.6.2</span></div>
+      <div class="title">FabVerify <span class="ver">v0.6.3</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -470,7 +470,7 @@
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
-    const EXT_VERSION = "0.6.2";
+    const EXT_VERSION = "0.6.3";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -491,8 +491,20 @@
     let lastBridgeInstanceId = "";
     let bridgeDirInitialized = false;
     let syncInFlight = false;
+    let localQuickSnapshotActive = false;
     let guideDismissed = false;
     let bridgeOnline = null;
+
+    function isBridgeVersionCompatible(extVer, bridgeVer) {
+      const parse = (v) => {
+        const m = /^(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(v || "").trim().replace(/^v/i, ""));
+        return m ? [Number(m[1]), Number(m[2]), Number(m[3] || 0)] : null;
+      };
+      const a = parse(extVer);
+      const b = parse(bridgeVer);
+      if (!a || !b) return String(extVer || "").trim() === String(bridgeVer || "").trim();
+      return a[0] === b[0] && a[1] === b[1];
+    }
 
     function isSafeCropUrl(u) {
       return typeof u === "string" && /^\/report\/crops\/[A-Za-z0-9._-]+\.png(?:\?v=\d+)?$/.test(u);
@@ -1315,6 +1327,7 @@
       const SOURCE_LABEL_ZH = {
         verify_live: "一键实检",
         verify: "外部生产包",
+        quick_offline: "免 .exe 极速体检",
         mcp_push: "AI 联动推送",
         static: "离线/静态",
       };
@@ -1562,14 +1575,24 @@
       if (Number.isFinite(seqNum) && seqNum > lastAppliedSeq) {
         lastAppliedSeq = seqNum;
       }
-      if (raw.report_rev !== undefined && raw.report_rev !== null && Number.isFinite(Number(raw.report_rev))) {
-        lastAppliedRev = Number(raw.report_rev);
-      }
-      if (raw.report_dir) {
-        const dirStr = String(raw.report_dir);
-        lastAppliedReportDir = dirStr;
-        lastBridgeReportDir = dirStr;
-        bridgeDirInitialized = true;
+      const isQuickSnap = Boolean(raw.source_mode === "quick_offline" || raw.source_type === "quick_offline");
+      if (isQuickSnap) {
+        localQuickSnapshotActive = true;
+      } else {
+        if (raw.report_rev !== undefined && raw.report_rev !== null && Number.isFinite(Number(raw.report_rev))) {
+          const nextRev = Number(raw.report_rev);
+          lastAppliedRev = nextRev;
+          lastBridgeReportRev = nextRev;
+          localQuickSnapshotActive = false;
+        }
+        if (raw.report_dir) {
+          const dirStr = String(raw.report_dir);
+          lastAppliedReportDir = dirStr;
+          lastBridgeReportDir = dirStr;
+          lastHostReportDir = dirStr;
+          bridgeDirInitialized = true;
+          localQuickSnapshotActive = false;
+        }
       }
       checkFilter = "";
       report = normalizeLocal(raw);
@@ -1713,7 +1736,7 @@
         if (health && health.ok && health.version) {
           lastBridgeVersion = String(health.version);
           if (versionMismatchBannerEl && versionMismatchTextEl) {
-            if (lastBridgeVersion !== EXT_VERSION) {
+            if (!isBridgeVersionCompatible(EXT_VERSION, lastBridgeVersion)) {
               versionMismatchTextEl.textContent =
                 "检测到版本不一致：扩展 v" + EXT_VERSION + "，本地伴侣 v" + lastBridgeVersion +
                 "。为避免新功能报错（如铭牌/闭环对比），请更新 jlc-verify-bridge.exe。";
@@ -1737,7 +1760,7 @@
             lastBridgeReportDir = bDir;
             lastBridgeReportRev = bRev;
             lastBridgeInstanceId = bInst;
-            if (!report) {
+            if (!report && !localQuickSnapshotActive) {
               const latest = await fetchBridgeLatestReport();
               if (latest && latest.ok !== false && applyReport(latest)) {
                 changed = true;

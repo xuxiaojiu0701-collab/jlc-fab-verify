@@ -219,7 +219,7 @@ class TestV061DrcTiersAndFreeProto(unittest.TestCase):
 
     def test_extension_ui_ibom_button_and_zero_innerhtml(self) -> None:
         iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("v0.6.2", iframe_html)
+        self.assertIn("v0.6.3", iframe_html)
         self.assertIn("btn-open-ibom", iframe_html)
         self.assertIn("手焊助手 (iBOM)", iframe_html)
         self.assertIn("advisory-section", iframe_html)
@@ -280,6 +280,84 @@ const ext = require(path.resolve(extPath));
         self.assertFalse(out["free_ok"])  # 4000 mil = 101.6 mm -> near miss!
         self.assertIn("FREE_PROTO_NEAR_MISS", out["tip_codes"])
         self.assertIn("DUPLICATE_SPEC_MULTI_LCSC", out["tip_codes"])
+
+    def test_v062_quick_check_active_layers_polyline_and_lcsc_guard(self) -> None:
+        iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
+        self.assertIn('quick_offline: "免 .exe 极速体检"', iframe_html)
+        self.assertIn("localQuickSnapshotActive", iframe_html)
+        self.assertIn("isBridgeVersionCompatible", iframe_html)
+        self.assertNotIn("innerHTML", iframe_html)
+
+        node_bin = shutil.which("node")
+        if not node_bin:
+            self.skipTest("node not installed")
+        ext_js = EXT_DIR / "src" / "index.js"
+        script = r"""
+const path = require("path");
+const extPath = process.argv[1];
+global.eda = {
+  sys_Message: { showToastMessage: () => {} },
+  sys_MessageBus: { rpcService: () => {}, publish: () => {} },
+  pcb_Layer: {
+    getAllLayers: async () => ([
+      { id: 1, name: "TopLayer", type: "SIGNAL", layerStatus: 1 },
+      { id: 2, name: "BottomLayer", type: "SIGNAL", layerStatus: 1 },
+      { id: 15, name: "Inner1_GND", type: "PLANE", layerStatus: 1 },
+      { id: 16, name: "Inner2_PWR", type: "PLANE", layerStatus: 1 },
+      ...Array.from({ length: 30 }, (_, i) => ({
+        id: 17 + i,
+        name: "Inner" + (3 + i),
+        type: "SIGNAL",
+        layerStatus: 0
+      }))
+    ])
+  },
+  pcb_PrimitivePolyline: {
+    getAll: async () => ([
+      {
+        getState_Layer: () => 11,
+        getState_Polygon: () => ({ getSource: () => ["R", 0, 0, 3937, 3937, 0, 0] })
+      }
+    ])
+  },
+  pcb_PrimitiveComponent: {
+    getAll: async () => ([
+      {
+        getState_Designator: () => "U1",
+        getState_PrimitiveId: () => "u1",
+        getState_X: () => 500,
+        getState_Y: () => 500,
+        getState_Layer: () => 1,
+        getState_Footprint: () => ({ name: "QFN-32" }),
+        getState_Value: () => "STM32",
+        getState_SupplierId: () => "internal_uuid_not_c_code",
+        getState_OtherProperty: () => ({ "LCSC Part Name": "STM32G030C8T6 32bit MCU" })
+      }
+    ])
+  }
+};
+const ext = require(path.resolve(extPath));
+(async () => {
+  const rep = await ext.runQuickOfflineCheck({ autoOpenPanel: false });
+  console.log(JSON.stringify({
+    layer_count: rep.layer_count,
+    source_mode: rep.source_mode,
+    status: rep.status,
+    findings_count: rep.findings.length,
+    board_size_mm: rep.board_summary.board_size_mm,
+    free_ok: rep.board_summary.jlc_free_proto_eligible,
+  }));
+})();
+"""
+        res = subprocess.run([node_bin, "-e", script, str(ext_js)], capture_output=True, text=True, check=True)
+        out = json.loads(res.stdout.strip())
+        self.assertEqual(out["layer_count"], 4)
+        self.assertEqual(out["source_mode"], "quick_offline")
+        self.assertEqual(out["status"], "pass")
+        self.assertEqual(out["findings_count"], 0)
+        self.assertTrue(out["free_ok"])
+        self.assertAlmostEqual(out["board_size_mm"]["width"], 100.0, delta=0.1)
+        self.assertAlmostEqual(out["board_size_mm"]["height"], 100.0, delta=0.1)
 
 
 if __name__ == "__main__":
