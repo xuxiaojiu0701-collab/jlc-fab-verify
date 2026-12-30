@@ -540,32 +540,38 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
     """Build a compact sign-off health summary from report artifacts without altering schema v1.0."""
     layer_count = int(payload.get("layer_count") or 2)
     variant = str(payload.get("variant") or "default")
-    degraded_names = {
-        str(dc.get("check_name") or "").strip()
-        for dc in (payload.get("degraded_checks") or [])
-        if isinstance(dc, dict) and dc.get("check_name")
-    }
+    degraded_by_name: dict[str, str] = {}
+    for dc in (payload.get("degraded_checks") or []):
+        if isinstance(dc, dict) and dc.get("check_name"):
+            cname = str(dc["check_name"]).strip()
+            degraded_by_name[cname] = str(dc.get("reason") or "缺少对应文件或真值数据，未执行该项检查").strip()
+    degraded_names = set(degraded_by_name.keys())
     findings = list(payload.get("findings") or [])
     checks_matrix: list[dict[str, Any]] = []
     for key, label_zh in _CHECKS_ORDER_ZH:
         type_set = _CHECK_KEY_TYPES.get(key, {key})
         matching = [f for f in findings if str(f.get("check_type") or "") in type_set]
+        skip_reason: str | None = None
         if any(str(f.get("severity") or "").lower() in {"fatal", "error"} for f in matching):
             st = "fail"
         elif any(str(f.get("severity") or "").lower() == "warn" for f in matching):
             st = "warn"
         elif degraded_names & type_set:
             st = "skipped"
+            matched_deg = sorted(degraded_names & type_set)[0]
+            skip_reason = degraded_by_name.get(matched_deg)
         else:
             st = "pass"
-        checks_matrix.append(
-            {
-                "key": key,
-                "label_zh": label_zh,
-                "status": st,
-                "count": len(matching),
-            }
-        )
+        entry: dict[str, Any] = {
+            "key": key,
+            "label_zh": label_zh,
+            "status": st,
+            "status_label_zh": "未测" if st == "skipped" else ("通过" if st == "pass" else ("警告" if st == "warn" else "未通过")),
+            "count": len(matching),
+        }
+        if skip_reason:
+            entry["skip_reason"] = skip_reason
+        checks_matrix.append(entry)
 
     board_size_mm: dict[str, Any] | None = None
     jlc_free_proto_eligible: bool | None = None
@@ -1224,8 +1230,10 @@ def _wait_for_ack(
     seq: int,
     *,
     timeout_sec: float,
+    max_timeout_sec: float = 5.0,
 ) -> dict[str, Any] | None:
-    timeout = max(0.0, min(5.0, float(timeout_sec)))
+    cap = max(0.5, min(120.0, float(max_timeout_sec)))
+    timeout = max(0.0, min(cap, float(timeout_sec)))
     if timeout <= 0.0:
         return None
     cond: threading.Condition = bridge_state["cond"]
@@ -1273,8 +1281,10 @@ def _update_bridge_report(
             and isinstance(agent_report.get("root_cause_groups"), list)
         ):
             try:
-                prev_pid = str(prev_agent.get("project_id") or "")
-                cur_pid = str(agent_report.get("project_id") or "")
+                prev_board = prev_agent.get("board") if isinstance(prev_agent.get("board"), dict) else {}
+                cur_board = agent_report.get("board") if isinstance(agent_report.get("board"), dict) else {}
+                prev_pid = str(prev_board.get("project_id") or prev_agent.get("project_id") or "")
+                cur_pid = str(cur_board.get("project_id") or agent_report.get("project_id") or "")
                 same_project = bool(prev_pid and cur_pid and prev_pid == cur_pid) or (not prev_pid and not cur_pid)
                 diff = compare_agent_reports(prev_agent, agent_report)
                 enriched["run_diff"] = {
@@ -2352,8 +2362,10 @@ def _render_bridge_status_html() -> bytes:
 
       <div class="actions">
         <button id="btn-open-report" class="btn-primary" type="button" disabled>打开双面交互叠图 (report.html)</button>
+        <button id="btn-copy-mcp" class="btn-secondary" type="button" title="复制免 Python AI 遥控 MCP 配置（支持 Cursor / Antigravity / Claude Code / Codex / Cherry Studio）">🤖 复制 AI 接入配置</button>
         <button id="btn-copy-addr" class="btn-secondary" type="button">复制本机地址</button>
       </div>
+      <div id="mcp-hint-msg" class="autostart-msg">AI 遥控接口已就绪（免 Python）：<code id="st-mcp-url">http://127.0.0.1:49635/mcp</code></div>
 
       <div class="autostart-row">
         <div>
@@ -2453,7 +2465,10 @@ def _render_bridge_status_html() -> bytes:
     var stReport = document.getElementById("st-report");
     var stMode = document.getElementById("st-mode");
     var stAddr = document.getElementById("st-addr");
+    var stMcpUrl = document.getElementById("st-mcp-url");
+    var mcpHintMsg = document.getElementById("mcp-hint-msg");
     var btnOpenReport = document.getElementById("btn-open-report");
+    var btnCopyMcp = document.getElementById("btn-copy-mcp");
     var btnCopyAddr = document.getElementById("btn-copy-addr");
     var enigChip = document.getElementById("enig-chip");
     var btnEnigExpand = document.getElementById("btn-enig-expand");
@@ -2646,6 +2661,10 @@ def _render_bridge_status_html() -> bytes:
     if (stAddr) {{
       stAddr.textContent = window.location.host || "127.0.0.1:49635";
     }}
+    if (stMcpUrl) {{
+      var mcpOrigin = window.location.origin || ("http://" + (window.location.host || "127.0.0.1:49635"));
+      stMcpUrl.textContent = mcpOrigin + "/mcp";
+    }}
 
     function copyFallback(text) {{
       var ta = document.createElement("textarea");
@@ -2660,6 +2679,39 @@ def _render_bridge_status_html() -> bytes:
       }} finally {{
         document.body.removeChild(ta);
       }}
+    }}
+
+    if (btnCopyMcp) {{
+      var mcpCopyTimer = null;
+      btnCopyMcp.addEventListener("click", function() {{
+        var origin = window.location.origin || ("http://" + (window.location.host || "127.0.0.1:49635"));
+        var cfg = JSON.stringify({{
+          mcpServers: {{
+            "jlc-fab-verify": {{
+              url: origin + "/mcp"
+            }}
+          }}
+        }}, null, 2);
+        var done = function() {{
+          btnCopyMcp.textContent = "已复制 MCP 配置 ✓";
+          if (mcpHintMsg) {{
+            mcpHintMsg.textContent = "已复制免 Python MCP 配置！粘贴到 Cursor / Antigravity / Claude Code / Codex / Cherry Studio 即可让 AI 直接遥控当前 EDA 插件。";
+          }}
+          if (mcpCopyTimer) clearTimeout(mcpCopyTimer);
+          mcpCopyTimer = setTimeout(function() {{
+            btnCopyMcp.textContent = "🤖 复制 AI 接入配置";
+          }}, 2200);
+        }};
+        if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {{
+          navigator.clipboard.writeText(cfg).then(done, function() {{
+            copyFallback(cfg);
+            done();
+          }});
+        }} else {{
+          copyFallback(cfg);
+          done();
+        }}
+      }});
     }}
 
     if (btnCopyAddr) {{
@@ -2794,7 +2846,10 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             self.send_header("Access-Control-Allow-Origin", allowed)
             self.send_header("Vary", "Origin")
             self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-            self.send_header("Access-Control-Allow-Headers", "Content-Type, X-JLC-Fab-Verify")
+            self.send_header(
+                "Access-Control-Allow-Headers",
+                "Content-Type, Accept, X-JLC-Fab-Verify, Mcp-Session-Id, MCP-Protocol-Version",
+            )
 
     def _log_verbose(self, message: str) -> None:
         if self.bridge_state.get("verbose"):
@@ -2878,6 +2933,128 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
     def _send_json(self, status: int, body: dict[str, Any]) -> None:
         raw = json.dumps(body, ensure_ascii=False).encode("utf-8")
         self._send_bytes(status, raw, content_type="application/json; charset=utf-8")
+
+    def _handle_mcp_post(self) -> None:
+        """Serve MCP Streamable HTTP (JSON-RPC 2.0) directly on loopback POST /mcp."""
+        raw_ctype = self.headers.get("Content-Type", "")
+        media_type = raw_ctype.split(";", 1)[0].strip().lower()
+        if media_type != "application/json":
+            self._send_json(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE,
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Content-Type must be application/json."},
+                },
+            )
+            return
+
+        raw_len_hdr = self.headers.get("Content-Length")
+        raw_te_hdr = self.headers.get("Transfer-Encoding")
+        is_chunked = "chunked" in str(raw_te_hdr or "").lower()
+        try:
+            if is_chunked:
+                raw = self._read_chunked_body(max_bytes=MAX_REQUEST_BODY_BYTES)
+            else:
+                length = int((raw_len_hdr or "0").strip())
+                if length < 0 or length > MAX_REQUEST_BODY_BYTES:
+                    self._send_json(
+                        HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {"code": -32600, "message": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."},
+                        },
+                    )
+                    return
+                raw = self._read_exact_body(length) if length > 0 else b""
+        except OverflowError as exc:
+            self._send_json(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": str(exc)}},
+            )
+            return
+        except ValueError as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}},
+            )
+            return
+
+        if not raw.strip():
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Empty JSON-RPC body."}},
+            )
+            return
+
+        try:
+            parsed = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": f"Parse error: {exc}"}},
+            )
+            return
+
+        from .mcp_server import handle_jsonrpc_message
+
+        host_addr, bound_port = self.server.server_address[:2]
+        self_url = f"http://{host_addr}:{bound_port}"
+        proto_hdr = {"MCP-Protocol-Version": "2025-03-26"}
+
+        if isinstance(parsed, list):
+            if not parsed:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Empty JSON-RPC batch."}},
+                )
+                return
+            responses: list[dict[str, Any]] = []
+            for item in parsed:
+                resp = handle_jsonrpc_message(item, bridge_url_override=self_url)
+                if resp is not None:
+                    responses.append(resp)
+            if not responses:
+                self._send_bytes(
+                    HTTPStatus.ACCEPTED,
+                    b"",
+                    content_type="application/json; charset=utf-8",
+                    extra_headers=proto_hdr,
+                )
+                return
+            body_bytes = json.dumps(responses, ensure_ascii=False).encode("utf-8")
+            self._send_bytes(
+                HTTPStatus.OK,
+                body_bytes,
+                content_type="application/json; charset=utf-8",
+                extra_headers=proto_hdr,
+            )
+            return
+
+        if not isinstance(parsed, dict):
+            self._send_json(
+                HTTPStatus.BAD_REQUEST,
+                {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid JSON-RPC payload."}},
+            )
+            return
+
+        resp = handle_jsonrpc_message(parsed, bridge_url_override=self_url)
+        if resp is None:
+            self._send_bytes(
+                HTTPStatus.ACCEPTED,
+                b"",
+                content_type="application/json; charset=utf-8",
+                extra_headers=proto_hdr,
+            )
+            return
+        body_bytes = json.dumps(resp, ensure_ascii=False).encode("utf-8")
+        self._send_bytes(
+            HTTPStatus.OK,
+            body_bytes,
+            content_type="application/json; charset=utf-8",
+            extra_headers=proto_hdr,
+        )
 
     def _read_json_body(
         self,
@@ -3028,6 +3205,21 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             self._send_bytes(HTTPStatus.OK, html_bytes, content_type="text/html; charset=utf-8")
             return
 
+        if route == "/mcp":
+            self._send_bytes(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                json.dumps(
+                    {
+                        "ok": False,
+                        "error": "Use POST /mcp with JSON-RPC 2.0 payload (MCP Streamable HTTP).",
+                    },
+                    ensure_ascii=False,
+                ).encode("utf-8"),
+                content_type="application/json; charset=utf-8",
+                extra_headers={"Allow": "POST, OPTIONS"},
+            )
+            return
+
         if route == "/health":
             qs = urllib.parse.parse_qs(parsed_url.query)
             probe_gw = str((qs.get("probe_gateway") or ["1"])[0]).strip().lower() not in {"0", "false", "no"}
@@ -3041,6 +3233,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 loaded = self.bridge_state.get("payload")
                 rep_dir = self.bridge_state.get("report_dir")
             report_html_available = bool(rep_dir and (Path(rep_dir) / "report.html").is_file())
+            host_addr, bound_port = self.server.server_address[:2]
             gateway_info = (
                 client.discover_gateway()
                 if probe_gw
@@ -3053,6 +3246,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                     "service": "jlc-verify-bridge",
                     "version": __version__,
                     "bridge_instance_id": instance_id,
+                    "mcp_url": f"http://{host_addr}:{bound_port}/mcp",
                     "report_loaded": loaded is not None,
                     "report_html_available": report_html_available,
                     "report_dir": rep_dir,
@@ -3193,6 +3387,9 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 {"ok": False, "error": f"Forbidden Origin {origin!r} for bridge endpoint '{route}'."},
             )
             return
+        if route == "/mcp":
+            self._handle_mcp_post()
+            return
         if self.headers.get("X-JLC-Fab-Verify") == "1" or route in {
             "/verify-live",
             "/verify",
@@ -3206,7 +3403,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         max_bytes = MAX_LIVE_UPLOAD_BODY_BYTES if route == "/verify-live" else MAX_REQUEST_BODY_BYTES
         body = self._read_json_body(
             max_bytes=max_bytes,
-            allow_empty=(route in {"/clear", "/open-report"}),
+            allow_empty=(route in {"/clear", "/open-report", "/remote/verify-live", "/remote/control"}),
             allow_multipart=True,
         )
         if body is None:
@@ -3302,17 +3499,392 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 )
                 return
             host_addr, bound_port = self.server.server_address[:2]
-            url = f"http://{host_addr}:{bound_port}/report.html" + (f"?v={rep_rev}" if rep_rev > 0 else "")
+            raw_view = str(body.get("view") or body.get("tab") or "overlay").strip().lower()
+            query_parts: list[str] = []
+            if rep_rev > 0:
+                query_parts.append(f"v={rep_rev}")
+            if raw_view == "ibom":
+                query_parts.append("tab=ibom")
+            qs_suffix = ("?" + "&".join(query_parts)) if query_parts else ""
+            url = f"http://{host_addr}:{bound_port}/report.html{qs_suffix}"
             if dry_run:
                 self._send_json(
                     HTTPStatus.OK,
-                    {"ok": True, "url": url, "opened": False, "dry_run": True},
+                    {"ok": True, "url": url, "view": raw_view, "opened": False, "dry_run": True},
                 )
                 return
             opened = bool(webbrowser.open(url))
             self._send_json(
                 HTTPStatus.OK,
-                {"ok": True, "url": url, "opened": opened, "dry_run": False},
+                {"ok": True, "url": url, "view": raw_view, "opened": opened, "dry_run": False},
+            )
+            return
+
+        if route == "/remote/verify-live":
+            host_addr, bound_port = self.server.server_address[:2]
+            base_url = f"http://{host_addr}:{bound_port}"
+            variant = str(body.get("variant") or "default").strip() or "default"
+            strict = bool(body.get("strict", False))
+            overlay_format = str(body.get("overlay_format") or "png").strip().lower()
+            if overlay_format not in {"none", "svg", "png", "both"}:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Invalid overlay_format: {overlay_format}"},
+                )
+                return
+            try:
+                timeout_sec = max(5.0, min(120.0, float(body.get("timeout_sec", 45.0))))
+            except (TypeError, ValueError):
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "Invalid 'timeout_sec' value."})
+                return
+            with self.bridge_state["cond"]:
+                ext_connected = _is_extension_connected(self.bridge_state)
+            if not ext_connected:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": False,
+                        "code": "EXTENSION_OFFLINE",
+                        "extension_connected": False,
+                        "bridge_url": base_url,
+                        "mcp_url": f"{base_url}/mcp",
+                        "error": (
+                            "EasyEDA Pro FabVerify extension is not connected to local bridge. "
+                            "Open a PCB in EasyEDA Pro with FabVerify installed and 'Allow External Interaction' checked."
+                        ),
+                        "next_steps": [
+                            "Open a PCB document in EasyEDA Pro.",
+                            "Confirm FabVerify extension has 'Allow External Interaction' enabled (扩展管理器 → 已安装 → 配置).",
+                            "Open the FabVerify panel once (it auto-connects silently) or click '开启 AI 实时联动'.",
+                        ],
+                    },
+                )
+                return
+
+            ev_payload: dict[str, Any] = {
+                "variant": variant,
+                "strict": strict,
+                "overlay_format": overlay_format,
+                "auto_open_panel": bool(body.get("auto_open_panel", True)),
+            }
+            raw_proj = str(body.get("project_path") or "").strip()
+            if raw_proj:
+                ev_payload["project_path"] = raw_proj
+            seq = _publish_event(self.bridge_state, "verify_live", ev_payload)
+            ack = _wait_for_ack(
+                self.bridge_state,
+                seq,
+                timeout_sec=timeout_sec,
+                max_timeout_sec=120.0,
+            )
+            if ack is None:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": False,
+                        "code": "REMOTE_VERIFY_TIMEOUT",
+                        "extension_connected": True,
+                        "event_seq": seq,
+                        "bridge_url": base_url,
+                        "error": (
+                            f"Timed out after {timeout_sec:.0f}s waiting for EasyEDA Pro to finish exporting "
+                            "and verifying the active PCB. Ensure a PCB document tab is currently open in EasyEDA Pro."
+                        ),
+                    },
+                )
+                return
+            if ack.get("ok") is False:
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": False,
+                        "code": "REMOTE_VERIFY_FAILED",
+                        "extension_connected": True,
+                        "event_seq": seq,
+                        "bridge_url": base_url,
+                        "error": str(ack.get("error") or "EasyEDA Pro live verification failed."),
+                        "extension_ack": ack,
+                    },
+                )
+                return
+            with self.bridge_state["cond"]:
+                cur_payload = self.bridge_state.get("payload")
+                cur_agent = self.bridge_state.get("agent_report")
+                cur_rep_dir = self.bridge_state.get("report_dir")
+                cur_rev = int(self.bridge_state.get("report_rev") or 0)
+            rep_html_avail = bool(cur_rep_dir and (Path(cur_rep_dir) / "report.html").is_file())
+            rep_html_url = (
+                f"{base_url}/report.html" + (f"?v={cur_rev}" if cur_rev > 0 else "")
+                if rep_html_avail
+                else None
+            )
+            bs = cur_payload.get("board_summary") if isinstance(cur_payload, dict) else None
+            counts = (
+                cur_agent.get("counts")
+                if isinstance(cur_agent, dict) and isinstance(cur_agent.get("counts"), dict)
+                else (cur_payload.get("counts") if isinstance(cur_payload, dict) else ack.get("counts"))
+            )
+            verdict = (
+                str(cur_agent.get("verdict"))
+                if isinstance(cur_agent, dict) and cur_agent.get("verdict")
+                else ("PASS" if str((cur_payload or {}).get("status") or ack.get("status") or "").lower() == "pass" else "FAIL")
+            )
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "readOnly": True,
+                    "event_seq": seq,
+                    "extension_connected": True,
+                    "verdict": verdict,
+                    "status": "pass" if verdict == "PASS" else "fail",
+                    "counts": counts or {"fatal": 0, "error": 0, "warn": 0, "total": 0},
+                    "finding_count": len((cur_payload or {}).get("findings") or []),
+                    "zh_summary": (cur_payload or {}).get("zh_summary") or ack.get("zh_summary") or "",
+                    "report_dir": cur_rep_dir,
+                    "out_dir": cur_rep_dir,
+                    "report_rev": cur_rev,
+                    "report_html_available": rep_html_avail,
+                    "report_html_url": rep_html_url,
+                    "ibom_url": (f"{rep_html_url}&tab=ibom" if rep_html_url and "?" in rep_html_url else (f"{rep_html_url}?tab=ibom" if rep_html_url else None)),
+                    "root_cause_groups": list((cur_agent or {}).get("root_cause_groups") or []),
+                    "board_summary": bs,
+                    "cost_tips": (bs.get("cost_tips") if isinstance(bs, dict) else None),
+                    "extension_ack": ack,
+                },
+            )
+            return
+
+        if route == "/remote/control":
+            host_addr, bound_port = self.server.server_address[:2]
+            base_url = f"http://{host_addr}:{bound_port}"
+            action = str(body.get("action") or "status").strip().lower()
+            if action not in {"status", "highlight", "open_panel", "open_report", "clear"}:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": f"Unsupported remote control action: {action!r}"},
+                )
+                return
+            with self.bridge_state["cond"]:
+                ext_connected = _is_extension_connected(self.bridge_state)
+                eda_seen = float(self.bridge_state.get("last_eda_request_ts") or 0.0) > 0.0
+                cur_payload = self.bridge_state.get("payload")
+                cur_rep_dir = self.bridge_state.get("report_dir")
+                cur_rev = int(self.bridge_state.get("report_rev") or 0)
+                last_mode = self.bridge_state.get("last_run_mode")
+            rep_html_avail = bool(cur_rep_dir and (Path(cur_rep_dir) / "report.html").is_file())
+            rep_html_url = (
+                f"{base_url}/report.html" + (f"?v={cur_rev}" if cur_rev > 0 else "")
+                if rep_html_avail
+                else None
+            )
+
+            if action == "status":
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "readOnly": True,
+                        "action": "status",
+                        "service": "jlc-verify-bridge",
+                        "version": __version__,
+                        "bridge_url": base_url,
+                        "mcp_url": f"{base_url}/mcp",
+                        "extension_connected": ext_connected,
+                        "eda_seen": eda_seen,
+                        "last_run_mode": last_mode,
+                        "report_loaded": cur_payload is not None,
+                        "report_dir": cur_rep_dir,
+                        "report_rev": cur_rev,
+                        "report_html_available": rep_html_avail,
+                        "report_html_url": rep_html_url,
+                        "finding_count": len(cur_payload["findings"]) if isinstance(cur_payload, dict) else 0,
+                        "counts": (cur_payload.get("counts") if isinstance(cur_payload, dict) else None),
+                        "zh_summary": (cur_payload.get("zh_summary") if isinstance(cur_payload, dict) else ""),
+                        "board_summary": (cur_payload.get("board_summary") if isinstance(cur_payload, dict) else None),
+                    },
+                )
+                return
+
+            if action == "open_report":
+                view = str(body.get("view") or "overlay").strip().lower()
+                if view not in {"overlay", "ibom"}:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Invalid view: {view!r}"})
+                    return
+                if not rep_html_avail or not rep_html_url:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": False,
+                            "action": "open_report",
+                            "code": "NO_REPORT_HTML",
+                            "error": "No report.html available yet. Run verify_open_pcb_in_easyeda or verify_fab_package first.",
+                        },
+                    )
+                    return
+                target_url = (
+                    (f"{rep_html_url}&tab=ibom" if "?" in rep_html_url else f"{rep_html_url}?tab=ibom")
+                    if view == "ibom"
+                    else rep_html_url
+                )
+                opened = False if dry_run else bool(webbrowser.open(target_url))
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "readOnly": True,
+                        "action": "open_report",
+                        "view": view,
+                        "url": target_url,
+                        "opened": opened,
+                        "dry_run": dry_run,
+                    },
+                )
+                return
+
+            if action == "clear":
+                if not dry_run and ext_connected:
+                    seq = _publish_event(self.bridge_state, "clear", {})
+                    ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=2.0)
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": True,
+                            "readOnly": True,
+                            "action": "clear",
+                            "dispatch_channel": "eext_bridge",
+                            "bridge_dispatched": True,
+                            "event_seq": seq,
+                            "extension_ack": ack,
+                        },
+                    )
+                    return
+                clr_res = client.clear_highlights(dry_run=dry_run)
+                clr_res["action"] = "clear"
+                clr_res["readOnly"] = True
+                self._send_json(HTTPStatus.OK, clr_res)
+                return
+
+            if action == "open_panel":
+                if not ext_connected:
+                    self._send_json(
+                        HTTPStatus.OK,
+                        {
+                            "ok": False,
+                            "action": "open_panel",
+                            "code": "EXTENSION_OFFLINE",
+                            "extension_connected": False,
+                            "error": "EasyEDA Pro FabVerify extension is not connected.",
+                        },
+                    )
+                    return
+                seq = _publish_event(self.bridge_state, "open_panel", {})
+                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=2.5)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "readOnly": True,
+                        "action": "open_panel",
+                        "dispatch_channel": "eext_bridge",
+                        "bridge_dispatched": True,
+                        "event_seq": seq,
+                        "extension_ack": ack,
+                    },
+                )
+                return
+
+            # action == "highlight"
+            raw_des = body.get("designators")
+            raw_nets = body.get("net_names")
+            designators = [str(d).strip() for d in raw_des if str(d).strip()] if isinstance(raw_des, list) else []
+            net_names = [str(n).strip() for n in raw_nets if str(n).strip()] if isinstance(raw_nets, list) else []
+            has_x = body.get("x_mm") is not None
+            has_y = body.get("y_mm") is not None
+            if has_x != has_y:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {"ok": False, "error": "Provide both 'x_mm' and 'y_mm' together, or omit both."},
+                )
+                return
+            has_coords = has_x and has_y
+            if not designators and not net_names and not has_coords:
+                self._send_json(
+                    HTTPStatus.BAD_REQUEST,
+                    {
+                        "ok": False,
+                        "error": "highlight requires at least one of 'designators', 'net_names', or ('x_mm', 'y_mm').",
+                    },
+                )
+                return
+            label = str(body.get("label") or "").strip()
+            synth_finding: dict[str, Any] = {
+                "finding_id": "AI-HL",
+                "check_type": label or "ai_highlight",
+                "severity": "error",
+                "designators": designators,
+                "net_names": net_names,
+                "pcb_primitive_ids": [],
+            }
+            geom: dict[str, Any] | None = None
+            if has_coords:
+                try:
+                    x_mm = float(body["x_mm"])
+                    y_mm = float(body["y_mm"])
+                except (TypeError, ValueError):
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": "x_mm and y_mm must be numbers."})
+                    return
+                synth_finding["location_mm"] = {
+                    "x": x_mm,
+                    "y": y_mm,
+                    "bbox_mm": [x_mm - 0.8, y_mm - 0.8, x_mm + 0.8, y_mm + 0.8],
+                }
+                geom = finding_to_mil_geometry(synth_finding)
+                synth_finding["mil_geometry"] = geom
+
+            hl_payload = {
+                "designators": designators,
+                "net_names": net_names,
+                "has_coords": has_coords,
+                "label": label,
+                "mil_geometry": geom,
+            }
+            if not dry_run and ext_connected:
+                seq = _publish_event(self.bridge_state, "highlight", hl_payload)
+                ack = _wait_for_ack(self.bridge_state, seq, timeout_sec=3.0)
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": True,
+                        "readOnly": True,
+                        "action": "highlight",
+                        "dispatch_channel": "eext_bridge",
+                        "bridge_dispatched": True,
+                        "event_seq": seq,
+                        "designators": designators,
+                        "net_names": net_names,
+                        "mil_geometry": geom,
+                        "extension_ack": ack,
+                    },
+                )
+                return
+
+            fallback_script = build_locate_script(synth_finding, zoom=has_coords) if has_coords else None
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": bool(dry_run),
+                    "readOnly": True,
+                    "action": "highlight",
+                    "dry_run": dry_run,
+                    "code": None if dry_run else "EXTENSION_OFFLINE",
+                    "extension_connected": ext_connected,
+                    "designators": designators,
+                    "net_names": net_names,
+                    "mil_geometry": geom,
+                    "locate_script": fallback_script,
+                    "error": None if dry_run else "EasyEDA Pro FabVerify extension is not connected.",
+                },
             )
             return
         if route == "/clear":

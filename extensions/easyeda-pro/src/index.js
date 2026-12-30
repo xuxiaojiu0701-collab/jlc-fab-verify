@@ -42,6 +42,8 @@ var edaEsbuildExportName = (() => {
   let bridgeInstanceId = '';
   let activeBridgeUrl = DEFAULT_BRIDGE_URL;
   let bridgeConnected = false;
+  let userManuallyDisabledBridge = false;
+  let autoConnectPromise = null;
 
   function _r3(val) {
     const num = Math.round(Number(val || 0) * 1000) / 1000;
@@ -386,6 +388,158 @@ var edaEsbuildExportName = (() => {
       4
     );
 
+    return result;
+  }
+
+  async function highlightTargetsOnCanvas(payload) {
+    if (typeof eda === 'undefined') {
+      throw new Error('当前环境未检测到 EasyEDA `eda` 运行时。');
+    }
+    const spec = payload && typeof payload === 'object' ? payload : {};
+    const designators = Array.isArray(spec.designators)
+      ? spec.designators.map((d) => String(d || '').trim()).filter(Boolean)
+      : [];
+    const netNames = Array.isArray(spec.net_names)
+      ? spec.net_names.map((n) => String(n || '').trim()).filter(Boolean)
+      : [];
+    const hasCoords = Boolean(spec.has_coords && spec.mil_geometry);
+    const label = String(spec.label || '').trim();
+
+    await clearHighlights(true);
+
+    const result = {
+      ok: true,
+      readOnly: true,
+      designators,
+      netNames,
+      selectedPrimitiveIds: [],
+      highlightedNets: [],
+      markerCreated: false,
+      zoomed: false,
+      milGeometry: hasCoords ? spec.mil_geometry : null,
+      errors: [],
+    };
+
+    const targetIds = new Set();
+    const matchedMilPoints = [];
+    try {
+      if (designators.length > 0 && eda.pcb_PrimitiveComponent && typeof eda.pcb_PrimitiveComponent.getAll === 'function') {
+        const wanted = new Set(designators.map((d) => d.toUpperCase()));
+        const comps = await eda.pcb_PrimitiveComponent.getAll();
+        if (Array.isArray(comps)) {
+          for (const comp of comps) {
+            const des = _getVal(comp, 'getState_Designator', ['designator', 'name']);
+            if (des && wanted.has(String(des).trim().toUpperCase())) {
+              const pid = _getVal(comp, 'getState_PrimitiveId', ['primitiveId', 'id']);
+              if (pid) targetIds.add(String(pid));
+              const cx = Number(_getVal(comp, 'getState_X', ['x']));
+              const cy = Number(_getVal(comp, 'getState_Y', ['y']));
+              if (Number.isFinite(cx) && Number.isFinite(cy)) {
+                matchedMilPoints.push([cx, cy]);
+              }
+            }
+          }
+        }
+      }
+    } catch (err) {
+      result.errors.push('pcb_PrimitiveComponent.getAll: ' + String(err));
+    }
+
+    const idList = Array.from(targetIds);
+    try {
+      if (idList.length > 0 && eda.pcb_SelectControl && typeof eda.pcb_SelectControl.doSelectPrimitives === 'function') {
+        const ok = await eda.pcb_SelectControl.doSelectPrimitives(idList);
+        if (ok) result.selectedPrimitiveIds = idList;
+      }
+    } catch (err) {
+      result.errors.push('doSelectPrimitives: ' + String(err));
+    }
+
+    try {
+      if ((designators.length > 0 || netNames.length > 0) &&
+          eda.pcb_SelectControl && typeof eda.pcb_SelectControl.doCrossProbeSelect === 'function') {
+        await eda.pcb_SelectControl.doCrossProbeSelect(designators, [], netNames, true, true);
+      }
+    } catch (err) {
+      result.errors.push('doCrossProbeSelect: ' + String(err));
+    }
+
+    try {
+      if (eda.pcb_Net && typeof eda.pcb_Net.highlightNet === 'function') {
+        for (const netName of netNames) {
+          const ok = await eda.pcb_Net.highlightNet(netName);
+          if (ok) result.highlightedNets.push(netName);
+        }
+      }
+    } catch (err) {
+      result.errors.push('highlightNet: ' + String(err));
+    }
+
+    let geom = hasCoords ? spec.mil_geometry : null;
+    if (!geom && matchedMilPoints.length > 0) {
+      const xs = matchedMilPoints.map((p) => p[0]);
+      const ys = matchedMilPoints.map((p) => p[1]);
+      const minX = Math.min.apply(null, xs);
+      const maxX = Math.max.apply(null, xs);
+      const minY = Math.min.apply(null, ys);
+      const maxY = Math.max.apply(null, ys);
+      const cxMil = _r3((minX + maxX) * 0.5);
+      const cyMil = _r3((minY + maxY) * 0.5);
+      const padX = Math.max(90.0, (maxX - minX) * 0.5);
+      const padY = Math.max(90.0, (maxY - minY) * 0.5);
+      geom = {
+        x_mil: cxMil,
+        y_mil: cyMil,
+        bbox_mil: [_r3(minX - 20), _r3(minY - 20), _r3(maxX + 20), _r3(maxY + 20)],
+        zoom_region_mil: {
+          left: _r3(minX - padX),
+          right: _r3(maxX + padX),
+          top: _r3(maxY + padY),
+          bottom: _r3(minY - padY),
+        },
+      };
+      result.milGeometry = geom;
+    }
+
+    if (geom && eda.dmt_EditorControl && typeof eda.dmt_EditorControl.generateIndicatorMarkers === 'function') {
+      try {
+        const b = geom.bbox_mil;
+        const color = { r: 56, g: 189, b: 248, alpha: 0.95 };
+        const markers = [
+          { type: 'rectangle', left: b[0] - 12, right: b[2] + 12, top: b[3] + 12, bottom: b[1] - 12 },
+          { type: 'circle', x: geom.x_mil, y: geom.y_mil, r: 18 },
+        ];
+        result.markerCreated = Boolean(
+          await eda.dmt_EditorControl.generateIndicatorMarkers(markers, color, 3, false)
+        );
+      } catch (err) {
+        result.errors.push('generateIndicatorMarkers: ' + String(err));
+      }
+    }
+
+    if (geom && eda.dmt_EditorControl) {
+      const zr = geom.zoom_region_mil;
+      try {
+        if (typeof eda.dmt_EditorControl.zoomToRegion === 'function') {
+          result.zoomed = Boolean(
+            await eda.dmt_EditorControl.zoomToRegion(zr.left, zr.right, zr.top, zr.bottom)
+          );
+        }
+      } catch (err) {
+        result.errors.push('zoomToRegion: ' + String(err));
+      }
+      if (!result.zoomed && typeof eda.dmt_EditorControl.zoomTo === 'function') {
+        try {
+          result.zoomed = Boolean(await eda.dmt_EditorControl.zoomTo(geom.x_mil, geom.y_mil));
+        } catch (err) {
+          result.errors.push('zoomTo: ' + String(err));
+        }
+      }
+    }
+
+    const refParts = [].concat(designators.slice(0, 4), netNames.slice(0, 4));
+    const targetDesc = label || (refParts.length > 0 ? refParts.join(', ') : (hasCoords ? ('(' + geom.x_mm + ', ' + geom.y_mm + ') mm') : '目标区域'));
+    _toast('🤖 AI 已在画布高亮定位：' + targetDesc, 'info', 4);
     return result;
   }
 
@@ -1406,8 +1560,13 @@ var edaEsbuildExportName = (() => {
           tips: costTipsList,
         },
         checks_matrix: [
+          { key: 'outline_layers', label_zh: '外形与层', status: 'skipped', status_label_zh: '未测', skip_reason: '免 .exe 极速体检未导出 Gerber，请启动伴侣 .exe', count: 0 },
+          { key: 'drill', label_zh: '钻孔与槽孔', status: 'skipped', status_label_zh: '未测', skip_reason: '免 .exe 极速体检未导出钻孔，请启动伴侣 .exe', count: 0 },
+          { key: 'pad_mask', label_zh: '阻焊开窗', status: 'skipped', status_label_zh: '未测', skip_reason: '免 .exe 极速体检未导出阻焊层，请启动伴侣 .exe', count: 0 },
+          { key: 'stencil', label_zh: '钢网开窗', status: 'skipped', status_label_zh: '未测', skip_reason: '免 .exe 极速体检未导出钢网层，请启动伴侣 .exe', count: 0 },
+          { key: 'cpl', label_zh: '贴片坐标', status: 'skipped', status_label_zh: '未测', skip_reason: '免 .exe 极速体检未导出 CPL，请启动伴侣 .exe', count: 0 },
           { key: 'bom_cpl', label_zh: '位号/料号/省钱体检', status: hasBlocking ? 'fail' : (counts.warn ? 'warn' : 'pass'), count: counts.total },
-          { key: 'connectivity', label_zh: '铜皮光栅 (需 .exe)', status: 'skip', count: 0 },
+          { key: 'connectivity', label_zh: '铜皮连通域', status: 'skipped', status_label_zh: '未测', skip_reason: '铜皮 1-bit 光栅断短路需启动伴侣 jlc-verify-bridge.exe', count: 0 },
         ],
       },
       degraded_checks: [
@@ -1633,6 +1792,69 @@ var edaEsbuildExportName = (() => {
           body: { seq: evSeq, result: clrRes },
         });
         handledCount += 1;
+      } else if (evType === 'verify_live') {
+        _toast('🤖 AI 正在遥控 FabVerify 导出并校验当前 PCB...', 'info', 4);
+        let ackPayload;
+        try {
+          const liveRes = await verifyCurrentPcbLive({
+            _fromRpc: true,
+            bridgeUrl: baseUrl,
+            variant: evPayload.variant || 'default',
+            strict: Boolean(evPayload.strict),
+            overlayFormat: evPayload.overlay_format || 'png',
+            projectPath: evPayload.project_path || '',
+            autoOpenPanel: evPayload.auto_open_panel !== false,
+          });
+          ackPayload = {
+            ok: true,
+            status: liveRes && liveRes.status ? liveRes.status : 'pass',
+            counts: liveRes && liveRes.counts ? liveRes.counts : { fatal: 0, error: 0, warn: 0, total: 0 },
+            finding_count: liveRes && Array.isArray(liveRes.findings) ? liveRes.findings.length : 0,
+            report_dir: liveRes && liveRes.report_dir ? liveRes.report_dir : null,
+            report_html_url: liveRes && liveRes.report_html_url ? liveRes.report_html_url : null,
+            zh_summary: liveRes && liveRes.zh_summary ? liveRes.zh_summary : '',
+          };
+        } catch (vErr) {
+          ackPayload = {
+            ok: false,
+            error: String(vErr && vErr.message ? vErr.message : vErr),
+          };
+        }
+        await _bridgeFetchJson(baseUrl + '/events/ack', {
+          method: 'POST',
+          body: { seq: evSeq, result: ackPayload },
+        });
+        if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
+          eda.sys_MessageBus.publish(TOPIC_BRIDGE_EVENT, { type: 'verify_live', seq: evSeq, ok: ackPayload.ok });
+        }
+        handledCount += 1;
+      } else if (evType === 'highlight') {
+        let hlRes;
+        try {
+          hlRes = await highlightTargetsOnCanvas(evPayload);
+        } catch (hlErr) {
+          hlRes = { ok: false, error: String(hlErr && hlErr.message ? hlErr.message : hlErr) };
+        }
+        await _bridgeFetchJson(baseUrl + '/events/ack', {
+          method: 'POST',
+          body: { seq: evSeq, result: hlRes },
+        });
+        if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
+          eda.sys_MessageBus.publish(TOPIC_BRIDGE_EVENT, { type: 'highlight', seq: evSeq, ok: Boolean(hlRes && hlRes.ok) });
+        }
+        handledCount += 1;
+      } else if (evType === 'open_panel') {
+        let panelOpened = false;
+        try {
+          panelOpened = Boolean(await openVerifyPanel());
+        } catch (_opErr) {
+          panelOpened = false;
+        }
+        await _bridgeFetchJson(baseUrl + '/events/ack', {
+          method: 'POST',
+          body: { seq: evSeq, result: { ok: true, opened: panelOpened } },
+        });
+        handledCount += 1;
       }
     }
     if (Number(data.seq || 0) > bridgeEventSeq) {
@@ -1688,14 +1910,39 @@ var edaEsbuildExportName = (() => {
     return getBridgeState();
   }
 
+  async function autoConnectBridgeSilently(bridgeUrl) {
+    if (bridgeLoopRunning || userManuallyDisabledBridge) {
+      return getBridgeState();
+    }
+    if (autoConnectPromise) {
+      return await autoConnectPromise;
+    }
+    autoConnectPromise = (async () => {
+      try {
+        const found = await discoverBridgeUrl(bridgeUrl);
+        if (found && found.bridgeUrl && !bridgeLoopRunning && !userManuallyDisabledBridge) {
+          startBridgeEventLoop(found.bridgeUrl);
+        }
+      } catch (_silentErr) {
+        // Completely silent when local companion bridge is not running
+      } finally {
+        autoConnectPromise = null;
+      }
+      return getBridgeState();
+    })();
+    return await autoConnectPromise;
+  }
+
   async function toggleBridgeLink(bridgeUrl) {
     ensureRpcServices();
     try {
       if (bridgeLoopRunning) {
+        userManuallyDisabledBridge = true;
         const state = stopBridgeEventLoop();
         _toast('FabVerify：AI 实时联动已关闭。', 'info', 3);
         return state;
       }
+      userManuallyDisabledBridge = false;
       const state = startBridgeEventLoop(bridgeUrl);
       _toast('FabVerify：已开启 AI 实时联动（' + activeBridgeUrl + '）。', 'info', 3);
       return state;
@@ -1742,6 +1989,9 @@ var edaEsbuildExportName = (() => {
 
   async function openVerifyPanel() {
     ensureRpcServices();
+    if (!bridgeLoopRunning && !bridgeConnected) {
+      autoConnectBridgeSilently().catch(() => null);
+    }
     try {
       if (typeof eda !== 'undefined' && eda.sys_IFrame && typeof eda.sys_IFrame.openIFrame === 'function') {
         const opened = await eda.sys_IFrame.openIFrame(
@@ -1802,6 +2052,7 @@ var edaEsbuildExportName = (() => {
 
   function activate() {
     ensureRpcServices();
+    autoConnectBridgeSilently().catch(() => null);
   }
 
   return {
@@ -1810,6 +2061,8 @@ var edaEsbuildExportName = (() => {
     loadFindingsFile,
     clearHighlights,
     locateFindingOnCanvas,
+    highlightTargetsOnCanvas,
+    autoConnectBridgeSilently,
     normalizeReportPayload,
     findingToMilGeometry,
     extractRawPrimitiveIds,

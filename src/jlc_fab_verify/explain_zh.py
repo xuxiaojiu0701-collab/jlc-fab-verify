@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
+
+_MULTIMETER_PROBE_RE = re.compile(r"\(multimeter probe:\s*([^)]+)\)", re.IGNORECASE)
 
 SEVERITY_ZH: dict[str, str] = {
     "fatal": "致命·必须修复",
@@ -426,6 +429,15 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
             "重新导出 BOM 表格后再运行一次校验。",
         ],
     },
+    "BOM_SAME_LCSC_CONFLICT": {
+        "title": "同一立创编号对应了不同参数或封装",
+        "what": "器件 {designators} 在 BOM 中填了相同的立创 C 码，但它们的阻容类别、封装尺寸或标称值互相冲突。",
+        "impact": "通常是复制元件后忘了改立创编号！SMT 贴片厂会按同一个 C 码全部贴成同一种料，导致参数严重贴错甚至烧板。",
+        "fix": [
+            "在原理图或「器件管理器」逐一核对 {designators} 的实际值、封装与 Supplier Part（立创编号）。",
+            "为不同规格器件分别重新绑定正确的 Cxxxx 编号，重新导出 BOM 并再次校验。",
+        ],
+    },
     "BOM_QUANTITY_MISMATCH": {
         "title": "BOM 数量列与位号个数对不上",
         "what": "BOM 表格中 {designators} 所在行的「Quantity / 数量」数值与该行列出的位号实际个数不一致。",
@@ -530,6 +542,21 @@ def explain_finding_zh(
     sev = str(finding.get("severity") or "error").strip().lower()
     zh_severity = SEVERITY_ZH.get(sev, sev)
 
+    fix_steps = [
+        _safe_replace_tokens(
+            str(step),
+            designators=designators,
+            net_names=net_names,
+            layers=layers,
+            variant=variant_str,
+        )
+        for step in (tpl.get("fix") or [])
+    ]
+    probe_m = _MULTIMETER_PROBE_RE.search(str(finding.get("actual") or ""))
+    if probe_m:
+        probe_pair = probe_m.group(1).strip()
+        fix_steps.append(f"万用表蜂鸣档实测建议：表笔搭接 {probe_pair} 可直接验证物理通断。")
+
     return {
         "zh_title": _safe_replace_tokens(
             str(tpl["title"]),
@@ -552,16 +579,7 @@ def explain_finding_zh(
             layers=layers,
             variant=variant_str,
         ),
-        "zh_fix_steps": [
-            _safe_replace_tokens(
-                str(step),
-                designators=designators,
-                net_names=net_names,
-                layers=layers,
-                variant=variant_str,
-            )
-            for step in (tpl.get("fix") or [])
-        ],
+        "zh_fix_steps": fix_steps,
         "zh_severity": zh_severity,
     }
 

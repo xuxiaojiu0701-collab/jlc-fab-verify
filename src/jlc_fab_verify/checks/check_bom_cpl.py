@@ -7,9 +7,13 @@ import re
 from typing import Any
 
 from ..aligner import transform_point
+from ..cost_optimizer import normalize_component_value, normalize_package_key
 from ._common import make_finding, resolve_fab_context
 
 LCSC_CODE_RE = re.compile(r"^C\d{4,}$", re.IGNORECASE)
+_STD_SMD_PKGS = {"0201", "0402", "0603", "0805", "1206", "1210", "2010", "2512"}
+_PASSIVE_CAP_NORM_RE = re.compile(r"^\d+(?:\.\d+)?(?:pF|nF|uF)$")
+_PASSIVE_RES_NORM_RE = re.compile(r"^\d+(?:\.\d+)?(?:R|k|M)$")
 
 
 def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any]]:
@@ -233,6 +237,77 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                         delta_unit="count",
                     )
                 )
+
+        # 2b. Same LCSC code assigned to conflicting passive category / SMD package / normalized value
+        lcsc_entries: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for des in sorted(in_bom_des):
+            brow = bom_by_des.get(des)
+            if brow is None:
+                continue
+            comp = truth_by_des[des]
+            eff_lcsc = str(brow.lcsc_code or comp.get("lcsc_code") or "").strip().upper()
+            if not eff_lcsc or not LCSC_CODE_RE.match(eff_lcsc):
+                continue
+            pref_m = re.match(r"^[A-Za-z]+", des)
+            pref = pref_m.group(0).upper() if pref_m else ""
+            raw_val = str(brow.value or brow.comment or "").strip()
+            raw_fp = str(brow.footprint or comp.get("footprint_norm") or "").strip()
+            pkg_norm = normalize_package_key(raw_fp)
+            std_pkg = pkg_norm if pkg_norm in _STD_SMD_PKGS else ""
+            val_norm = normalize_component_value(raw_val, des) if pref in {"R", "C"} else ""
+            if pref == "C" and not _PASSIVE_CAP_NORM_RE.match(val_norm):
+                val_norm = ""
+            elif pref == "R" and not _PASSIVE_RES_NORM_RE.match(val_norm):
+                val_norm = ""
+            lcsc_entries[eff_lcsc].append(
+                {
+                    "designator": des,
+                    "comp": comp,
+                    "prefix": pref if pref in {"R", "C", "L"} else "",
+                    "std_pkg": std_pkg,
+                    "val_norm": val_norm,
+                }
+            )
+
+        for lcsc_code, entries in sorted(lcsc_entries.items()):
+            if len(entries) < 2:
+                continue
+            reasons: list[str] = []
+            passive_prefs = sorted({e["prefix"] for e in entries if e["prefix"]})
+            if len(passive_prefs) > 1:
+                reasons.append(f"categories={'/'.join(passive_prefs)}")
+            std_pkgs = sorted({e["std_pkg"] for e in entries if e["std_pkg"]})
+            if len(std_pkgs) > 1:
+                reasons.append(f"packages={'/'.join(std_pkgs)}")
+            if len(passive_prefs) <= 1:
+                vals = sorted({e["val_norm"] for e in entries if e["val_norm"]})
+                if len(vals) > 1:
+                    reasons.append(f"values={'/'.join(vals)}")
+            if not reasons:
+                continue
+            first_comp = entries[0]["comp"]
+            cx, cy = float(first_comp["x_mm"]), float(first_comp["y_mm"])
+            des_list = [e["designator"] for e in entries][:12]
+            pid_list = [str(e["comp"]["pcb_primitive_id"]) for e in entries][:12]
+            findings.append(
+                make_finding(
+                    check_type="bom_cpl",
+                    severity="error",
+                    layer=str(first_comp["side"]),
+                    designators=des_list,
+                    pcb_primitive_ids=pid_list,
+                    x=cx,
+                    y=cy,
+                    bbox_mm=(cx - 0.8, cy - 0.8, cx + 0.8, cy + 0.8),
+                    expected=f"Single consistent component spec/package for LCSC code {lcsc_code}",
+                    actual=(
+                        f"Same LCSC code {lcsc_code} assigned to conflicting specs "
+                        f"({'; '.join(reasons)}) across {', '.join(des_list)}"
+                    ),
+                    delta=float(len(entries)),
+                    delta_unit="count",
+                )
+            )
 
         for des in sorted(set(bom_by_des) - in_bom_des - dnp_des):
             comp = truth_by_des.get(des)

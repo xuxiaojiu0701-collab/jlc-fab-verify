@@ -764,6 +764,45 @@ def _closest_net_pad_midpoint(
     )
 
 
+def _pick_best_surface_probe_pad(pads: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Pick the easiest-to-probe exposed surface pad (top/bottom/multi) for a multimeter tip."""
+    surface = [p for p in pads if str(p.get("layer") or "").lower() in {"top", "bottom", "multi"}]
+    candidates = surface if surface else list(pads)
+    if not candidates:
+        return None
+
+    def _score(pad: dict[str, Any]) -> tuple[int, int, float, str]:
+        w = max(0.0, float(pad.get("width_mm") or 0.0))
+        h = max(0.0, float(pad.get("height_mm") or 0.0))
+        min_dim = min(w, h)
+        area = w * h
+        has_des = 1 if str(pad.get("designator") or "").strip() else 0
+        comfortable = 1 if min_dim >= 0.35 else 0
+        # Sort descending on has_des, comfortable, area; ascending on pad_id via reverse logic below
+        return (has_des, comfortable, round(area, 4), "")
+
+    best = sorted(
+        candidates,
+        key=lambda p: (-_score(p)[0], -_score(p)[1], -_score(p)[2], str(p.get("pad_id") or "")),
+    )[0]
+    return best
+
+
+def _format_probe_pad(pad: dict[str, Any] | None) -> str:
+    if not pad:
+        return ""
+    des = str(pad.get("designator") or "").strip()
+    pnum = str(pad.get("pad_number") or "").strip()
+    layer = str(pad.get("layer") or "top").strip()
+    if des and pnum:
+        ref = f"{des}.{pnum}"
+    elif des:
+        ref = des
+    else:
+        ref = str(pad.get("pad_id") or "pad")
+    return f"{ref}[{layer}]"
+
+
 def _verify_shorts_tiled_fine(
     *,
     layers: list[str],
@@ -1050,6 +1089,12 @@ def _verify_shorts_tiled_fine(
         all_short_pads = [p for plist in net_map.values() for p in plist]
         desigs = sorted({str(p["designator"]) for p in all_short_pads if p.get("designator")})[:12]
         pids = sorted({str(p["pad_id"]) for p in all_short_pads})[:16]
+        probe_hint = ""
+        if len(shorted_nets) >= 2:
+            pa = _format_probe_pad(_pick_best_surface_probe_pad(net_map[shorted_nets[0]]))
+            pb = _format_probe_pad(_pick_best_surface_probe_pad(net_map[shorted_nets[1]]))
+            if pa and pb and pa != pb:
+                probe_hint = f" (multimeter probe: {pa} <-> {pb})"
         short_findings.append(
             make_finding(
                 check_type="net_short",
@@ -1062,7 +1107,7 @@ def _verify_shorts_tiled_fine(
                 y=r6(my),
                 bbox_mm=[r6(mx - 1.0), r6(my - 1.0), r6(mx + 1.0), r6(my + 1.0)],
                 expected=f"Nets {', '.join(shorted_nets)} are electrically isolated",
-                actual=f"Copper/PTH connected-component bridge shorts nets: {', '.join(shorted_nets)}",
+                actual=f"Copper/PTH connected-component bridge shorts nets: {', '.join(shorted_nets)}{probe_hint}",
                 delta=float(len(shorted_nets) - 1),
                 delta_unit="count",
             )
@@ -1196,10 +1241,16 @@ def run_check(design_truth: dict[str, Any], fab_data: dict[str, Any]) -> list[di
             key=lambda plist: (len(plist), str(plist[0]["pad_id"])),
         )
         broken_group = sorted_groups[0]
+        main_group = sorted_groups[-1]
         rep_pad = broken_group[0]
         bx0, by0, bx1, by1 = pad_rotated_bbox(rep_pad)
         desigs = sorted({str(p["designator"]) for p in broken_group if p.get("designator")})
         pids = sorted({str(p["pad_id"]) for p in broken_group})
+        probe_hint = ""
+        pa = _format_probe_pad(_pick_best_surface_probe_pad(broken_group))
+        pb = _format_probe_pad(_pick_best_surface_probe_pad(main_group))
+        if pa and pb and pa != pb:
+            probe_hint = f" (multimeter probe: {pa} <-> {pb})"
         findings.append(
             make_finding(
                 check_type="net_open",
@@ -1212,7 +1263,7 @@ def run_check(design_truth: dict[str, Any], fab_data: dict[str, Any]) -> list[di
                 y=r6(float(rep_pad["y_mm"])),
                 bbox_mm=[bx0, by0, bx1, by1],
                 expected=f"Net {net_name} forms 1 connected copper component",
-                actual=f"Net {net_name} splits into {len(groups)} disconnected components",
+                actual=f"Net {net_name} splits into {len(groups)} disconnected components{probe_hint}",
                 delta=float(len(groups) - 1),
                 delta_unit="count",
             )

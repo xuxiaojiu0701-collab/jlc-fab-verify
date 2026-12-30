@@ -1,0 +1,41 @@
+name: 误报 / Bug 反馈（Bug or False Positive）
+description: 反馈核验误报、漏检、插件连接异常或解析问题（请勿上传私密商业工程文件）
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！`jlc-fab-verify` 100% 本地只读运行，**请勿直接上传私密或涉密商业工程**。
+        你可以在插件面板点击 **「复制诊断」**，或在终端运行 `jlc-verify doctor --json` 获取脱敏环境信息贴在下方。
+  - type: dropdown
+    id: component
+    attributes:
+      label: 涉及模块
+      options:
+        - 嘉立创 EDA 扩展 (.eext) / 一键实检
+        - 免 Python 伴侣 (jlc-verify-bridge.exe) / AI MCP 遥控
+        - 核心核验误报 / 漏检 (Gerber / 钻孔 / 阻焊 / 钢网 / BOM / CPL / 铜皮)
+        - 交互式报告 (report.html / iBOM 手焊助手)
+        - CLI / 文档 / 其他
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本号（扩展与伴侣）
+      placeholder: 例如 v0.6.0（EasyEDA Pro V4.1.70+ / Windows 11）
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 现象描述与预期行为
+      placeholder: 请简述你点击了什么、出现了什么提示或误报（如哪一条 root_cause_code 与实际不符）。
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: 脱敏诊断信息（可选：面板「复制诊断」或 `jlc-verify doctor --json` 输出）
+      render: json

@@ -1,0 +1,19 @@
+name: 新功能 / 新规则建议（Feature Request）
+description: 建议新增实用的打样防翻车检查项、省钱规则或 AI 遥控体验改进
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到过什么真实打板 / SMT 翻车痛点？
+      placeholder: 请描述实际画板或下单中容易踩坑的场景（我们只做实用零误报功能）。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的检查或交互方式
+      placeholder: 例如：希望在体检单提示什么、或希望 AI 遥控新增哪类只读视图操作。
+    validations:
+      required: true

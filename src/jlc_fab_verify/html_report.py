@@ -1804,6 +1804,16 @@ def write_interactive_html_report(
     }}
     ALL_SIDES.forEach((s) => setupSvgInteractions(s, svgBySide[s]));
     applyLanguage("zh");
+    try {{
+      const urlParams = new URLSearchParams(window.location.search || "");
+      const reqTab = String(urlParams.get("tab") || "").trim().toLowerCase();
+      const reqHash = String(window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
+      if (reqTab === "ibom" || reqHash === "ibom") {{
+        setViewMode("ibom");
+      }} else if (reqTab === "group" || reqHash === "group") {{
+        setViewMode("group");
+      }}
+    }} catch (_tabErr) {{}}
     syncMarkerHighlights();
     syncLiveEnigBadge();
     window.addEventListener("focus", syncLiveEnigBadge);

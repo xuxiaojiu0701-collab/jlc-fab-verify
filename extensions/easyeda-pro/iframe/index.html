@@ -267,7 +267,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.5.0</span></div>
+      <div class="title">FabVerify <span class="ver">v0.6.0</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -335,13 +335,14 @@
 
   <div id="pane-sync" class="pane">
     <div class="controls" style="margin-top:0;">
+      <button id="btn-copy-mcp-cfg" class="btn primary" type="button" title="复制免 Python AI 遥控 MCP 配置（支持 Cursor / Antigravity / Claude Code / Codex / Cherry Studio）">🤖 复制 AI (MCP) 配置</button>
       <button id="btn-load-eda" class="btn" type="button">从 EDA 导入 JSON</button>
       <label class="btn">选择本地文件<input id="file-input" type="file" accept=".json" style="display:none;"/></label>
       <button id="btn-sync-bridge" class="btn" type="button">同步本地伴侣 (:49635)</button>
       <button id="btn-copy-full-ai" class="btn" type="button">复制完整 AI 修复提示词</button>
       <button id="btn-clear" class="btn" type="button">清除画布高亮</button>
     </div>
-    <div class="hint">① 导入他人或 CI 生成的 verify_findings.json（不开伴侣也能离线高亮定位）；② 点「复制完整 AI 修复提示词」可直接粘贴给任意大模型指导修改；③ 点右上角「连接 AI 联动」后，外部 MCP AI 助手可实时推送报告并自动缩放定位画布。</div>
+    <div class="hint">① 点「复制 AI (MCP) 配置」粘贴到任意支持 MCP 的 AI 客户端，免装 Python 即可让 AI 一句话遥控校验并高亮画布（启动伴侣后自动静默连接）；② 也可离线导入 verify_findings.json 或复制提示词给任意网页大模型。</div>
   </div>
 
   <div id="bridge-guide-card" class="guide-card" aria-label="本地伴侣引擎连接指引">
@@ -459,7 +460,7 @@
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
-    const EXT_VERSION = "0.4.1";
+    const EXT_VERSION = "0.6.0";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -1151,15 +1152,21 @@
       const matrix = bs && Array.isArray(bs.checks_matrix) && bs.checks_matrix.length > 0
         ? bs.checks_matrix
         : buildFallbackChecksMatrix(rep);
-      const ICONS = { pass: "✓ ", fail: "✕ ", warn: "⚠ ", skipped: "⏭ " };
+      const ICONS = { pass: "✓ ", fail: "✕ ", warn: "⚠ ", skipped: "○ ", skip: "○ ", untested: "○ " };
       matrix.forEach((item) => {
         const pill = document.createElement("button");
         pill.type = "button";
-        const st = String(item.status || "pass");
-        pill.className = "chk-pill " + st + (checkFilter === item.key ? " active" : "");
-        const cntTxt = Number(item.count || 0) > 0 ? (" (" + item.count + ")") : "";
-        pill.textContent = (ICONS[st] || "") + (item.label_zh || item.key) + cntTxt;
-        pill.title = Number(item.count || 0) > 0 ? "点击仅查看此检查项的问题" : "无异常";
+        const rawSt = String(item.status || "pass").toLowerCase();
+        const isUntested = rawSt === "skipped" || rawSt === "skip" || rawSt === "untested";
+        const stClass = isUntested ? "skipped" : rawSt;
+        pill.className = "chk-pill " + stClass + (checkFilter === item.key ? " active" : "");
+        const cntTxt = Number(item.count || 0) > 0 ? (" (" + item.count + ")") : (isUntested ? " · 未测" : "");
+        pill.textContent = (ICONS[rawSt] || "") + (item.label_zh || item.key) + cntTxt;
+        if (isUntested) {
+          pill.title = item.skip_reason ? ("未测：" + String(item.skip_reason)) : "未测（缺少对应生产文件或未连接伴侣 .exe）";
+        } else {
+          pill.title = Number(item.count || 0) > 0 ? "点击仅查看此检查项的问题" : "已通过，无异常";
+        }
         pill.addEventListener("click", () => {
           if (checkFilter === item.key) {
             checkFilter = "";
@@ -1985,6 +1992,20 @@
         setStatus("同步伴侣服务失败: " + String(err));
       }
     });
+
+    const btnCopyMcpCfg = document.getElementById("btn-copy-mcp-cfg");
+    if (btnCopyMcpCfg) {
+      btnCopyMcpCfg.addEventListener("click", () => {
+        const mcpJson = JSON.stringify({
+          mcpServers: {
+            "jlc-fab-verify": {
+              url: bridgeUrl + "/mcp",
+            },
+          },
+        }, null, 2);
+        copyText(mcpJson, "已复制免 Python AI (MCP) 配置（" + bridgeUrl + "/mcp），粘贴到 Cursor / Antigravity / Claude Code 即可遥控当前插件！");
+      });
+    }
 
     document.getElementById("btn-copy-full-ai").addEventListener("click", () => {
       copyText(buildLocalPrompt(null), "已复制完整 AI 修复提示词到剪贴板。");

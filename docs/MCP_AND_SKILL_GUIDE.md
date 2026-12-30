@@ -1,16 +1,24 @@
-# MCP Server & Agent Integration Guide
+# MCP Server & Zero-Python AI Remote Control Guide
 
-`jlc-fab-verify` ships with a **zero-external-dependency** stdio MCP server (`jlc-verify-mcp` / `python -m jlc_fab_verify.mcp_server`), an LLM-compact `--report-format agent` mode, and a standard Agent Skill ([SKILL.md](../skills/jlc-fab-verify/SKILL.md)) compatible with any modern AI coding assistant.
+`jlc-fab-verify` ships with **two zero-external-dependency MCP transports** exposing the exact same **8 compact, orthogonal, strictly read-only tools**:
 
-## Available MCP Capabilities
+1. **Zero-Python Streamable HTTP (`POST http://127.0.0.1:49635/mcp`)** — built directly into `jlc-verify-bridge.exe` (no Python, no `git clone`, no `PYTHONPATH`). Just double-click `jlc-verify-bridge.exe` and paste the 5-line JSON below into Cursor, Antigravity, Claude Code, Codex, or Cherry Studio.
+2. **Stdio MCP (`jlc-verify-mcp` / `python -m jlc_fab_verify.mcp_server`)** — ideal for headless CI, scripts, or local Python installs.
 
-- **Tools**:
+Run `jlc-verify doctor` anytime to inspect Python/OpenCV/Pillow backends, loopback ports (`49635, 39635, 29635, 19635, 49636, 49637`), live bridge status, and print a ready-to-copy MCP JSON snippet.
+
+## Available MCP Capabilities (8 Tools + Skill + 2 Prompts)
+
+- **Live EasyEDA Pro Remote-Control Tools (Strictly Read-Only)**:
+  - `verify_open_pcb_in_easyeda`: Remotely triggers the connected EasyEDA Pro `.eext` extension to export the currently open PCB (Gerber + Drill + BOM + CPL), run full 7-check verification + JLCPCB cost-saving tips, refresh the sign-off panel, and return grouped root causes plus `report_html_url` & `ibom_url`.
+  - `control_easyeda_view`: Read-only view actions — `status` (bridge/extension/board/last run), `highlight` (select & zoom arbitrary `designators`, `net_names`, and/or `x_mm, y_mm` coordinates with no `finding_id` required), `open_panel`, `open_report` (`overlay` or `ibom` hand-solder view), and `clear`.
+- **File & Closed-Loop Verification Tools**:
   - `verify_fab_package`: Cross-source verify `.eprj3` vs Gerber/Excellon/BOM/CPL (dir or `.zip`) -> returns `agent_report.json` with grouped root causes and fix steps; automatically syncs to an active local `jlc-verify-bridge` (`127.0.0.1:49635`) unless `JLC_VERIFY_DISABLE_BRIDGE_SYNC=1`.
   - `inspect_project_variants`: Read board summary and `.evar` assembly variants / DNP component lists.
   - `explain_finding`: Inspect specific `finding_id` / `root_cause_code` locations and zoomed `crops/*.png` evidence.
-  - `compare_verification_runs`: Diff before/after runs to confirm `RESOLVED` and zero regressions.
+  - `compare_verification_runs`: Diff before/after runs to confirm `RESOLVED` and zero regressions, with anti-cheat **`BASELINE_DRIFT`** detection (catches changed project/variant/layer count, newly skipped checks, or deleted components).
   - `get_verification_capabilities`: Query active checks, exit codes, and scope boundaries.
-  - `locate_finding_in_easyeda`: Read-only highlight/zoom locating inside a running EasyEDA Pro session — dispatches via connected native `.eext` extension over `jlc-verify-bridge` (`127.0.0.1:49635`) first, falls back to `Run API Gateway` (`127.0.0.1:49620–49629`), or returns deterministic `dry_run` JS payload.
+  - `locate_finding_in_easyeda`: Read-only highlight/zoom locating of a specific `finding_id` from a saved report directory inside EasyEDA Pro.
 - **Resource**: `jlc-fab-verify://skill/SKILL.md`
 - **Prompts**: `verify_and_diagnose`, `closed_loop_reverify`
 
@@ -19,6 +27,22 @@
 ---
 
 ## Client Configuration Examples
+
+### 0. Zero-Python Streamable HTTP (Recommended — Works in Cursor / Antigravity / Claude Code / Codex / Cherry Studio)
+
+Start `jlc-verify-bridge.exe` (or `jlc-verify-bridge serve`) and click **「🤖 复制 AI 接入配置」** in the bridge window, or paste:
+
+```json
+{
+  "mcpServers": {
+    "jlc-fab-verify": {
+      "url": "http://127.0.0.1:49635/mcp"
+    }
+  }
+}
+```
+
+> Loopback-only (`127.0.0.1` / `localhost`) with Origin validation against browser CSRF. If Windows reserves port `49635`, the bridge automatically switches to `39635 / 29635 / 19635 / 49636 / 49637` and displays the live `/mcp` URL in its status window.
 
 > Replace `/path/to/jlc-fab-verify` with your local clone path (e.g. `~/workspace/jlc-fab-verify`). If you installed the package with `pip install .` or `pip install -e .`, you can also invoke `jlc-verify-mcp` directly without `PYTHONPATH`.
 
@@ -96,4 +120,4 @@ stdout prints pure `agent_report.json` while status logs go cleanly to stderr.
 2. **Board-C (4-Layer Native `.evar` Variant DNP Leak)**:
    - `inspect_project_variants("examples/board_c_variant/project")` discovers `"lite": ["C1", "R1", "R2"]`.
    - Verifying `fab_default_clean.zip` with `variant="lite"` flags `DNP_VARIANT_LEAK_CPL` + `DNP_VARIANT_LEAK_BOM` on `C1, R1, R2`.
-   - Re-verifying with `variant="default"` (or exporting `lite`) yields `verdict: "PASS"`, and `compare_verification_runs` reports `closed_loop_status: "RESOLVED"`.
+   - Re-exporting a clean `lite` package (with `C1, R1, R2` omitted) and re-verifying with `variant="lite"` yields `verdict: "PASS"`, and `compare_verification_runs` reports `closed_loop_status: "RESOLVED"`. (Attempting to switch `variant="lite"` -> `"default"` without fixing the `lite` export is blocked with `closed_loop_status: "BASELINE_DRIFT"`.)

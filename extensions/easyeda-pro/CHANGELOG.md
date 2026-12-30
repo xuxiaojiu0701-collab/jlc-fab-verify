@@ -2,6 +2,23 @@
 
 本文件记录 **FabVerify 制造验证助手**（`fab-verify-inspector`）嘉立创 EDA 专业版扩展的主要版本更新。
 
+## [0.6.0] - 2026-12-29
+
+### 新增（免 Python AI 一行 URL 遥控插件 + 实用零误报核验升级）
+- **免 Python AI 遥控（Streamable HTTP `POST /mcp`）**：
+  - 本地伴侣 `jlc-verify-bridge.exe` 内置 `POST /mcp`（MCP Streamable HTTP），无需安装 Python 或配置 `PYTHONPATH`，在 Cursor / Antigravity / Claude Code / Codex / Cherry Studio 粘贴 `http://127.0.0.1:49635/mcp`（小窗与插件面板均支持 **「🤖 复制 AI 接入配置」**）即可直连。
+  - 新增 2 个只读遥控 MCP 工具（总计 8 个精炼正交工具，通过 OpenAI / Anthropic / Gemini 3 厂商 Schema 校验）：
+    - `verify_open_pcb_in_easyeda`：AI 一句话遥控插件导出当前 PCB 并执行全量 7 维核验 + 省钱排雷，返回《出厂签收体检单》与 `report.html` / `iBOM` 链接。
+    - `control_easyeda_view`：只读查询连接状态、在画布高亮缩放任意位号/网络/坐标、打开面板、直达手焊助手（`view="ibom"`）或清除画布标记。
+  - 扩展启动及打开面板时**静默自动探测并连接本机伴侣**（伴侣未启动时零打扰、无错误弹窗；手动关闭联动时尊重用户偏好）。
+- **实用零误报核心升级**：
+  - **同一立创料号冲突拦截（`BOM_SAME_LCSC_CONFLICT`）**：利用阻容值归一化（`0.1uF == 100nF` 零误报）拦截复制器件后忘改立创 C 码导致的跨类别/跨封装/跨值贴错料事故。
+  - **断/短路万用表最佳表笔测点推荐**：真实 `net_open` / `net_short` 自动选出两岛最易下笔的顶/底层大焊盘并在中文修复指引给出蜂鸣档测点建议。
+  - **盘中孔中性工艺提示（`VIA_IN_SMD_PAD_ADVISORY`）**：以纯 `info` 提示呈现（绝不发 `warn`/`error`，避免误伤 QFN/ESP32 散热过孔）。
+  - **灰色 `未测` 状态透明展示**：缺层/缺 BOM 或免 `.exe` 极速体检模式下，未执行的项目明确标灰显示 `○ ... · 未测` 与跳过原因。
+  - **防作弊基线漂移拦截（`BASELINE_DRIFT`）**：`compare_verification_runs` 检测工程、变体、层数、器件数缩减或新增跳过项，防止 AI 篡改基线“假装修好”。
+  - **只读自检命令 `jlc-verify doctor`**：一键检查 Python、OpenCV/Pillow 后端、候选端口状态与 MCP 接入配置。
+
 ## [0.5.0] - 2026-12-29
 
 ### 新增与体验升级（打样省钱排雷 + 交互式手焊助手 + 免 `.exe` 纯 JS 轻量体检）

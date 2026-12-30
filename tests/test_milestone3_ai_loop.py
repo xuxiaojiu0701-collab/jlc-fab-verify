@@ -322,6 +322,8 @@ class TestMilestone3AILoop(unittest.TestCase):
                     "compare_verification_runs",
                     "get_verification_capabilities",
                     "locate_finding_in_easyeda",
+                    "verify_open_pcb_in_easyeda",
+                    "control_easyeda_view",
                 },
             )
 
@@ -409,7 +411,10 @@ class TestMilestone3AILoop(unittest.TestCase):
                     },
                 )
                 self.assertFalse(cmp_res["result"]["isError"])
-                self.assertEqual(cmp_res["result"]["structuredContent"]["closed_loop_status"], "RESOLVED")
+                cmp_sc = cmp_res["result"]["structuredContent"]
+                self.assertEqual(cmp_sc["closed_loop_status"], "BASELINE_DRIFT")
+                self.assertTrue(cmp_sc["baseline_drift_detected"])
+                self.assertTrue(any("variant changed" in r for r in cmp_sc["baseline_drift_reasons"]))
 
                 # Output-inside-input isolation guardrail via MCP
                 bad_out = _rpc(

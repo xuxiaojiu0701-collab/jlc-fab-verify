@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import contextvars
 import io
 import json
 import os
@@ -41,6 +42,10 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 LEGACY_PROJECT_SUFFIXES = {".eprj", ".eprj2"}
 SKILL_URI = "jlc-fab-verify://skill/SKILL.md"
 MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024
+_BRIDGE_URL_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "jlc_fab_verify_mcp_bridge_url_override",
+    default=None,
+)
 
 
 class _MCPFramingError(Exception):
@@ -230,6 +235,114 @@ TOOLS_SPEC: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "verify_open_pcb_in_easyeda",
+        "description": (
+            "Remotely trigger the connected EasyEDA Pro FabVerify extension (.eext) to export the currently "
+            "open PCB (Gerber + Drill + BOM + CPL) and run full read-only cross-source verification and "
+            "JLCPCB cost-saving tips via local jlc-verify-bridge, returning verdict, grouped root causes, "
+            "sign-off summary, and interactive report.html URL."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "variant": {
+                    "type": "string",
+                    "default": "default",
+                    "description": "Assembly variant name for .evar DNP evaluation (default: 'default').",
+                },
+                "strict": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "Promote warn findings to blocking errors.",
+                },
+                "overlay_format": {
+                    "type": "string",
+                    "enum": ["none", "svg", "png", "both"],
+                    "default": "png",
+                    "description": "Evidence crop/overlay format (default: 'png').",
+                },
+                "project_path": {
+                    "type": "string",
+                    "description": "Optional local .eprj3 project directory for full .evar / footprint truth.",
+                },
+                "auto_open_panel": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Automatically open the EasyEDA Pro FabVerify sign-off panel after verification.",
+                },
+                "timeout_sec": {
+                    "type": "number",
+                    "default": 45,
+                    "description": "Seconds to wait for EasyEDA Pro export and verification (5..120).",
+                },
+                "bridge_url": {
+                    "type": "string",
+                    "description": "Optional explicit loopback jlc-verify-bridge URL (http://127.0.0.1:<port>).",
+                },
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "control_easyeda_view",
+        "description": (
+            "Strictly read-only remote control of EasyEDA Pro FabVerify extension and interactive viewer: "
+            "inspect live connection status ('status'), highlight arbitrary designators/nets/mm coordinates "
+            "on the PCB canvas ('highlight'), open the in-EDA sign-off panel ('open_panel'), open interactive "
+            "report.html or hand-solder iBOM ('open_report'), or clear canvas markers ('clear')."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["status", "highlight", "open_panel", "open_report", "clear"],
+                    "description": "Read-only EasyEDA view control action.",
+                },
+                "designators": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Component designators to select/highlight when action='highlight' (e.g. ['U1', 'R12']).",
+                },
+                "net_names": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Net names to highlight when action='highlight' (e.g. ['GND', 'VCC_3V3']).",
+                },
+                "x_mm": {
+                    "type": "number",
+                    "description": "Optional X coordinate in mm for indicator box and zoom when action='highlight'.",
+                },
+                "y_mm": {
+                    "type": "number",
+                    "description": "Optional Y coordinate in mm for indicator box and zoom when action='highlight'.",
+                },
+                "label": {
+                    "type": "string",
+                    "description": "Optional short Chinese/English label shown in the EasyEDA Pro toast.",
+                },
+                "view": {
+                    "type": "string",
+                    "enum": ["overlay", "ibom"],
+                    "default": "overlay",
+                    "description": "Initial tab when action='open_report' ('overlay' copper view or 'ibom' hand-solder helper).",
+                },
+                "dry_run": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "If true, compute URLs/geometry without opening browser windows or live execution.",
+                },
+                "bridge_url": {
+                    "type": "string",
+                    "description": "Optional explicit loopback jlc-verify-bridge URL (http://127.0.0.1:<port>).",
+                },
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
 ]
 
 PROMPTS_SPEC: list[dict[str, Any]] = [
@@ -309,6 +422,9 @@ def _validate_project_path(raw: Any) -> Path:
 def _resolve_bridge_url(explicit_url: str | None = None, *, discover: bool = True) -> str | None:
     if isinstance(explicit_url, str) and explicit_url.strip():
         return _validate_loopback_url(explicit_url.strip())
+    override = _BRIDGE_URL_OVERRIDE.get()
+    if isinstance(override, str) and override.strip():
+        return _validate_loopback_url(override.strip())
     if os.environ.get("JLC_VERIFY_DISABLE_BRIDGE_SYNC", "").strip().lower() in {"1", "true", "yes"}:
         return None
     env_url = os.environ.get("JLC_VERIFY_BRIDGE_URL", "").strip()
@@ -321,13 +437,13 @@ def _resolve_bridge_url(explicit_url: str | None = None, *, discover: bool = Tru
     return _validate_loopback_url(f"http://127.0.0.1:{DEFAULT_BRIDGE_PORT}")
 
 
-def _bridge_http_json(
+def _bridge_http_json_ex(
     url: str,
     *,
     method: str = "GET",
     payload: dict[str, Any] | None = None,
     timeout: float = 0.2,
-) -> dict[str, Any] | None:
+) -> tuple[int | None, dict[str, Any] | None]:
     safe_url = _validate_loopback_url(url)
     data_bytes = (
         json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -342,9 +458,29 @@ def _bridge_http_json(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             parsed = json.loads(raw) if raw.strip() else {"ok": True}
-            return parsed if isinstance(parsed, dict) else None
+            return int(resp.status), (parsed if isinstance(parsed, dict) else None)
+    except urllib.error.HTTPError as err:
+        try:
+            raw = err.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else None
+            return int(err.code), (parsed if isinstance(parsed, dict) else {"ok": False, "error": str(err)})
+        except (OSError, json.JSONDecodeError):
+            return int(err.code), {"ok": False, "error": str(err)}
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError):
+        return None, None
+
+
+def _bridge_http_json(
+    url: str,
+    *,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    timeout: float = 0.2,
+) -> dict[str, Any] | None:
+    status, parsed = _bridge_http_json_ex(url, method=method, payload=payload, timeout=timeout)
+    if status is None or status >= 400:
         return None
+    return parsed
 
 
 def _try_push_report_to_bridge(report_dir: Path) -> dict[str, Any] | None:
@@ -537,7 +673,25 @@ def _tool_compare_verification_runs(args: dict[str, Any]) -> dict[str, Any]:
 
     before_data = json.loads(before_path.read_text(encoding="utf-8"))
     after_data = json.loads(after_path.read_text(encoding="utf-8"))
-    return _tool_ok(compare_agent_reports(before_data, after_data))
+    before_truth_path = Path(raw_before.strip()) / "design_truth.json"
+    after_truth_path = Path(raw_after.strip()) / "design_truth.json"
+    before_truth = None
+    after_truth = None
+    if before_truth_path.is_file() and after_truth_path.is_file():
+        try:
+            before_truth = json.loads(before_truth_path.read_text(encoding="utf-8"))
+            after_truth = json.loads(after_truth_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            before_truth = None
+            after_truth = None
+    return _tool_ok(
+        compare_agent_reports(
+            before_data,
+            after_data,
+            before_truth=before_truth,
+            after_truth=after_truth,
+        )
+    )
 
 
 def _tool_get_verification_capabilities(_args: dict[str, Any]) -> dict[str, Any]:
@@ -553,6 +707,8 @@ def _tool_get_verification_capabilities(_args: dict[str, Any]) -> dict[str, Any]
             "schema_version": SCHEMA_VERSION,
             "supported_checks": list(DEFAULT_COVERAGE),
             "limitations": list(DEFAULT_LIMITATIONS),
+            "mcp_tool_count": len(TOOLS_SPEC),
+            "mcp_http_endpoint_default": f"http://127.0.0.1:{DEFAULT_BRIDGE_PORT}/mcp",
             "exit_codes": {
                 str(EXIT_PASS): "PASS (zero fatal/error findings)",
                 str(EXIT_DEFECT): "FAIL (defects detected)",
@@ -617,6 +773,128 @@ def _tool_locate_finding_in_easyeda(args: dict[str, Any]) -> dict[str, Any]:
     return _tool_ok(res)
 
 
+def _tool_verify_open_pcb_in_easyeda(args: dict[str, Any]) -> dict[str, Any]:
+    raw_br = args.get("bridge_url")
+    explicit_br = str(raw_br).strip() if isinstance(raw_br, str) and raw_br.strip() else None
+    bridge_url = _resolve_bridge_url(explicit_br)
+    if not bridge_url:
+        return _tool_err(
+            "Local jlc-verify-bridge sync is disabled via JLC_VERIFY_DISABLE_BRIDGE_SYNC. "
+            "Pass an explicit loopback bridge_url or unset that variable."
+        )
+
+    overlay_format = str(args.get("overlay_format") or "png").strip().lower()
+    if overlay_format not in {"none", "svg", "png", "both"}:
+        raise ValueError(f"Invalid overlay_format: {overlay_format!r}")
+
+    try:
+        timeout_sec = max(5.0, min(120.0, float(args.get("timeout_sec", 45.0))))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("timeout_sec must be a number between 5 and 120.") from exc
+
+    body: dict[str, Any] = {
+        "variant": str(args.get("variant") or "default").strip() or "default",
+        "strict": bool(args.get("strict", False)),
+        "overlay_format": overlay_format,
+        "auto_open_panel": bool(args.get("auto_open_panel", True)),
+        "timeout_sec": timeout_sec,
+    }
+    raw_proj = args.get("project_path")
+    if isinstance(raw_proj, str) and raw_proj.strip():
+        body["project_path"] = raw_proj.strip()
+
+    status, resp = _bridge_http_json_ex(
+        f"{bridge_url}/remote/verify-live",
+        method="POST",
+        payload=body,
+        timeout=timeout_sec + 5.0,
+    )
+    if status is None or resp is None:
+        return _tool_ok(
+            {
+                "ok": False,
+                "code": "BRIDGE_OFFLINE",
+                "bridge_url": bridge_url,
+                "extension_connected": False,
+                "error": f"Cannot reach local jlc-verify-bridge at {bridge_url}.",
+                "next_steps": [
+                    "Double-click jlc-verify-bridge.exe (or run `jlc-verify-bridge serve`).",
+                    "Open a PCB document in EasyEDA Pro with FabVerify installed and 'Allow External Interaction' checked.",
+                    "Call verify_open_pcb_in_easyeda again.",
+                ],
+            }
+        )
+    if status >= 400 and resp.get("ok") is not True:
+        return _tool_err(str(resp.get("error") or f"Bridge returned HTTP {status}"))
+    return _tool_ok(resp)
+
+
+def _tool_control_easyeda_view(args: dict[str, Any]) -> dict[str, Any]:
+    action = str(args.get("action") or "").strip().lower()
+    if action not in {"status", "highlight", "open_panel", "open_report", "clear"}:
+        raise ValueError(
+            f"Invalid action: {action!r}. Expected one of status, highlight, open_panel, open_report, clear."
+        )
+
+    raw_br = args.get("bridge_url")
+    explicit_br = str(raw_br).strip() if isinstance(raw_br, str) and raw_br.strip() else None
+    bridge_url = _resolve_bridge_url(explicit_br)
+    if not bridge_url:
+        return _tool_err(
+            "Local jlc-verify-bridge sync is disabled via JLC_VERIFY_DISABLE_BRIDGE_SYNC. "
+            "Pass an explicit loopback bridge_url or unset that variable."
+        )
+
+    body: dict[str, Any] = {
+        "action": action,
+        "dry_run": bool(args.get("dry_run", False)),
+    }
+    if "designators" in args and args["designators"] is not None:
+        if not isinstance(args["designators"], list):
+            raise ValueError("designators must be a list of strings.")
+        body["designators"] = [str(d).strip() for d in args["designators"] if str(d).strip()]
+    if "net_names" in args and args["net_names"] is not None:
+        if not isinstance(args["net_names"], list):
+            raise ValueError("net_names must be a list of strings.")
+        body["net_names"] = [str(n).strip() for n in args["net_names"] if str(n).strip()]
+    if args.get("x_mm") is not None:
+        body["x_mm"] = float(args["x_mm"])
+    if args.get("y_mm") is not None:
+        body["y_mm"] = float(args["y_mm"])
+    if isinstance(args.get("label"), str) and args["label"].strip():
+        body["label"] = args["label"].strip()
+    if isinstance(args.get("view"), str) and args["view"].strip():
+        view_val = args["view"].strip().lower()
+        if view_val not in {"overlay", "ibom"}:
+            raise ValueError(f"Invalid view: {view_val!r}. Expected 'overlay' or 'ibom'.")
+        body["view"] = view_val
+
+    status, resp = _bridge_http_json_ex(
+        f"{bridge_url}/remote/control",
+        method="POST",
+        payload=body,
+        timeout=8.0,
+    )
+    if status is None or resp is None:
+        return _tool_ok(
+            {
+                "ok": False,
+                "action": action,
+                "code": "BRIDGE_OFFLINE",
+                "bridge_url": bridge_url,
+                "extension_connected": False,
+                "error": f"Cannot reach local jlc-verify-bridge at {bridge_url}.",
+                "next_steps": [
+                    "Double-click jlc-verify-bridge.exe (or run `jlc-verify-bridge serve`).",
+                    "Ensure EasyEDA Pro FabVerify extension has 'Allow External Interaction' checked.",
+                ],
+            }
+        )
+    if status >= 400 and resp.get("ok") is not True:
+        return _tool_err(str(resp.get("error") or f"Bridge returned HTTP {status}"))
+    return _tool_ok(resp)
+
+
 _TOOL_DISPATCH = {
     "verify_fab_package": _tool_verify_fab_package,
     "inspect_project_variants": _tool_inspect_project_variants,
@@ -624,6 +902,8 @@ _TOOL_DISPATCH = {
     "compare_verification_runs": _tool_compare_verification_runs,
     "get_verification_capabilities": _tool_get_verification_capabilities,
     "locate_finding_in_easyeda": _tool_locate_finding_in_easyeda,
+    "verify_open_pcb_in_easyeda": _tool_verify_open_pcb_in_easyeda,
+    "control_easyeda_view": _tool_control_easyeda_view,
 }
 
 
@@ -635,8 +915,25 @@ def _jsonrpc_error(req_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}}
 
 
-def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
+def handle_jsonrpc_message(
+    msg: dict[str, Any],
+    *,
+    bridge_url_override: str | None = None,
+) -> dict[str, Any] | None:
     """Handle one JSON-RPC 2.0 request or notification and return response dict (or None)."""
+    token = (
+        _BRIDGE_URL_OVERRIDE.set(_validate_loopback_url(bridge_url_override))
+        if isinstance(bridge_url_override, str) and bridge_url_override.strip()
+        else None
+    )
+    try:
+        return _handle_jsonrpc_message_inner(msg)
+    finally:
+        if token is not None:
+            _BRIDGE_URL_OVERRIDE.reset(token)
+
+
+def _handle_jsonrpc_message_inner(msg: dict[str, Any]) -> dict[str, Any] | None:
     if not isinstance(msg, dict) or msg.get("jsonrpc") != "2.0":
         return _jsonrpc_error(msg.get("id") if isinstance(msg, dict) else None, -32600, "Invalid Request")
 
@@ -669,8 +966,11 @@ def handle_jsonrpc_message(msg: dict[str, Any]) -> dict[str, Any] | None:
                 },
                 "serverInfo": {"name": "jlc-fab-verify", "version": __version__},
                 "instructions": (
-                    "Read SKILL.md via resources/read (jlc-fab-verify://skill/SKILL.md) and always verify "
-                    "PCB fabrication packages before board order in strictly read-only mode."
+                    "Read SKILL.md via resources/read (jlc-fab-verify://skill/SKILL.md). "
+                    "When the user has a PCB open in EasyEDA Pro with FabVerify running, call "
+                    "verify_open_pcb_in_easyeda to export & verify in one click, or control_easyeda_view "
+                    "to highlight components/nets or open interactive report.html / hand-solder iBOM. "
+                    "All operations are strictly read-only."
                 ),
             },
         )

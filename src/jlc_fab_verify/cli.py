@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
+import json
+import socket
 import sys
 from pathlib import Path
+from typing import Any
 
 from . import __version__
+from .eda_bridge import BRIDGE_CANDIDATE_PORTS, DEFAULT_BRIDGE_PORT, probe_bridge_health
 from .exit_codes import (
     EXIT_INPUT_ERROR,
     EXIT_PARSE_OR_ALIGN_ERROR,
@@ -16,6 +21,97 @@ from .runner import run_verification
 from .safety import OutputPathConflictError, assert_output_dir_isolated
 
 LEGACY_PROJECT_SUFFIXES = {".eprj", ".eprj2"}
+
+
+def run_doctor(*, host: str = "127.0.0.1", timeout: float = 0.25) -> dict[str, Any]:
+    """Run strictly read-only environment, raster backend, and loopback bridge self-diagnosis."""
+    deps = {
+        "cv2": importlib.util.find_spec("cv2") is not None,
+        "PIL": importlib.util.find_spec("PIL") is not None,
+        "numpy": importlib.util.find_spec("numpy") is not None,
+        "openpyxl": importlib.util.find_spec("openpyxl") is not None,
+        "yaml": importlib.util.find_spec("yaml") is not None,
+    }
+    raster_backend = "opencv-python (fast)" if deps["cv2"] else "Pillow (pure-python fallback)"
+
+    port_checks: list[dict[str, Any]] = []
+    running_bridge_url: str | None = None
+    running_health: dict[str, Any] | None = None
+
+    for port in BRIDGE_CANDIDATE_PORTS:
+        url = f"http://{host}:{port}"
+        health = probe_bridge_health(url, timeout=timeout)
+        if health is not None:
+            status = "bridge_running"
+            if running_bridge_url is None:
+                running_bridge_url = url
+                running_health = health
+        else:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                try:
+                    sock.bind((host, int(port)))
+                    status = "free"
+                except OSError as exc:
+                    winerr = getattr(exc, "winerror", None)
+                    status = f"unavailable(winerr={winerr})" if winerr else f"unavailable(errno={exc.errno})"
+        port_checks.append({"port": int(port), "status": status})
+
+    mcp_target_url = f"{running_bridge_url or f'http://{host}:{DEFAULT_BRIDGE_PORT}'}/mcp"
+    mcp_http_snippet = {
+        "mcpServers": {
+            "jlc-fab-verify": {
+                "url": mcp_target_url,
+            }
+        }
+    }
+    return {
+        "ok": True,
+        "readOnly": True,
+        "tool_version": __version__,
+        "python_version": sys.version.split()[0],
+        "platform": sys.platform,
+        "raster_backend": raster_backend,
+        "dependencies": deps,
+        "bridge_running": running_bridge_url is not None,
+        "bridge_url": running_bridge_url,
+        "mcp_url": mcp_target_url,
+        "extension_connected": bool(running_health.get("extension_connected")) if running_health else False,
+        "bridge_version": running_health.get("version") if running_health else None,
+        "candidate_ports": port_checks,
+        "mcp_http_config": mcp_http_snippet,
+    }
+
+
+def _main_doctor(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(
+        prog="jlc-verify doctor",
+        description="Read-only self-diagnosis for Python, raster backend, loopback bridge ports, and MCP config.",
+    )
+    p.add_argument("--json", action="store_true", help="Print JSON diagnostic report.")
+    args = p.parse_args(argv)
+    diag = run_doctor()
+    if args.json:
+        print(json.dumps(diag, indent=2, ensure_ascii=False))
+        return EXIT_PASS
+
+    print(f"jlc-fab-verify doctor v{diag['tool_version']} (Python {diag['python_version']} on {diag['platform']})")
+    print(f"- Raster backend : {diag['raster_backend']}")
+    dep_summary = ", ".join(f"{k}={'ok' if v else 'missing'}" for k, v in diag["dependencies"].items())
+    print(f"- Dependencies   : {dep_summary}")
+    if diag["bridge_running"]:
+        ext_state = "CONNECTED" if diag["extension_connected"] else "waiting for EasyEDA Pro"
+        print(
+            f"- Local bridge   : RUNNING at {diag['bridge_url']} "
+            f"(v{diag['bridge_version']}, extension: {ext_state})"
+        )
+    else:
+        print("- Local bridge   : OFFLINE (start jlc-verify-bridge.exe or `jlc-verify-bridge serve`)")
+    ports_line = ", ".join(f"{pc['port']}:{pc['status']}" for pc in diag["candidate_ports"])
+    print(f"- Loopback ports : {ports_line}")
+    print(f"- Zero-Python MCP: {diag['mcp_url']}")
+    print("- Copyable MCP JSON (Cursor / Antigravity / Claude Code / Codex / Cherry Studio):")
+    print(json.dumps(diag["mcp_http_config"], indent=2, ensure_ascii=False))
+    return EXIT_PASS
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -144,8 +240,12 @@ def validate_cli_inputs(args: argparse.Namespace) -> int | None:
 
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry."""
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if raw_argv and raw_argv[0] == "doctor":
+        return _main_doctor(raw_argv[1:])
+
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
 
     validation_error_code = validate_cli_inputs(args)
     if validation_error_code is not None:

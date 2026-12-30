@@ -45,12 +45,14 @@ BRIDGE_HIDDEN_IMPORTS = (
     "jlc_fab_verify.checks.check_pad_mask",
     "jlc_fab_verify.checks.check_stencil",
     "jlc_fab_verify.copper_render",
+    "jlc_fab_verify.cost_optimizer",
     "jlc_fab_verify.eda_bridge",
     "jlc_fab_verify.enig_badge",
     "jlc_fab_verify.exit_codes",
     "jlc_fab_verify.explain_zh",
     "jlc_fab_verify.fab_parser",
     "jlc_fab_verify.html_report",
+    "jlc_fab_verify.mcp_server",
     "jlc_fab_verify.runner",
     "jlc_fab_verify.safety",
     "jlc_fab_verify.truth_extractor",
@@ -213,16 +215,29 @@ def assemble_release_bundle(
 
 3. Open any PCB -> top menu `FabVerify`:
    - 一键导出并校验当前 PCB (One-Click Export & Verify Current PCB)
-   - 打开制造验证面板... (查看《出厂签收体检单》、铜皮证据图与 AI 修复提示词)
-   - 开启 / 关闭 AI 实时联动 (:49635) (与 AI MCP 实时双向联动高亮)
+   - 打开制造验证面板... (查看《出厂签收体检单》、铜皮证据图、手焊助手 iBOM 与 AI 修复提示词)
+   - 无需手动开启联动：扩展启动后会自动静默探测本机伴侣并接入 AI 遥控
+
+4. Zero-Python AI Remote Control (MCP Streamable HTTP):
+   Point Cursor / Antigravity / Claude Code / Codex / Cherry Studio to:
+     http://127.0.0.1:49635/mcp
+   (Or click "复制 AI 接入配置" in the bridge window to copy ready-to-paste JSON.)
+   Then tell your AI: "帮我检查当前嘉立创 EDA 打开的这块 PCB，有问题直接高亮给我看"
+
+Windows SmartScreen Note:
+   Because this open-source binary is not EV code-signed, Windows Defender
+   SmartScreen may display "Windows protected your PC" on first launch. Click
+   "More info" -> "Run anyway", or verify SHA256 against SHA256SUMS.txt.
 
 快速上手（中文）
 ----------------
 1. 双击运行 `{exe_path.name}`（无需安装 Python，无黑框，自动弹出深色独立桌面小窗并监听 127.0.0.1:49635；若遇 Windows 保留端口冲突会自动切换至 39635 / 29635 / 19635 / 49636 / 49637 并由插件自动发现）。
    关闭小窗后引擎会继续常驻 Windows 右下角系统托盘；右键托盘盾牌图标可重新打开桌面控制台、双面交互叠图 (report.html)、复制地址或退出。
+   若 Windows Defender SmartScreen 首次弹窗提示“已保护你的电脑”，点击「更多信息 → 仍要运行」即可，也可使用同包 SHA256SUMS.txt 核验哈希。
 2. 在嘉立创 EDA 专业版「高级 -> 扩展管理器 -> 导入」安装 `{eext_path.name}`。
 3. 在扩展「配置」中勾选「显示在顶部菜单」与「允许外部交互」。
-4. 打开 PCB -> 顶部菜单 `FabVerify` -> 点击「一键导出并校验当前 PCB」即可一键实检。
+4. 打开 PCB -> 顶部菜单 `FabVerify` -> 点击「一键导出并校验当前 PCB」即可一键实检；
+   或者在小窗点击「复制 AI 接入配置」（`http://127.0.0.1:49635/mcp`），粘贴到你的 AI 客户端，即可免 Python 让 AI 一句话遥控校验与高亮画布！
 
 Security & Privacy
 ------------------
@@ -349,8 +364,8 @@ def smoke_test_bridge_exe(exe_path: Path, root_dir: Path) -> dict[str, Any]:
             if not health_ok:
                 raise RuntimeError(f"Timed out waiting for {base_url}/health?probe_gateway=0")
 
-            # 4. GET / status dashboard
-            print("[smoke] 4/7 checking GET / status dashboard...", file=sys.stderr, flush=True)
+            # 4. GET / status dashboard + POST /mcp Streamable HTTP
+            print("[smoke] 4/8 checking GET / status dashboard & POST /mcp...", file=sys.stderr, flush=True)
             with urllib.request.urlopen(f"{base_url}/", timeout=5.0) as root_resp:
                 ctype = root_resp.headers.get("Content-Type", "")
                 html_text = root_resp.read().decode("utf-8")
@@ -358,6 +373,27 @@ def smoke_test_bridge_exe(exe_path: Path, root_dir: Path) -> dict[str, Any]:
                     raise RuntimeError(f"GET / unexpected status={root_resp.status} ctype={ctype!r}")
                 if "jlc-verify-bridge" not in html_text:
                     raise RuntimeError("GET / HTML missing 'jlc-verify-bridge'")
+
+            st_mcp_init, mcp_init = _http_json(
+                f"{base_url}/mcp",
+                method="POST",
+                body={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "smoke", "version": "1.0"}},
+                },
+            )
+            if st_mcp_init != 200 or mcp_init.get("result", {}).get("serverInfo", {}).get("name") != "jlc-fab-verify":
+                raise RuntimeError(f"POST /mcp initialize failed: status={st_mcp_init} body={mcp_init}")
+            st_mcp_tools, mcp_tools = _http_json(
+                f"{base_url}/mcp",
+                method="POST",
+                body={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+            )
+            tool_names = [t.get("name") for t in mcp_tools.get("result", {}).get("tools", [])]
+            if st_mcp_tools != 200 or len(tool_names) != 8 or "verify_open_pcb_in_easyeda" not in tool_names:
+                raise RuntimeError(f"POST /mcp tools/list failed: status={st_mcp_tools} tools={tool_names}")
 
             # 5. POST /variants on Board-C
             print("[smoke] 5/7 checking POST /variants...", file=sys.stderr, flush=True)

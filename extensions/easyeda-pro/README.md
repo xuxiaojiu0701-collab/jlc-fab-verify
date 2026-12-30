@@ -19,8 +19,8 @@
    - ✅ **允许外部交互**
 2. **下载并双击打开本地引擎 `jlc-verify-bridge.exe`（用插件前必须先打开！）**：
    - 前往 [GitHub Releases 最新版下载 `jlc-verify-bridge.exe`](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest)（免 Python 单文件，无需安装任何运行环境；也可以下载同页的 `jlc-fab-verify-windows-release.zip` 完整包）。
-   - **每次使用“一键实检 / 外部生产包 / AI 联动”前，先双击运行 `jlc-verify-bridge.exe`**：会弹出一个深色状态小窗，关闭小窗后引擎会**自动常驻 Windows 右下角系统托盘（盾牌图标）**，校验期间请保持它在托盘运行、不要退出。
-   - *（开发者可选：如有 Python 环境，也可在终端运行 `jlc-verify-bridge serve --port 49635`。）*
+   - **每次使用“一键实检 / 外部生产包 / AI 遥控”前，先双击运行 `jlc-verify-bridge.exe`**：弹出深色状态小窗后，关闭小窗也会**自动常驻 Windows 右下角系统托盘（盾牌图标）**，且扩展启动后**自动静默连上 AI 遥控通道**（首次双击若 Windows Defender SmartScreen 提示，点「更多信息 → 仍要运行」即可，可用同页 `SHA256SUMS.txt` 校验哈希）。
+   - *（免 Python 一行 URL 接入 AI 遥控：在小窗或面板「离线 / AI 联动」页点击「🤖 复制 AI 接入配置」，将 `http://127.0.0.1:49635/mcp` 粘贴到 Cursor / Antigravity / Claude Code / Codex / Cherry Studio，即可让 AI 一句话遥控当前插件导出体检、在画布高亮器件/网络或呼出手焊助手 iBOM！）*
 3. **回到嘉立创 EDA 一键体检**：打开任意 PCB 文档 → 点击顶部菜单 **FabVerify → 一键导出并校验当前 PCB** → 秒出《出厂签收体检单》、白话中文修改指引与多层交互铜皮叠图（`report.html`）。
 
 ### ❓ 常见问题 10 秒排障
@@ -105,7 +105,7 @@
 
 ## English Overview
 
-**FabVerify Inspector** (`v0.5.0`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector:
+**FabVerify Inspector** (`v0.6.0`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**:
 - **30-Second Setup (Two Local Components, 100% Offline)**:
   1. Install the extension and check both **显示在顶部菜单** (Show in Top Menu) and **允许外部交互** (Allow External Interaction) in Extension Manager → Configure.
   2. Download and double-click **`jlc-verify-bridge.exe`** from [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) — keep it running in the Windows system tray while verifying (auto-falls back across `49635 → 39635 / 29635 / 19635 / 49636 / 49637` if Windows reserves `49635`).

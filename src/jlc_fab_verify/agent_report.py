@@ -368,6 +368,14 @@ _REMEDIATION_TEMPLATES: dict[str, tuple[str, str, list[str]]] = {
             "Re-export BOM (.xlsx/.csv) and re-run jlc-fab-verify.",
         ],
     ),
+    "BOM_SAME_LCSC_CONFLICT": (
+        "schematic",
+        "The same LCSC Part # was mistakenly assigned to components ({designators}) with conflicting category, package, or passive value.",
+        [
+            "Inspect {designators} in EasyEDA Pro Schematic / Device Manager and check which component copied the wrong Supplier Part (LCSC Cxxxx).",
+            "Bind the matching LCSC Part # for each distinct value/package, re-export BOM, and re-verify.",
+        ],
+    ),
     "BOM_QUANTITY_MISMATCH": (
         "export",
         "BOM row Quantity disagrees with the number of designators listed on the same row for {designators}.",
@@ -516,6 +524,8 @@ def classify_finding_root_cause(finding: dict[str, Any]) -> str:
             return "BOM_MISSING_COMPONENT"
         if "missing from cpl" in actual_low:
             return "CPL_MISSING_COMPONENT"
+        if "same lcsc code" in actual_low:
+            return "BOM_SAME_LCSC_CONFLICT"
         if "malformed bom lcsc" in actual_low:
             return "BOM_LCSC_FORMAT_INVALID"
         if "bom row quantity=" in actual_low:
@@ -903,8 +913,11 @@ def _counter_to_items(counter: Counter[Fingerprint]) -> list[dict[str, Any]]:
 def compare_agent_reports(
     before_report: dict[str, Any],
     after_report: dict[str, Any],
+    *,
+    before_truth: dict[str, Any] | None = None,
+    after_truth: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Compare before/after agent_report.json payloads for closed-loop verification."""
+    """Compare before/after agent_report.json payloads with anti-cheat baseline drift checks."""
     before_fp = _group_fingerprints(before_report)
     after_fp = _group_fingerprints(after_report)
 
@@ -919,10 +932,52 @@ def compare_agent_reports(
     before_verdict = str(before_report["verdict"])
     after_verdict = str(after_report["verdict"])
 
+    drift_reasons: list[str] = []
+    b_board = before_report.get("board") if isinstance(before_report.get("board"), dict) else {}
+    a_board = after_report.get("board") if isinstance(after_report.get("board"), dict) else {}
+    b_pid = str(b_board.get("project_id") or "")
+    a_pid = str(a_board.get("project_id") or "")
+    if b_pid and a_pid and b_pid != a_pid:
+        drift_reasons.append(f"project_id changed: '{b_pid}' -> '{a_pid}'")
+    b_var = str(b_board.get("variant") or "")
+    a_var = str(a_board.get("variant") or "")
+    if b_var and a_var and b_var != a_var:
+        drift_reasons.append(f"variant changed: '{b_var}' -> '{a_var}'")
+    b_layers = b_board.get("layer_count")
+    a_layers = a_board.get("layer_count")
+    if isinstance(b_layers, int) and isinstance(a_layers, int) and b_layers != a_layers:
+        drift_reasons.append(f"layer_count changed: {b_layers}L -> {a_layers}L")
+
+    b_degraded = {
+        str(dc.get("check_name") or "").strip()
+        for dc in (before_report.get("degraded_checks") or [])
+        if isinstance(dc, dict) and dc.get("check_name")
+    }
+    a_degraded = {
+        str(dc.get("check_name") or "").strip()
+        for dc in (after_report.get("degraded_checks") or [])
+        if isinstance(dc, dict) and dc.get("check_name")
+    }
+    newly_skipped = sorted(a_degraded - b_degraded)
+    if newly_skipped:
+        drift_reasons.append(f"newly degraded/skipped check(s) in after run: {', '.join(newly_skipped)}")
+
+    if isinstance(before_truth, dict) and isinstance(after_truth, dict):
+        b_comps = [c for c in (before_truth.get("components") or []) if isinstance(c, dict)]
+        a_comps = [c for c in (after_truth.get("components") or []) if isinstance(c, dict)]
+        b_fitted = sum(1 for c in b_comps if str(c.get("bom_status") or "") == "in_bom")
+        a_fitted = sum(1 for c in a_comps if str(c.get("bom_status") or "") == "in_bom")
+        if b_comps and len(a_comps) < len(b_comps):
+            drift_reasons.append(f"component_count decreased: {len(b_comps)} -> {len(a_comps)}")
+        elif b_fitted and a_fitted < b_fitted:
+            drift_reasons.append(f"fitted component count decreased: {b_fitted} -> {a_fitted}")
+
+    baseline_drift_detected = bool(drift_reasons)
+
     if before_verdict == "PASS" and after_verdict == "PASS" and new_regression_count == 0:
-        closed_loop_status = "STILL_PASSING"
+        closed_loop_status = "BASELINE_DRIFT" if baseline_drift_detected else "STILL_PASSING"
     elif before_verdict == "FAIL" and after_verdict == "PASS" and new_regression_count == 0:
-        closed_loop_status = "RESOLVED"
+        closed_loop_status = "BASELINE_DRIFT" if baseline_drift_detected else "RESOLVED"
     elif new_regression_count > 0 or (before_verdict == "PASS" and after_verdict == "FAIL"):
         closed_loop_status = "REGRESSED"
     elif resolved_count > 0 and new_regression_count == 0 and after_verdict == "FAIL":
@@ -942,5 +997,7 @@ def compare_agent_reports(
         "resolved_items": _counter_to_items(resolved_fp),
         "remaining_items": _counter_to_items(remaining_fp),
         "new_regressions": _counter_to_items(regression_fp),
+        "baseline_drift_detected": baseline_drift_detected,
+        "baseline_drift_reasons": drift_reasons,
         "closed_loop_status": closed_loop_status,
     }

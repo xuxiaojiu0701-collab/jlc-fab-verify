@@ -4,7 +4,7 @@
 
 ## 1. 项目定位与当前版本
 
-- **项目名称**：`jlc-fab-verify`（嘉立创 EDA 专业版扩展名：**FabVerify 制造验证助手**，`v0.5.0`）
+- **项目名称**：`jlc-fab-verify`（嘉立创 EDA 专业版扩展名：**FabVerify 制造验证助手**，`v0.6.0`）
 - **核心作用**：以 `.eprj3` 源工程（`.epcb2` / `.esch2` / `.evar`）为设计意图真值，对导出的制造包（Gerber RS-274X + Excellon 钻孔 + 阻焊/钢网 + BOM `.xlsx`/`.csv` + UTF-16 CPL）做**纯只读、零 GUI 依赖、100% 确定性**跨源一致性核验，在打板与 SMT 下单前拦截漏层、混包、漏开窗、DNP 漏网、旋偏、`G85` 槽孔错配与铜皮物理断短路。
 - **官方入口**：
   - 在线交互展台（免安装直接体验）：https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/
@@ -25,15 +25,28 @@
 
 ## 3. 先判断用户需要哪条安装路径
 
-### 路径 A：免 Python 桌面模式（适合普通硬件工程师 / 只要图形界面）
+### 路径 A：免 Python 桌面模式 + 一行 URL 接入 AI 遥控（最推荐！）
 
-如果用户不想装 Python、也不需要 MCP，只需用通俗中文引导其完成 3 步：
+无需装 Python、无需 `git clone`！既适合普通硬件工程师点界面，也适合直接用 Cursor / Antigravity / Claude Code / Codex / Cherry Studio 遥控嘉立创 EDA：
 
 1. **安装扩展并勾全 2 项权限**：前往 [嘉立创 EDA 扩展广场](https://jlc-ext.com/item/luciferc/fab-verify-inspector) 安装 **FabVerify 制造验证助手** → 打开 **高级 → 扩展管理器 → 已安装 → 配置** → 同时勾选：
    - **显示在顶部菜单**
    - **允许外部交互**（不勾将无法连接本地引擎）
-2. **下载并双击运行 `jlc-verify-bridge.exe`**：前往 [GitHub Releases 最新版](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) 下载单文件 **`jlc-verify-bridge.exe`**（或同页的 `jlc-fab-verify-windows-release.zip`）。每次校验前双击打开——弹出深色状态小窗后，即使关闭小窗也会**自动常驻 Windows 右下角系统托盘（盾牌图标）**；可在状态页或托盘右键开启「开机静默自启（常驻托盘）」。
-3. **一键体检**：在嘉立创 EDA 打开任意 PCB 文档 → 顶部菜单 **FabVerify → 一键导出并校验当前 PCB** → 查看《出厂签收体检单》、白话中文修复指引及交互式铜皮叠图 `report.html`。
+2. **下载并双击运行 `jlc-verify-bridge.exe`**：前往 [GitHub Releases 最新版](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) 下载单文件 **`jlc-verify-bridge.exe`**（或同页的 `jlc-fab-verify-windows-release.zip`）。每次校验前双击打开——弹出深色状态小窗后，即使关闭小窗也会**自动常驻 Windows 右下角系统托盘（盾牌图标）**，且扩展启动后**自动静默连接**；可在状态页或托盘右键开启「开机静默自启（常驻托盘）」。
+   - *SmartScreen 说明*：首次双击若 Windows Defender SmartScreen 提示，点「更多信息 → 仍要运行」即可，可用同页 `SHA256SUMS.txt` 校验哈希。
+3. **两种使用方式任选**：
+   - **手动一键体检**：在嘉立创 EDA 打开 PCB → 顶部菜单 **FabVerify → 一键导出并校验当前 PCB**（未开 `.exe` 时也可点「⚡ 免 .exe 极速体检」）。
+   - **免 Python AI 遥控（Streamable HTTP）**：在小窗点击 **「🤖 复制 AI 接入配置」**，将下面 5 行粘贴到 AI 客户端即可让 AI 直接调用 `verify_open_pcb_in_easyeda` 与 `control_easyeda_view` 遥控当前插件：
+
+```json
+{
+  "mcpServers": {
+    "jlc-fab-verify": {
+      "url": "http://127.0.0.1:49635/mcp"
+    }
+  }
+}
+```
 
 > 仅离线查看别人导出的 `verify_findings.json` / `agent_report.json` 时**不需要 `.exe`**，直接点击菜单「导入校验报告 JSON...」即可高亮定位。
 
@@ -49,7 +62,7 @@ pip install -e .
 # pip install -e ".[fab]"
 ```
 
-安装完成后确认 3 个入口可用：`jlc-verify`、`jlc-verify-mcp`、`jlc-verify-bridge`。
+安装完成后确认 3 个入口可用：`jlc-verify`（含 `jlc-verify doctor` 自检）、`jlc-verify-mcp`、`jlc-verify-bridge`。
 
 #### 挂载 MCP Server（`jlc-verify-mcp`）
 
@@ -116,13 +129,15 @@ jlc-verify \
 
 ### 可用 MCP 能力
 
-- **6 个工具**：
+- **8 个精炼正交只读工具**（同时支持免 Python `POST http://127.0.0.1:49635/mcp` 与 Stdio `jlc-verify-mcp`）：
+  - `verify_open_pcb_in_easyeda`：一句话遥控已连接的嘉立创 EDA `.eext` 导出当前 PCB 并执行全量 7 维核验 + 省钱排雷，返回分组根因与 `report.html` / `ibom_url`。
+  - `control_easyeda_view`：纯只读视图遥控——查连接状态（`status`）、在画布高亮任意位号/网络/坐标（`highlight`）、打开面板（`open_panel`）、打开叠图或手焊助手（`open_report`, `view="ibom"`）、清除标记（`clear`）。
   - `inspect_project_variants`：读取板卡基础信息与 `.evar` 装配变体 / DNP 列表。
   - `verify_fab_package`：只读跨源核验 `.eprj3` vs 生产包目录或 `.zip`，返回分组根因与修复步骤（自动同步到本地运行的 `jlc-verify-bridge`）。
   - `explain_finding`：按 `finding_id` / `root_cause_code` 查看位置与证据裁剪图路径。
-  - `compare_verification_runs`：对比修复前后两次报告，验证 `closed_loop_status == "RESOLVED"` 且零新增回归。
+  - `compare_verification_runs`：对比修复前后两次报告，内置防作弊 `BASELINE_DRIFT` 基线漂移检测，验证 `closed_loop_status == "RESOLVED"` 且零新增回归。
   - `get_verification_capabilities`：查询当前检查项、退出码与范围边界。
-  - `locate_finding_in_easyeda`：在已连接的嘉立创 EDA 中只读高亮居中定位缺陷（优先通过 `.eext` + `jlc-verify-bridge`，离线时回退 `Run API Gateway` 或输出只读 JS）。
+  - `locate_finding_in_easyeda`：在已连接的嘉立创 EDA 中只读高亮居中定位指定 `finding_id` 缺陷。
 - **1 个技能资源**：`jlc-fab-verify://skill/SKILL.md`
 - **2 个提示词模板**：`verify_and_diagnose`、`closed_loop_reverify`
 

@@ -18,12 +18,10 @@ RELEASES_URL = f"{REPO_URL}/releases/latest"
 DOUYIN_URL = "https://v.douyin.com/kDv4iKpdVT0/"
 
 PROMPT_DEV = (
-    "请先阅读 https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/blob/main/AGENTS.md"
-    "（同时参考 skills/jlc-fab-verify/SKILL.md 和 docs/MCP_AND_SKILL_GUIDE.md），帮我以只读方式安装并接入 jlc-fab-verify：\n"
-    "1. 检查 Python 3.10+ 和 Git（若我不想装 Python，请改按 AGENTS.md 路径 A 带我安装嘉立创插件 + jlc-verify-bridge.exe）。\n"
-    "2. 克隆仓库执行 pip install -e .，把 jlc-verify-mcp 挂载到我当前使用的 AI 客户端 MCP 中。\n"
-    "3. 严禁修改我的 .eprj3 源工程和生产包目录，报告输出到独立目录；排查时优先用 verify_fab_package（overlay_format=\"none\"）。\n"
-    "4. 用 examples/board_b_4layer 跑一次冒烟验证，确认返回 PASS（退出码 0），完成后告诉我以后如何发路径给你核验。"
+    "请先阅读 https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/blob/main/AGENTS.md，"
+    "帮我接入免 Python 的 jlc-fab-verify AI 遥控 MCP（url: http://127.0.0.1:49635/mcp），"
+    "或以只读方式克隆源码执行 pip install -e . 并运行 jlc-verify doctor 自检；"
+    "连好后调用 control_easyeda_view(action=\"status\") 或用 examples/board_b_4layer 跑一次冒烟验证确认 PASS。"
 )
 
 PROMPT_USER = (
@@ -86,7 +84,7 @@ def _copy_assets(out_dir: Path) -> None:
 
 
 def _render_index_html(manifest: dict[str, Any]) -> str:
-    version = html.escape(str(manifest.get("tool_version") or "0.4.1"))
+    version = html.escape(str(manifest.get("tool_version") or "0.6.0"))
     scenarios = list(manifest.get("scenarios") or [])
     tabs_html: list[str] = []
     default_report_url = "showcase/index.html"

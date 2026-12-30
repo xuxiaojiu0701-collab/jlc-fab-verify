@@ -325,7 +325,49 @@ def analyze_order_cost_tips(
                 }
             )
 
-    # 5. Missing LCSC codes summary
+    # 5. Neutral advisory for Via-in-SMD-pad (never a blocking finding; avoids FP on QFN/ESP32 thermal vias)
+    smd_pad_boxes: list[tuple[float, float, float, float, str]] = []
+    for p in pads:
+        if float(p.get("hole_diameter_mm") or 0.0) > 0.0:
+            continue
+        px = float(p.get("x_mm") or 0.0)
+        py = float(p.get("y_mm") or 0.0)
+        pw = float(p.get("width_mm") or 0.0)
+        ph = float(p.get("height_mm") or 0.0)
+        rot = abs(float(p.get("rotation_deg") or 0.0)) % 180.0
+        if 45.0 <= rot <= 135.0:
+            pw, ph = ph, pw
+        if pw > 0.0 and ph > 0.0:
+            smd_pad_boxes.append((px - pw * 0.5, py - ph * 0.5, px + pw * 0.5, py + ph * 0.5, str(p.get("designator") or "")))
+    via_in_pad_count = 0
+    via_in_pad_des: set[str] = set()
+    for v in vias:
+        vx = float(v.get("x_mm") or 0.0)
+        vy = float(v.get("y_mm") or 0.0)
+        for bx0, by0, bx1, by1, pdes in smd_pad_boxes:
+            if bx0 <= vx <= bx1 and by0 <= vy <= by1:
+                via_in_pad_count += 1
+                if pdes:
+                    via_in_pad_des.add(pdes)
+                break
+    if via_in_pad_count > 0:
+        sample_vip = ", ".join(sorted(via_in_pad_des)[:5])
+        vip_ref = f"（涉及 {sample_vip}）" if sample_vip else ""
+        plug_hint = (
+            "嘉立创 6 层及以上免费盘中孔树脂塞孔；"
+            if layer_count >= 6
+            else "1–4 层盘中孔回流焊存在漏锡风险，下单若勾选树脂塞孔会产生加价，"
+        )
+        tips.append(
+            {
+                "code": "VIA_IN_SMD_PAD_ADVISORY",
+                "severity": "info",
+                "title": f"盘中孔工艺提示：检测到 {via_in_pad_count} 颗过孔位于 SMD 焊盘内{vip_ref}",
+                "detail": f"{plug_hint}若是芯片底部散热过孔可按需保留，非散热焊盘建议将过孔移出焊盘外。",
+            }
+        )
+
+    # 6. Missing LCSC codes summary
     if missing_lcsc_des:
         sample_miss = ", ".join(sorted(missing_lcsc_des)[:5])
         tips.append(
@@ -342,6 +384,7 @@ def analyze_order_cost_tips(
         "free_proto_excess_mm": free_proto_excess_mm,
         "duplicate_spec_groups": duplicate_spec_groups,
         "extra_feeder_count": total_extra_feeders,
+        "via_in_smd_pad_count": via_in_pad_count,
         "missing_lcsc_count": len(missing_lcsc_des),
         "tips": tips,
     }
