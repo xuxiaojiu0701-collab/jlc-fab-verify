@@ -1329,6 +1329,7 @@ var edaEsbuildExportName = (() => {
         check_type: checkType,
         root_cause_code: rcc,
         severity: sev,
+        finding_tier: (rcc === 'BOM_LCSC_FORMAT_INVALID' || rcc === 'BOM_PLACEHOLDER_VALUE') ? 'advisory' : 'parity',
         layer: side || 'multi',
         designators: desList || [],
         net_names: [],
@@ -1379,7 +1380,6 @@ var edaEsbuildExportName = (() => {
       const lcsc = String(
         _readCompAttr(c, 'Supplier Part') ||
         _readCompAttr(c, 'LCSC Part Name') ||
-        _readCompAttr(c, 'Manufacturer Part') && _readCompAttr(c, 'LCSC') ||
         _readCompAttr(c, 'LCSC') ||
         _getVal(c, 'getState_SupplierId', ['supplierId', 'lcsc']) ||
         ''
@@ -1478,21 +1478,113 @@ var edaEsbuildExportName = (() => {
           count: byCode.get(code).length,
         })),
       });
-      pushFinding(
-        'warn', 'bom_cpl', 'DUPLICATE_SPEC_MULTI_LCSC', first.side,
-        allItems.map((x) => x.des).slice(0, 12),
-        allItems.map((x) => x.pid).filter(Boolean).slice(0, 12),
-        first.xMm, first.yMm,
-        'Single unified LCSC code per passive spec',
-        parts[1] + ' ' + parts[2] + ' uses ' + codeNames.join(' / '),
-        '同值同封装用了 ' + byCode.size + ' 个料号（多交 SMT 换料费）',
-        parts[1] + ' ' + parts[2] + ' 同时使用了 ' + codeNames.join('、') + '。',
-        '嘉立创 SMT 会按不同料号重复收取换料/编带费（多出 ' + extraCnt + ' 次）。',
-        ['把这些同规格器件统一替换为同一个基础库料号即可省钱。']
-      );
+    }
+
+    let detectedLayerCount = 0;
+    try {
+      if (eda.pcb_Layer && typeof eda.pcb_Layer.getAllLayers === 'function') {
+        const layers = await eda.pcb_Layer.getAllLayers();
+        if (Array.isArray(layers)) {
+          let sigCnt = 0;
+          for (const lay of layers) {
+            const name = String((lay && (lay.name || lay.layerName)) || '').toLowerCase();
+            const ltype = String((lay && (lay.type || lay.layerType)) || '').toLowerCase();
+            const idNum = Number(lay && lay.id);
+            if (
+              ltype.includes('signal') ||
+              ltype.includes('copper') ||
+              ltype.includes('plane') ||
+              /^(top|bottom|inner\s*\d+|l\d+)$/.test(name) ||
+              (Number.isFinite(idNum) && (idNum === 1 || idNum === 2 || (idNum >= 15 && idNum <= 52)))
+            ) {
+              if (!name.includes('silk') && !name.includes('mask') && !name.includes('paste')) {
+                sigCnt += 1;
+              }
+            }
+          }
+          if (sigCnt >= 1 && sigCnt <= 32) detectedLayerCount = sigCnt;
+        }
+      }
+    } catch (_err) {
+      // Optional layer detection
+    }
+    const effectiveLayerCount = detectedLayerCount || 2;
+
+    let quickBoardSize = null;
+    let quickFreeOk = null;
+    let quickFreeTier = null;
+    let quickFreeHintZh = null;
+    try {
+      if (eda.pcb_PrimitiveLine && typeof eda.pcb_PrimitiveLine.getAll === 'function') {
+        const allLines = await eda.pcb_PrimitiveLine.getAll();
+        if (Array.isArray(allLines)) {
+          let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+          let foundOutline = false;
+          for (const ln of allLines) {
+            const lid = Number(_getVal(ln, 'getState_Layer', ['layer']));
+            const lname = String(_getVal(ln, 'getState_Layer', ['layer']) || '').toLowerCase();
+            if (lid === 11 || lname.includes('outline') || lname.includes('边框')) {
+              const sx = Number(_getVal(ln, 'getState_StartX', ['startX']));
+              const sy = Number(_getVal(ln, 'getState_StartY', ['startY']));
+              const ex = Number(_getVal(ln, 'getState_EndX', ['endX']));
+              const ey = Number(_getVal(ln, 'getState_EndY', ['endY']));
+              if (Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(ex) && Number.isFinite(ey)) {
+                minX = Math.min(minX, sx, ex);
+                maxX = Math.max(maxX, sx, ex);
+                minY = Math.min(minY, sy, ey);
+                maxY = Math.max(maxY, sy, ey);
+                foundOutline = true;
+              }
+            }
+          }
+          if (foundOutline && maxX > minX && maxY > minY) {
+            const wMm = Math.round((maxX - minX) * 0.0254 * 100) / 100;
+            const hMm = Math.round((maxY - minY) * 0.0254 * 100) / 100;
+            quickBoardSize = { width: wMm, height: hMm, area_cm2: Math.round((wMm * hMm) / 100 * 100) / 100 };
+            if (effectiveLayerCount <= 4 && wMm <= 100 && hMm <= 100) {
+              quickFreeOk = true;
+              quickFreeTier = 'free_1_4l_100x100';
+              quickFreeHintZh = '符合 1–4L ≤100×100mm 免费打样尺寸';
+            } else if (effectiveLayerCount === 6 && wMm <= 50 && hMm <= 50) {
+              quickFreeOk = true;
+              quickFreeTier = 'free_6l_enig_50x50';
+              quickFreeHintZh = '符合 6L 沉金 ≤50×50mm 免费打样尺寸';
+            } else if (effectiveLayerCount <= 4) {
+              quickFreeOk = false;
+              quickFreeTier = 'paid_1_4l_over_100x100';
+              quickFreeHintZh = '超出 100×100mm 免费尺寸';
+            } else if (effectiveLayerCount === 6) {
+              quickFreeOk = false;
+              quickFreeTier = 'paid_6l_over_50x50';
+              quickFreeHintZh = '6 层板超出 50×50mm 免费尺寸';
+            } else {
+              quickFreeOk = false;
+              quickFreeTier = 'paid_multilayer';
+              quickFreeHintZh = effectiveLayerCount + ' 层高端多层工艺';
+            }
+          }
+        }
+      }
+    } catch (_err) {
+      // Optional outline detection
     }
 
     const costTipsList = [];
+    if (quickBoardSize && quickFreeOk === false && effectiveLayerCount <= 4 && quickBoardSize.width <= 105 && quickBoardSize.height <= 105) {
+      costTipsList.push({
+        code: 'FREE_PROTO_NEAR_MISS',
+        severity: 'warn',
+        title: '免费打样券卡线（1–4L 100×100mm）',
+        detail: '当前外接矩形 ' + quickBoardSize.width.toFixed(1) + '×' + quickBoardSize.height.toFixed(1) + 'mm，略微收窄即可享受免费尺寸（以结算页为准）。',
+      });
+    } else if (quickBoardSize && quickFreeOk === false && effectiveLayerCount === 6 && quickBoardSize.width <= 55 && quickBoardSize.height <= 55) {
+      costTipsList.push({
+        code: 'FREE_PROTO_NEAR_MISS_6L',
+        severity: 'warn',
+        title: '6 层沉金免费券卡线（50×50mm）',
+        detail: '当前外接矩形 ' + quickBoardSize.width.toFixed(1) + '×' + quickBoardSize.height.toFixed(1) + 'mm，略微收窄至 ≤50×50mm 可免 6 层沉金打样费（以结算页为准）。',
+      });
+    }
     if (dupGroups.length > 0) {
       costTipsList.push({
         code: 'DUPLICATE_SPEC_MULTI_LCSC',
@@ -1534,13 +1626,17 @@ var edaEsbuildExportName = (() => {
       source_mode: 'quick_offline',
       status: hasBlocking ? 'fail' : 'pass',
       variant: 'default',
-      layer_count: 2,
+      layer_count: effectiveLayerCount,
       runtime_ms: Math.max(1, Date.now() - t0),
       counts,
-      zh_summary: '⚡ 免 .exe 轻量体检完成（扫描 ' + parsedComps.length + ' 颗器件）：发现 ' + counts.error + ' 项错误、' + counts.warn + ' 项省钱/规范提示。如需 1-bit 铜皮光栅断短路、阻焊/钢网开窗与交互手焊图（iBOM），请启动本地伴侣 jlc-verify-bridge.exe。',
+      zh_summary: '⚡ 免 .exe 轻量体检完成（扫描 ' + parsedComps.length + ' 颗器件）：' + counts.error + ' 项错误、' + counts.warn + ' 项参考提示、' + costTipsList.length + ' 项省钱建议。如需 1-bit 铜皮光栅断短路、阻焊/钢网开窗与交互手焊图（iBOM），请启动本地伴侣 jlc-verify-bridge.exe。',
       board_summary: {
-        layer_count: 2,
+        layer_count: effectiveLayerCount,
         variant: 'default',
+        board_size_mm: quickBoardSize,
+        jlc_free_proto_eligible: quickFreeOk,
+        jlc_free_proto_tier: quickFreeTier,
+        jlc_free_proto_hint_zh: quickFreeHintZh,
         components: {
           total: parsedComps.length,
           in_bom: topDes.length + botDes.length,
@@ -1554,6 +1650,12 @@ var edaEsbuildExportName = (() => {
           smt_cost_hint_zh: doubleSideMinor ? costTipsList.find((x) => x.code === 'DOUBLE_SIDE_MINOR_SMT').detail : null,
         },
         cost_tips: {
+          layer_count: effectiveLayerCount,
+          board_size_mm: quickBoardSize,
+          jlc_free_proto_eligible: quickFreeOk,
+          jlc_free_proto_tier: quickFreeTier,
+          jlc_free_proto_hint_zh: quickFreeHintZh,
+          sizing_basis_note_zh: '尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。',
           duplicate_spec_groups: dupGroups,
           extra_feeder_count: extraFeeders,
           missing_lcsc_count: missingLcscDes.length,
@@ -1696,10 +1798,12 @@ var edaEsbuildExportName = (() => {
   }
 
   async function openInteractiveReport(opts) {
+    const view = opts && opts.view === 'ibom' ? 'ibom' : '';
+    const body = view ? { view } : {};
     return await _callWithBridgeDiscovery(opts && (opts.bridgeUrl || opts.bridge_url), (u) =>
       _bridgeFetchJson(u + '/open-report', {
         method: 'POST',
-        body: {},
+        body,
       })
     );
   }

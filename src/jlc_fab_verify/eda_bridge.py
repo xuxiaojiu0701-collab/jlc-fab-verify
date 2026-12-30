@@ -36,8 +36,13 @@ from PIL import Image, ImageDraw
 
 from . import __version__
 from ._resources import resolve_bundled_path
-from .agent_report import build_remediation_playbook, classify_finding_root_cause, compare_agent_reports
-from .cost_optimizer import analyze_order_cost_tips
+from .agent_report import (
+    build_remediation_playbook,
+    classify_finding_root_cause,
+    classify_finding_tier,
+    compare_agent_reports,
+)
+from .cost_optimizer import analyze_order_cost_tips, evaluate_jlc_free_proto
 from .enig_badge import (
     GITHUB_REPO_URL,
     BadgeAlreadySealedError,
@@ -48,7 +53,7 @@ from .enig_badge import (
     load_badge_state,
     set_badge_theme_enabled,
 )
-from .explain_zh import build_zh_summary, explain_finding_zh
+from .explain_zh import TIER_ZH, build_zh_summary, explain_finding_zh
 from .safety import OutputPathConflictError, UnsafeArchiveError, assert_output_dir_isolated, safe_extract_zip
 from .truth_extractor import TruthExtractionError, _find_epcb2_file, _resolve_project_and_meta, list_project_variants
 from .win_tray import (
@@ -240,6 +245,9 @@ def _enrich_finding(
     enriched["easyeda_editor"] = str(finding.get("easyeda_editor") or editor)
     enriched["raw_primitive_ids"] = extract_raw_primitive_ids(finding.get("pcb_primitive_ids"))
     enriched["mil_geometry"] = finding_to_mil_geometry(enriched)
+    tier = classify_finding_tier(enriched, str(rcc))
+    enriched["finding_tier"] = tier
+    enriched["zh_tier"] = TIER_ZH.get(tier, tier)
     enriched.update(explain_finding_zh(enriched, str(rcc), variant))
     return enriched
 
@@ -333,6 +341,7 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
                 }
                 findings.append(_enrich_finding(fallback_item, variant=variant))
         agent_counts = dict(data.get("counts") or {"fatal": 0, "error": 0, "warn": 0, "total": len(findings)})
+        adv_cnt = sum(1 for f in findings if f.get("finding_tier") == "advisory")
         return {
             "source_type": "agent_report",
             "tool_version": str(data.get("tool_version") or __version__),
@@ -340,10 +349,11 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
             "layer_count": int(board.get("layer_count") or 2),
             "status": "pass" if str(data.get("verdict") or "").upper() == "PASS" else "fail",
             "counts": agent_counts,
+            "advisory_count": adv_cnt,
             "degraded_checks": [],
             "runtime_ms": None,
             "peak_memory_mb": None,
-            "zh_summary": build_zh_summary(agent_counts, degraded_checks=[]),
+            "zh_summary": build_zh_summary(agent_counts, degraded_checks=[], advisory_count=adv_cnt),
             "findings": findings,
         }
 
@@ -359,6 +369,7 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
             "warn": int(raw_counts.get("warn", 0)),
             "total": len(findings),
         }
+        adv_cnt = sum(1 for f in findings if f.get("finding_tier") == "advisory")
         return {
             "source_type": "verify_findings",
             "tool_version": str(data.get("tool_version") or __version__),
@@ -366,10 +377,11 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
             "layer_count": int(data.get("layer_count") or 2),
             "status": str(summary.get("status") or ("fail" if findings else "pass")),
             "counts": counts_out,
+            "advisory_count": adv_cnt,
             "degraded_checks": degraded_checks,
             "runtime_ms": summary.get("runtime_ms"),
             "peak_memory_mb": summary.get("peak_memory_mb"),
-            "zh_summary": build_zh_summary(counts_out, degraded_checks=degraded_checks),
+            "zh_summary": build_zh_summary(counts_out, degraded_checks=degraded_checks, advisory_count=adv_cnt),
             "findings": findings,
         }
 
@@ -609,32 +621,11 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                         if xs and ys:
                             w = max(xs) - min(xs)
                             h = max(ys) - min(ys)
-                            area_cm2 = (w * h) / 100.0
-                            board_size_mm = {
-                                "width": round(w, 2),
-                                "height": round(h, 2),
-                                "area_cm2": round(area_cm2, 2),
-                            }
-                            if layer_count <= 4 and w <= 100.0 and h <= 100.0:
-                                jlc_free_proto_eligible = True
-                                jlc_free_proto_tier = "free_1_4l_100x100"
-                                jlc_free_proto_hint_zh = "≤100×100mm 免费打样尺寸"
-                            elif layer_count == 6 and w <= 50.0 and h <= 50.0:
-                                jlc_free_proto_eligible = True
-                                jlc_free_proto_tier = "free_6l_enig_50x50"
-                                jlc_free_proto_hint_zh = "≤50×50mm 6层沉金免费打样尺寸"
-                            elif layer_count == 6:
-                                jlc_free_proto_eligible = False
-                                jlc_free_proto_tier = "paid_6l_over_50x50"
-                                jlc_free_proto_hint_zh = "6层板超出 50×50mm 免费尺寸"
-                            elif layer_count <= 4:
-                                jlc_free_proto_eligible = False
-                                jlc_free_proto_tier = "paid_1_4l_over_100x100"
-                                jlc_free_proto_hint_zh = "超出 100×100mm 免费尺寸"
-                            else:
-                                jlc_free_proto_eligible = False
-                                jlc_free_proto_tier = "paid_multilayer"
-                                jlc_free_proto_hint_zh = f"{layer_count}层高端多层工艺"
+                            fp_eval = evaluate_jlc_free_proto(layer_count, w, h)
+                            board_size_mm = fp_eval["board_size_mm"]
+                            jlc_free_proto_eligible = fp_eval["jlc_free_proto_eligible"]
+                            jlc_free_proto_tier = fp_eval["jlc_free_proto_tier"]
+                            jlc_free_proto_hint_zh = fp_eval["jlc_free_proto_hint_zh"]
                     cutouts = dt.get("cutouts")
                     cutout_count = len(cutouts) if isinstance(cutouts, list) else 0
 

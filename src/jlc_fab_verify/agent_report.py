@@ -11,6 +11,38 @@ from typing import Any
 SEVERITY_RANK: dict[str, int] = {"fatal": 0, "error": 1, "warn": 2}
 DEFAULT_MAX_ITEMS_PER_GROUP = 20
 
+# Advisory findings overlap with design-time DRC or represent process/cost heuristics
+# rather than delivery-parity export defects. Kept in a secondary lane so we never
+# conflict with EasyEDA Pro built-in DRC.
+ADVISORY_ROOT_CAUSE_CODES: frozenset[str] = frozenset(
+    {
+        "DRILL_ANNULAR_RING_VIOLATION",
+        "DRILL_TOO_CLOSE_TO_EDGE",
+        "STENCIL_AREA_RATIO",
+        "BOM_LCSC_FORMAT_INVALID",
+        "DUPLICATE_SPEC_MULTI_LCSC",
+    }
+)
+
+
+def classify_finding_tier(
+    finding: dict[str, Any],
+    root_cause_code: str | None = None,
+) -> str:
+    """Return 'advisory' for DRC/heuristic/cost notes, or 'parity' for delivery-parity defects."""
+    rcc = str(root_cause_code or finding.get("root_cause_code") or "").strip()
+    if not rcc:
+        rcc = classify_finding_root_cause(finding)
+    sev = str(finding.get("severity") or "").strip().lower()
+    actual_low = str(finding.get("actual") or "").lower()
+    if rcc in ADVISORY_ROOT_CAUSE_CODES:
+        return "advisory"
+    if rcc == "OUTLINE_GEOMETRY_MISMATCH" and sev == "warn" and "arc segment" in actual_low:
+        return "advisory"
+    if rcc == "CPL_MISSING_COMPONENT" and sev == "warn":
+        return "advisory"
+    return "parity"
+
 _REMEDIATION_TEMPLATES: dict[str, tuple[str, str, list[str]]] = {
     "ALIGNMENT_SCALE_MISMATCH": (
         "export",
@@ -817,13 +849,23 @@ def render_agent_markdown(agent_report: dict[str, Any]) -> str:
         lines.append("")
 
     groups = agent_report["root_cause_groups"]
-    lines.append("## Root-Cause Groups")
-    lines.append("")
-    if not groups:
-        lines.append("All active checks passed with 0 discrepancies. Manufacturing package matches `.eprj3` design truth.")
-        lines.append("")
-    else:
-        for grp in groups:
+    parity_groups = []
+    advisory_groups = []
+    for grp in groups:
+        sample_loc = (grp.get("affected_locations_mm") or [{}])[0]
+        probe = {
+            "root_cause_code": grp.get("root_cause_code"),
+            "check_type": grp.get("check_type"),
+            "severity": grp.get("severity"),
+            "actual": sample_loc.get("actual") or "",
+        }
+        if classify_finding_tier(probe, str(grp.get("root_cause_code") or "")) == "advisory":
+            advisory_groups.append(grp)
+        else:
+            parity_groups.append(grp)
+
+    def _emit_group_lines(target_groups: list[dict[str, Any]]) -> None:
+        for grp in target_groups:
             des = ", ".join(grp["designators"]) or "-"
             nets = ", ".join(grp["net_names"]) or "-"
             layers = ", ".join(grp["layers"]) or "-"
@@ -847,6 +889,19 @@ def render_agent_markdown(agent_report: dict[str, Any]) -> str:
             for step_idx, step in enumerate(grp["remediation_steps"], start=1):
                 lines.append(f"  {step_idx}. {step}")
             lines.append("")
+
+    lines.append("## Root-Cause Groups — Delivery Parity (Zero DRC Conflict)")
+    lines.append("")
+    if not parity_groups:
+        lines.append("All active delivery-parity checks passed with 0 discrepancies. Manufacturing package matches `.eprj3` design truth.")
+        lines.append("")
+    else:
+        _emit_group_lines(parity_groups)
+
+    if advisory_groups:
+        lines.append("## Advisory Notes — Process / DRC / Pre-Order Reference (Non-Blocking)")
+        lines.append("")
+        _emit_group_lines(advisory_groups)
 
     lines.extend(
         [

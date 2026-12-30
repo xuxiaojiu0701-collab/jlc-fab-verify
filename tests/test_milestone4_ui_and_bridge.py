@@ -552,13 +552,13 @@ globalThis.eda = {{
                 )
                 manifest = json.loads(zf.read("extension.json").decode("utf-8"))
                 self.assertEqual(manifest["name"], "fab-verify-inspector")
-                self.assertEqual(manifest["version"], "0.6.0")
+                self.assertEqual(manifest["version"], "0.6.1")
                 for field in ("name", "displayName", "publisher"):
                     self.assertNotIn("jlc", str(manifest.get(field) or "").lower(), f"{field} must not contain 'jlc'")
                 for req_key in ("name", "uuid", "displayName", "description", "version", "license", "repository"):
                     self.assertTrue(manifest.get(req_key), f"missing {req_key}")
                 changelog_txt = zf.read("CHANGELOG.md").decode("utf-8")
-                self.assertIn("0.6.0", changelog_txt)
+                self.assertIn("0.6.1", changelog_txt)
                 readme_txt = zf.read("README.md").decode("utf-8")
                 self.assertIn("demo.gif", readme_txt)
                 self.assertIn("demo-copper-overlay.png", readme_txt)
@@ -2165,7 +2165,7 @@ const ext = require({ext_js_path});
         self.assertIn("@media (min-width: 860px)", html_text)
         self.assertIn("col-main", html_text)
         self.assertIn("col-side", html_text)
-        self.assertIn("v0.6.0", html_text)
+        self.assertIn("v0.6.1", html_text)
         self.assertIn("输入 GitHub 英文用户名（如 xuxiaojiu0701-collab）", html_text)
         self.assertNotIn("等待嘉立创 EDA 连接", html_text)
         for old_label in ("Bridge Service", "Report Loaded", "Waiting for EasyEDA Pro", "Quick Setup"):
@@ -2499,7 +2499,7 @@ const ext = require({ext_js_path});
         _check_js_syntax(dash_js)
 
         iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("v0.6.0", iframe_html)
+        self.assertIn("v0.6.1", iframe_html)
         self.assertIn("btn-enig-badge", iframe_html)
         self.assertIn("enig-modal", iframe_html)
         self.assertIn("btn-export-badge-png", iframe_html)

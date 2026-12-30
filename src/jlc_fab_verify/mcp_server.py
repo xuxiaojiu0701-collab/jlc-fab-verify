@@ -561,6 +561,12 @@ def _tool_verify_fab_package(args: dict[str, Any]) -> dict[str, Any]:
     payload["out_dir"] = resolved_out
     if isinstance(payload.get("artifacts"), dict):
         payload["artifacts"]["out_dir"] = resolved_out
+    cost_tips_path = out_path / "order_cost_tips.json"
+    if cost_tips_path.is_file():
+        try:
+            payload["order_cost_tips"] = json.loads(cost_tips_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
     bridge_sync = _try_push_report_to_bridge(out_path)
     if bridge_sync is not None:
         payload["bridge_sync"] = bridge_sync

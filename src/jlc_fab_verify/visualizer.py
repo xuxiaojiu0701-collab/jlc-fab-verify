@@ -12,6 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 from .agent_report import build_agent_report, render_agent_markdown
 from .aligner import transform_point
+from .cost_optimizer import analyze_order_cost_tips
 from .copper_render import (
     COPPER_LAYER_COLORS,
     DEFAULT_COPPER_COLOR,
@@ -760,7 +761,20 @@ def render_verification_outputs(
             _render_board_png(png_path, side, design_truth, alignment, findings, parsed_fab)
             written.append(png_path)
 
-    # 3. Reports
+    # 3. Reports & sidecar cost/free-proto summary
+    if report_format in {"json", "html", "agent", "all"}:
+        try:
+            bom_rows = getattr(parsed_fab, "bom_rows", None) if parsed_fab is not None else None
+            tips_payload = analyze_order_cost_tips(design_truth, bom_rows)
+            tips_path = out_dir / "order_cost_tips.json"
+            tips_path.write_text(
+                json.dumps(tips_payload, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            written.append(tips_path)
+        except OSError:
+            pass
+
     if report_format in {"json", "all"}:
         for fname, payload in (
             ("design_truth.json", design_truth),

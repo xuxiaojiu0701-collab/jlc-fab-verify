@@ -13,6 +13,11 @@ SEVERITY_ZH: dict[str, str] = {
     "warn": "提醒·可评估",
 }
 
+TIER_ZH: dict[str, str] = {
+    "parity": "交付等价性硬伤",
+    "advisory": "参考提示（不阻断打板）",
+}
+
 CHECK_NAME_ZH: dict[str, str] = {
     "alignment": "坐标对位",
     "outline_layers": "外形与层",
@@ -136,13 +141,12 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
         ],
     },
     "DRILL_ANNULAR_RING_VIOLATION": {
-        "title": "焊环宽度太窄不够安全",
-        "what": "{designators}（网络：{net_names}）的孔周边铜环太细，钻孔后剩余焊环小于安全公差。",
-        "impact": "钻头稍微偏一点就会把焊盘边沿钻破（破孔），导致焊接不牢或与内层/走线断线。",
+        "title": "焊环偏窄（以DRC为准）",
+        "what": "{designators}（网络：{net_names}）的孔周边铜环小于参考值 0.075 mm。",
+        "impact": "此项属于设计期 DRC 规则参考、不阻断交付等价性结论；若嘉立创 EDA 内置 DRC 已按目标层数规则通过，可直接以 DRC 为准。",
         "fix": [
-            "在 PCB 中增大 {designators} 的外径焊盘尺寸，或适当减小钻孔直径以留足铜环宽度。",
-            "修改后在嘉立创 EDA 先运行一次「设计 → 检查 DRC」确保无报错。",
-            "重新导出生产文件并再次校验。",
+            "若嘉立创 EDA 内置 DRC 未报错，本条可仅作参考忽略。",
+            "如需留更大破孔余量，可增大 {designators} 外径焊盘或适当减小钻孔直径后重新导出。",
         ],
     },
     "DRILL_SLOT_MISMATCH": {
@@ -175,12 +179,12 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
         ],
     },
     "DRILL_TOO_CLOSE_TO_EDGE": {
-        "title": "钻孔离板边太近（有爆孔风险）",
-        "what": "{designators} 的孔边缘到板框外形距离小于 0.25 mm（嘉立创常规铣边安全间距）。",
-        "impact": "锣刀铣板框时可能铣穿孔壁导致破孔、掉铜环或被板厂发 EQ 确认延误交期。",
+        "title": "孔距板边近（参考DRC）",
+        "what": "{designators} 的孔边缘到板框外形距离小于参考值 0.25 mm。",
+        "impact": "此项与设计期 DRC / 板厂铣边工艺规则有关、不阻断交付等价性结论；不同孔型与 V 割工艺要求不同，请以嘉立创 DRC 及审单要求为准。",
         "fix": [
-            "在 PCB 中将对应过孔或焊盘向板内适当挪动，保证孔边缘距板框至少 0.25 mm（半孔邮票孔请忽略）。",
-            "修改后运行「设计 → 检查 DRC」，重新导出生产包并再次校验。",
+            "若为邮票孔/工艺边或嘉立创 DRC 已确认通过，可忽略此提示。",
+            "否则建议将对应过孔或焊盘向板内适当挪动至 ≥0.25 mm 后重新导出。",
         ],
     },
     "DRILL_OTHER": {
@@ -213,11 +217,11 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
     "PAD_TENTED_NO_MASK_OPENING": {
         "title": "焊盘被绿油盖死了",
         "what": "{designators} 在 {layers} 层的铜焊盘没有对应的阻焊开窗，焊盘会被油墨完全盖住。",
-        "impact": "绿油盖住焊盘铜面后完全吃不上锡，贴片或手焊都会彻底虚焊、元件粘不住。",
+        "impact": "绿油盖住焊盘铜面后完全吃不上锡，贴片或手焊都会彻底虚焊、元件粘不住。（若该焊盘为刻意设计的盖油测试点，可忽略此项。）",
         "fix": [
             "在 PCB 中定位 {designators}，检查右侧属性或封装库里的「阻焊扩展」规则（避免设成极大负值或取消开窗）。",
-            "若手工在阻焊层覆盖了多边形，请调整阻焊图形让铜焊盘正常露铜。",
-            "重新导出 Gerber 并校验确认所有焊盘均已开窗。",
+            "若手工在阻焊层覆盖了多边形，请调整阻焊图形让铜焊盘正常露铜；若是有意盖油，请忽略。",
+            "重新导出 Gerber 并校验确认所有焊接焊盘均已开窗。",
         ],
     },
     "MASK_BRIDGE_OVER_OPENING": {
@@ -312,12 +316,12 @@ ROOT_CAUSE_ZH: dict[str, dict[str, Any]] = {
         ],
     },
     "STENCIL_AREA_RATIO": {
-        "title": "钢网开口面积比例失衡",
-        "what": "{designators}（{layers}）的钢网开窗面积与铜焊盘面积比例不在合理范围内。",
-        "impact": "开口过小容易少锡虚焊，开口过大容易多锡溢出导致连锡或焊料堆积。",
+        "title": "钢网面积比偏离（参考）",
+        "what": "{designators}（{layers}）的钢网开窗面积与铜焊盘面积比例不在 60%–115% 经验区间内。",
+        "impact": "属于焊接工艺经验参考；若您刻意给 QFN 散热焊盘、密脚或防立碑器件做了缩窗/网格分窗，完全可以忽略。",
         "fix": [
-            "在封装属性中合理调整 {designators} 的「助焊（锡膏）扩展」值，大型散热焊盘可改用网格分窗。",
-            "重新导出 Gerber 后再次校验。",
+            "确属散热焊盘网格分窗或防立碑刻意缩窗时，请直接忽略。",
+            "若为无意缩窗，可在封装属性中调整 {designators} 的「助焊（锡膏）扩展」值后重新导出。",
         ],
     },
     "STENCIL_OTHER": {
@@ -584,18 +588,30 @@ def explain_finding_zh(
     }
 
 
-def build_zh_summary(counts: dict[str, Any], *, degraded_checks: list[dict[str, Any]] | None = None) -> str:
+def build_zh_summary(
+    counts: dict[str, Any],
+    *,
+    degraded_checks: list[dict[str, Any]] | None = None,
+    advisory_count: int = 0,
+) -> str:
     """Build a concise Chinese summary line for the Bridge/panel header."""
     fatal = int(counts.get("fatal", 0))
     error = int(counts.get("error", 0))
     warn = int(counts.get("warn", 0))
     total = int(counts.get("total", fatal + error + warn))
+    parity_total = max(0, total - int(advisory_count))
     if total == 0:
         if any("truth_incomplete_footprints" in str(dc.get("fallback_applied") or "") for dc in (degraded_checks or [])):
             return "基础检查全部通过（因缺少封装焊盘，部分检查已跳过）。"
-        return "全部通过，未发现制造偏差。"
+        return "交付等价性核验全部通过，未发现制造偏差。"
     if fatal > 0:
-        return f"发现 {total} 个问题：致命 {fatal} / 错误 {error} / 提醒 {warn}，请先处理“致命”项。"
+        adv_note = f"（另有 {advisory_count} 项参考提示）" if advisory_count > 0 else ""
+        return f"发现 {total} 个问题：致命 {fatal} / 错误 {error} / 提醒 {warn}{adv_note}，请先处理“致命”项。"
     if error > 0:
-        return f"发现 {total} 个问题：致命 {fatal} / 错误 {error} / 提醒 {warn}，建议修复“错误”项后下单。"
+        adv_note = f"（另有 {advisory_count} 项参考提示）" if advisory_count > 0 else ""
+        return f"发现 {total} 个问题：致命 {fatal} / 错误 {error} / 提醒 {warn}{adv_note}，建议修复“错误”项后下单。"
+    if advisory_count > 0 and parity_total == 0:
+        return f"交付等价性核验通过（0 阻塞偏差）；另有 {advisory_count} 项工艺/DRC/下单参考提示（不阻断打板）。"
+    if advisory_count > 0:
+        return f"无阻塞错误；有 {parity_total} 项交付提醒、{advisory_count} 项参考提示，请按需复核。"
     return f"发现 {total} 个提醒项（无致命或错误项），请核对后再下单。"

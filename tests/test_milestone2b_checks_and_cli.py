@@ -219,12 +219,12 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
         f_del = check_drill.run_check(truth, _make_bundle(truth, pkg_del))
         self.assertTrue(any(f["severity"] == "fatal" and "Missing PTH" in f["actual"] for f in f_del))
 
-        # 2. Enlarged via diameter +0.15 mm (triggers both dia error & annular ring error)
+        # 2. Enlarged via diameter +0.15 mm (triggers dia error & non-blocking annular ring advisory)
         pkg_dia = copy.deepcopy(pkg)
         pkg_dia.drills_pth[0] = replace(pkg_dia.drills_pth[0], diameter_mm=pkg_dia.drills_pth[0].diameter_mm + 0.15)
         f_dia = check_drill.run_check(truth, _make_bundle(truth, pkg_dia))
         self.assertTrue(any(f["severity"] == "error" and "diameter" in f["actual"] for f in f_dia))
-        self.assertTrue(any(f["severity"] == "error" and "Annular ring" in f["actual"] for f in f_dia))
+        self.assertTrue(any(f["severity"] == "warn" and "Annular ring" in f["actual"] for f in f_dia))
 
         # 3. Shifted drill +0.20 mm
         pkg_shift = copy.deepcopy(pkg)
@@ -1120,7 +1120,7 @@ class TestMilestone2BChecksAndCLI(unittest.TestCase):
         )
         self.assertTrue(
             any(
-                f["severity"] == "error"
+                f["severity"] == "warn"
                 and "Slot major-axis annular ring" in f["actual"]
                 for f in f_major
             )

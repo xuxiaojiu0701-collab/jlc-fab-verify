@@ -3,7 +3,7 @@
   "uuid": "6a6c63666162766572696679696e7370",
   "displayName": "FabVerify 制造验证助手",
   "description": "面向嘉立创 EDA 专业版的只读生产包验证助手（支持免 Python AI 遥控 MCP）：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标），生成《出厂签收体检单》、多层交互铜皮叠图、手焊助手 iBOM、省钱排雷与白话中文排障指引。一键实检与 AI 遥控需搭配免费开源本地伴侣 jlc-verify-bridge.exe（双击常驻托盘，100% 离线不上传工程）。",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "publisher": "xuxiaojiu0701",
   "homepage": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify",
   "repository": {

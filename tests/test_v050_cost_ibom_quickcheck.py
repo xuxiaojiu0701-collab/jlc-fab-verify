@@ -166,9 +166,10 @@ const ext = require(path.resolve(extPath));
             "BOM_DUPLICATE_ROW",
             "BOM_LCSC_FORMAT_INVALID",
             "BOM_PLACEHOLDER_VALUE",
-            "DUPLICATE_SPEC_MULTI_LCSC",
         ):
             self.assertIn(expected_code, out["codes"])
+        # v0.6.1: cost-saving multi-LCSC tip stays in cost_tips, not main defect findings
+        self.assertNotIn("DUPLICATE_SPEC_MULTI_LCSC", out["codes"])
         self.assertGreaterEqual(out["tips"], 2)
 
 

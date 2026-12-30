@@ -2,6 +2,22 @@
 
 本文件记录 **FabVerify 制造验证助手**（`fab-verify-inspector`）嘉立创 EDA 专业版扩展的主要版本更新。
 
+## [0.6.1] - 2026-12-30
+
+### 优化与修复（与嘉立创 DRC 零冲突分栏 + 常驻免费打板体检 + iBOM 直达入口）
+- **严格双栏分治（交付等价性硬伤 vs 参考提示，与嘉立创 DRC 零冲突）**：
+  - `DRILL_ANNULAR_RING_VIOLATION` 降级为非阻断参考提示（`warn` + `advisory` 分栏），不再与嘉立创 EDA 内置 DRC 规则打架或阻断 `PASS`。
+  - `DRILL_TOO_CLOSE_TO_EDGE`、`STENCIL_AREA_RATIO`、圆弧离散线段数差异、直插件 THT 缺 CPL、`BOM_LCSC_FORMAT_INVALID` 与 `DUPLICATE_SPEC_MULTI_LCSC` 统一归入可折叠次栏「参考提示 · 工艺 / DRC / 下单优化（不阻断打板）」。
+  - `PAD_TENTED_NO_MASK_OPENING` 中文提示补充“若为刻意盖油测试点可忽略”。
+  - `agent_summary.md`、`report.html` 与扩展面板同步展示双栏分离（100% 保持 `schema/v1.0/` 零破坏）。
+- **常驻免费打板 & 省钱体检 + 直达手焊助手 (iBOM)**：
+  - 免费打板尺寸规则统一收口到 `cost_optimizer.evaluate_jlc_free_proto()` 单一真值函数，注明“尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准”。
+  - 扩展面板与 `report.html` **常驻显示**「免费打样 & 省钱体检」状态条（即使 0 告警也展示绿色 ✓ 达标结果）；新增 `order_cost_tips.json` 侧边文件并接入 CLI `--report-format agent` 与 MCP `verify_fab_package`。
+  - 扩展面板《出厂签收体检单》新增 **`手焊助手 (iBOM)`** 直达按钮（透传 `view: "ibom"` 到 `/open-report`）。
+- **免 `.exe` 极速体检修复**：
+  - `DUPLICATE_SPEC_MULTI_LCSC`（同值多料号换料费）仅放入省钱排雷条，不再污染主缺陷列表。
+  - 修复 `layer_count: 2` 硬编码（自动探测真实铜层数与板框外接矩形免费打样尺寸），移除冗余 `Manufacturer Part` 属性判断。
+
 ## [0.6.0] - 2026-12-29
 
 ### 新增（免 Python AI 一行 URL 遥控插件 + 实用零误报核验升级）

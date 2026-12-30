@@ -260,6 +260,15 @@
   .signoff-cost-tips.visible { display:block; }
   .signoff-cost-tips strong { color:#fef3c7; }
   .cost-tip-line { margin-top:3px; color:#e2e8f0; }
+  .signoff-cost-tips.ok { background:rgba(16,185,129,0.08); border-color:rgba(16,185,129,0.34); color:#6ee7b7; }
+  .signoff-cost-tips.ok strong { color:#a7f3d0; }
+  .cost-tip-note { margin-top:4px; font-size:10px; color:#94a3b8; }
+  .advisory-section { margin-top:6px; border:1px dashed #334155; border-radius:8px; padding:6px 8px; background:rgba(15,23,42,0.55); }
+  .advisory-section > summary { cursor:pointer; font-size:11px; color:#94a3b8; font-weight:600; user-select:none; }
+  .advisory-section > summary:hover { color:#cbd5e1; }
+  .advisory-list { display:flex; flex-direction:column; gap:8px; margin-top:8px; }
+  .card.is-advisory { opacity:0.86; border-style:dashed; }
+  .tier-chip { font-size:9.5px; padding:1px 5px; border-radius:4px; background:#1e293b; color:#94a3b8; border:1px solid #475569; margin-left:4px; }
   body.theme-enig .signoff-cost-tips { background:rgba(212,175,55,0.09); border-color:rgba(212,175,55,0.38); color:#fde68a; }
   body.theme-enig .hero-quick-btn { background:#1a150b; border-color:rgba(212,175,55,0.4); color:#fde68a; }
 </style>
@@ -267,7 +276,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.6.0</span></div>
+      <div class="title">FabVerify <span class="ver">v0.6.1</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -381,6 +390,7 @@
       <div class="signoff-title">出厂签收体检单</div>
       <div class="signoff-actions">
         <button id="btn-open-report-html" class="btn sm accent" type="button" disabled>打开双面交互叠图 (report.html)</button>
+        <button id="btn-open-ibom" class="btn sm" type="button" disabled title="直接打开交互式手焊助手（按 specs/值 归类，点一行全板高亮打勾）">手焊助手 (iBOM)</button>
         <button id="btn-quick-copy-ai" class="btn sm" type="button">复制 AI 诊断</button>
         <button id="btn-copy-diag-feedback" class="btn sm" type="button" title="复制脱敏版本与环境信息，方便提交 GitHub Issue">复制诊断</button>
       </div>
@@ -460,7 +470,7 @@
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
-    const EXT_VERSION = "0.6.0";
+    const EXT_VERSION = "0.6.1";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -495,6 +505,7 @@
     const signoffDiffEl = document.getElementById("signoff-diff");
     const signoffChecksEl = document.getElementById("signoff-checks");
     const openReportBtn = document.getElementById("btn-open-report-html");
+    const openIbomBtn = document.getElementById("btn-open-ibom");
     const bridgeGuideCardEl = document.getElementById("bridge-guide-card");
     const versionMismatchBannerEl = document.getElementById("version-mismatch-banner");
     const versionMismatchTextEl = document.getElementById("version-mismatch-text");
@@ -1010,14 +1021,21 @@
       if (!rep) {
         signoffCardEl.classList.remove("visible");
         openReportBtn.disabled = true;
+        if (openIbomBtn) openIbomBtn.disabled = true;
         return;
       }
       signoffCardEl.classList.add("visible");
       const canOpenHtml = Boolean(rep.report_html_available && rep.report_html_url);
       openReportBtn.disabled = !canOpenHtml;
+      if (openIbomBtn) openIbomBtn.disabled = !canOpenHtml;
       openReportBtn.title = canOpenHtml
         ? "在默认浏览器中打开完整的暗黑风双面交互铜皮叠图 (report.html)"
         : "离线导入的 JSON 报告不含 report.html；请使用「一键实检」或「外部生产包」运行校验";
+      if (openIbomBtn) {
+        openIbomBtn.title = canOpenHtml
+          ? "直接打开交互式手焊助手 (iBOM)，按规格值分组高亮打勾"
+          : "离线导入的 JSON 或免 .exe 极速体检不含 iBOM；请启动本地伴侣运行实检";
+      }
 
       const bs = rep.board_summary && typeof rep.board_summary === "object" ? rep.board_summary : null;
       const layerNum = (bs && bs.layer_count) || rep.layer_count || 2;
@@ -1132,11 +1150,19 @@
       const costTipsEl = document.getElementById("signoff-cost-tips");
       if (costTipsEl) {
         costTipsEl.textContent = "";
-        const tipsArr = bs && bs.cost_tips && Array.isArray(bs.cost_tips.tips) ? bs.cost_tips.tips : [];
+        const ct = bs && bs.cost_tips && typeof bs.cost_tips === "object" ? bs.cost_tips : null;
+        const tipsArr = ct && Array.isArray(ct.tips) ? ct.tips : [];
+        const fpOk = bs && bs.jlc_free_proto_eligible !== undefined ? bs.jlc_free_proto_eligible : (ct ? ct.jlc_free_proto_eligible : null);
+        const fpHint = (bs && bs.jlc_free_proto_hint_zh) || (ct && ct.jlc_free_proto_hint_zh) || "";
+        const fpSz = (bs && bs.board_size_mm) || (ct && ct.board_size_mm) || null;
+        const szTxt = fpSz && fpSz.width !== undefined && fpSz.height !== undefined
+          ? (Number(fpSz.width).toFixed(1) + "×" + Number(fpSz.height).toFixed(1) + "mm · ")
+          : "";
+        const noteTxt = (ct && ct.sizing_basis_note_zh) || "尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。";
         if (tipsArr.length > 0) {
           costTipsEl.className = "signoff-cost-tips visible";
           const head = document.createElement("strong");
-          head.textContent = "💰 打样省钱 & 账单排雷（" + tipsArr.length + " 项建议）";
+          head.textContent = "💰 免费打样 & 省钱排雷（" + tipsArr.length + " 项建议" + (fpHint ? (" · " + szTxt + fpHint) : "") + "）";
           costTipsEl.appendChild(head);
           tipsArr.slice(0, 5).forEach((tp) => {
             const ln = document.createElement("div");
@@ -1144,8 +1170,25 @@
             ln.textContent = "• " + String(tp.title || "") + (tp.detail ? (" — " + String(tp.detail)) : "");
             costTipsEl.appendChild(ln);
           });
+          const nt = document.createElement("div");
+          nt.className = "cost-tip-note";
+          nt.textContent = noteTxt;
+          costTipsEl.appendChild(nt);
         } else {
-          costTipsEl.className = "signoff-cost-tips";
+          costTipsEl.className = "signoff-cost-tips visible" + (fpOk === false ? "" : " ok");
+          const head = document.createElement("strong");
+          if (fpOk === true && fpHint) {
+            head.textContent = "💰 免费打样 & 省钱体检：✓ " + szTxt + fpHint + " · 0 组同值多料号";
+          } else if (fpHint) {
+            head.textContent = "💰 免费打样 & 省钱体检：" + szTxt + fpHint + " · 0 组同值多料号";
+          } else {
+            head.textContent = "💰 免费打样 & 省钱体检：✓ 未发现多料号换料费或双面少量贴片告警";
+          }
+          costTipsEl.appendChild(head);
+          const nt = document.createElement("div");
+          nt.className = "cost-tip-note";
+          nt.textContent = noteTxt;
+          costTipsEl.appendChild(nt);
         }
       }
 
@@ -1320,9 +1363,12 @@
         return;
       }
 
-      items.forEach((f) => {
+      const parityItems = items.filter((f) => f.finding_tier !== "advisory");
+      const advisoryItems = items.filter((f) => f.finding_tier === "advisory");
+
+      const appendFindingCard = (f, container) => {
         const card = document.createElement("div");
-        card.className = "card";
+        card.className = "card" + (f.finding_tier === "advisory" ? " is-advisory" : "");
 
         const top = document.createElement("div");
         top.className = "card-top";
@@ -1330,6 +1376,12 @@
         const strong = document.createElement("strong");
         strong.textContent = f.finding_id + " · " + (f.zh_title || f.root_cause_code || f.check_type);
         left.appendChild(strong);
+        if (f.finding_tier === "advisory") {
+          const tierChip = document.createElement("span");
+          tierChip.className = "tier-chip";
+          tierChip.textContent = "参考提示";
+          left.appendChild(tierChip);
+        }
         if (f.zh_title) {
           const rccSub = document.createElement("span");
           rccSub.className = "rcc-sub";
@@ -1466,8 +1518,36 @@
 
         card.append(top, meta, bodyRow);
         card.addEventListener("click", () => locateFinding(f));
-        listEl.appendChild(card);
-      });
+        container.appendChild(card);
+      };
+
+      if (parityItems.length === 0 && advisoryItems.length > 0 && isPass) {
+        const box = document.createElement("div");
+        box.className = "pass-banner";
+        const stTitle = document.createElement("strong");
+        stTitle.textContent = "✓ 交付等价性核验全部通过（与嘉立创 DRC 零冲突）";
+        const stDesc = document.createElement("div");
+        stDesc.textContent = "未发现漏层、漏孔、漏开窗、DNP 漏网、旋偏或铜皮断短路。下方收拢了 " + advisoryItems.length + " 项参考提示，不阻断打板，请按需展开复核。";
+        box.append(stTitle, stDesc);
+        listEl.appendChild(box);
+      }
+
+      parityItems.forEach((f) => appendFindingCard(f, listEl));
+
+      if (advisoryItems.length > 0) {
+        const advWrap = document.createElement("details");
+        advWrap.className = "advisory-section";
+        if (sevFilter === "warn" || searchFilter.trim().length > 0) {
+          advWrap.open = true;
+        }
+        const advSum = document.createElement("summary");
+        advSum.textContent = "参考提示 · 工艺 / DRC / 下单优化（" + advisoryItems.length + " 项，不阻断打板 — 点击展开）";
+        const advList = document.createElement("div");
+        advList.className = "advisory-list";
+        advisoryItems.forEach((f) => appendFindingCard(f, advList));
+        advWrap.append(advSum, advList);
+        listEl.appendChild(advWrap);
+      }
     }
 
     function applyReport(raw) {
@@ -2052,6 +2132,29 @@
     if (btnCopyMismatchUrl) {
       btnCopyMismatchUrl.addEventListener("click", () => {
         copyText(RELEASE_LATEST_URL, "已复制最新版伴侣下载链接：" + RELEASE_LATEST_URL);
+      });
+    }
+
+    if (openIbomBtn) {
+      openIbomBtn.addEventListener("click", async () => {
+        if (!report || !report.report_html_available) {
+          setStatus("当前报告不包含 iBOM 手焊助手，请先启动本地伴侣运行实检。");
+          return;
+        }
+        try {
+          if (hasEdaBus()) {
+            const res = await eda.sys_MessageBus.rpcCall("jlc_fab_verify.openInteractiveReport", { bridgeUrl, view: "ibom" });
+            setStatus(res && res.url ? ("已在浏览器打开手焊助手 (iBOM)：" + res.url) : "已请求打开手焊助手 (iBOM)。");
+          } else {
+            const baseHtml = bridgeUrl + (report.report_html_url || "/report.html");
+            const targetUrl = baseHtml.indexOf("?") >= 0 ? (baseHtml + "&tab=ibom") : (baseHtml + "?tab=ibom");
+            window.open(targetUrl, "_blank", "noopener");
+            setStatus("已在浏览器打开手焊助手 (iBOM)：" + targetUrl);
+          }
+        } catch (err) {
+          if (isBridgeOfflineError(err)) setBridgeOnline(false, true);
+          setStatus("打开手焊助手 (iBOM) 失败: " + String(err));
+        }
       });
     }
 

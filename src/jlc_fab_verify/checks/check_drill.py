@@ -498,7 +498,7 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                     findings.append(
                         make_finding(
                             check_type="drill",
-                            severity="error",
+                            severity="warn",
                             layer="multi",
                             net_names=nets,
                             designators=des,
@@ -506,7 +506,7 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                             x=t.x_mm,
                             y=t.y_mm,
                             bbox_mm=bbox,
-                            expected=f"Annular ring >= {MIN_ANNULAR_RING_MM:.3f} mm",
+                            expected=f"Annular ring >= {MIN_ANNULAR_RING_MM:.3f} mm (advisory; follow EasyEDA Pro DRC)",
                             actual=f"Annular ring {ring:.3f} mm (pad/via {t.outer_dim_mm:.3f} mm, drill {f.raw.diameter_mm:.3f} mm)",
                             delta=MIN_ANNULAR_RING_MM - ring,
                             delta_unit="mm",
@@ -518,7 +518,7 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                         findings.append(
                             make_finding(
                                 check_type="drill",
-                                severity="error",
+                                severity="warn",
                                 layer="multi",
                                 net_names=nets,
                                 designators=des,
@@ -526,7 +526,10 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                                 x=t.x_mm,
                                 y=t.y_mm,
                                 bbox_mm=bbox,
-                                expected=f"Slot major-axis annular ring >= {MIN_ANNULAR_RING_MM:.3f} mm",
+                                expected=(
+                                    f"Slot major-axis annular ring >= {MIN_ANNULAR_RING_MM:.3f} mm "
+                                    "(advisory; follow EasyEDA Pro DRC)"
+                                ),
                                 actual=(
                                     f"Slot major-axis annular ring {ring_major:.3f} mm "
                                     f"(pad major {t.outer_major_mm:.3f} mm, slot length {f.raw.slot_length_mm:.3f} mm)"

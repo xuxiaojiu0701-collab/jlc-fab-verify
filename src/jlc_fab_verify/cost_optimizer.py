@@ -156,6 +156,84 @@ def _board_dims_from_truth(design_truth: dict[str, Any]) -> tuple[float, float] 
     return (max(xs) - min(xs), max(ys) - min(ys))
 
 
+FREE_PROTO_DISCLAIMER_ZH = "尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。"
+
+
+def evaluate_jlc_free_proto(
+    layer_count: int,
+    width_mm: float | None,
+    height_mm: float | None,
+) -> dict[str, Any]:
+    """Single source of truth for JLCPCB free-prototype board-size eligibility."""
+    layers = int(layer_count or 2)
+    if width_mm is None or height_mm is None or width_mm <= 0.0 or height_mm <= 0.0:
+        return {
+            "board_size_mm": None,
+            "jlc_free_proto_eligible": None,
+            "jlc_free_proto_tier": None,
+            "jlc_free_proto_hint_zh": None,
+            "near_miss": False,
+            "free_proto_excess_mm": None,
+            "sizing_basis_note_zh": FREE_PROTO_DISCLAIMER_ZH,
+        }
+
+    w = float(width_mm)
+    h = float(height_mm)
+    area_cm2 = (w * h) / 100.0
+    board_size_mm = {
+        "width": round(w, 2),
+        "height": round(h, 2),
+        "area_cm2": round(area_cm2, 2),
+    }
+
+    near_miss = False
+    excess_mm: dict[str, float] | None = None
+    if layers <= 4 and w <= 100.0 and h <= 100.0:
+        eligible: bool | None = True
+        tier = "free_1_4l_100x100"
+        hint_zh = "符合 1–4L ≤100×100mm 免费打样尺寸"
+    elif layers == 6 and w <= 50.0 and h <= 50.0:
+        eligible = True
+        tier = "free_6l_enig_50x50"
+        hint_zh = "符合 6L 沉金 ≤50×50mm 免费打样尺寸"
+    elif layers <= 4:
+        eligible = False
+        tier = "paid_1_4l_over_100x100"
+        hint_zh = "超出 100×100mm 免费尺寸"
+        if w <= 105.0 and h <= 105.0:
+            near_miss = True
+            excess_mm = {
+                "limit_mm": 100.0,
+                "dx_mm": round(max(0.0, w - 100.0), 2),
+                "dy_mm": round(max(0.0, h - 100.0), 2),
+            }
+    elif layers == 6:
+        eligible = False
+        tier = "paid_6l_over_50x50"
+        hint_zh = "6 层板超出 50×50mm 免费尺寸"
+        if w <= 55.0 and h <= 55.0:
+            near_miss = True
+            excess_mm = {
+                "limit_mm": 50.0,
+                "dx_mm": round(max(0.0, w - 50.0), 2),
+                "dy_mm": round(max(0.0, h - 50.0), 2),
+            }
+    else:
+        eligible = False
+        tier = "paid_multilayer"
+        hint_zh = f"{layers} 层高端多层工艺（通常不适用基础免费券）"
+
+    return {
+        "board_size_mm": board_size_mm,
+        "jlc_free_proto_eligible": eligible,
+        "jlc_free_proto_tier": tier,
+        "jlc_free_proto_hint_zh": hint_zh,
+        "near_miss": near_miss,
+        "free_proto_excess_mm": excess_mm,
+        "sizing_basis_note_zh": FREE_PROTO_DISCLAIMER_ZH,
+    }
+
+
 def analyze_order_cost_tips(
     design_truth: dict[str, Any],
     bom_rows: list[Any] | None = None,
@@ -172,45 +250,45 @@ def analyze_order_cost_tips(
     val_map, fp_map, lcsc_map = _extract_bom_value_map(bom_rows)
     tips: list[dict[str, str]] = []
 
-    # 1. Free-proto near-miss size check
-    near_miss_free_proto = False
-    free_proto_excess_mm: dict[str, float] | None = None
-    if dims is not None:
+    # 1. Free-proto size eligibility & near-miss check (single source of truth)
+    free_proto = evaluate_jlc_free_proto(
+        layer_count,
+        dims[0] if dims is not None else None,
+        dims[1] if dims is not None else None,
+    )
+    near_miss_free_proto = bool(free_proto["near_miss"])
+    free_proto_excess_mm = free_proto["free_proto_excess_mm"]
+    if dims is not None and near_miss_free_proto and isinstance(free_proto_excess_mm, dict):
         w, h = dims
-        if layer_count <= 4 and (w > 100.0 or h > 100.0) and w <= 105.0 and h <= 105.0:
-            near_miss_free_proto = True
-            dx = round(max(0.0, w - 100.0), 2)
-            dy = round(max(0.0, h - 100.0), 2)
-            free_proto_excess_mm = {"limit_mm": 100.0, "dx_mm": dx, "dy_mm": dy}
-            excess_parts = []
-            if dx > 0:
-                excess_parts.append(f"宽超 {dx:g}mm")
-            if dy > 0:
-                excess_parts.append(f"高超 {dy:g}mm")
+        dx = float(free_proto_excess_mm["dx_mm"])
+        dy = float(free_proto_excess_mm["dy_mm"])
+        excess_parts = []
+        if dx > 0:
+            excess_parts.append(f"宽超 {dx:g}mm")
+        if dy > 0:
+            excess_parts.append(f"高超 {dy:g}mm")
+        if free_proto["jlc_free_proto_tier"] == "paid_1_4l_over_100x100":
             tips.append(
                 {
                     "code": "FREE_PROTO_NEAR_MISS",
                     "severity": "warn",
                     "title": "免费打样券卡线（1–4L 100×100mm）",
-                    "detail": f"当前板框 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），略微收窄即可享受 1–4 层免费打样尺寸。",
+                    "detail": (
+                        f"当前外接矩形 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），"
+                        "略微收窄即可享受 1–4 层免费打样尺寸（以结算页为准）。"
+                    ),
                 }
             )
-        elif layer_count == 6 and (w > 50.0 or h > 50.0) and w <= 55.0 and h <= 55.0:
-            near_miss_free_proto = True
-            dx = round(max(0.0, w - 50.0), 2)
-            dy = round(max(0.0, h - 50.0), 2)
-            free_proto_excess_mm = {"limit_mm": 50.0, "dx_mm": dx, "dy_mm": dy}
-            excess_parts = []
-            if dx > 0:
-                excess_parts.append(f"宽超 {dx:g}mm")
-            if dy > 0:
-                excess_parts.append(f"高超 {dy:g}mm")
+        elif free_proto["jlc_free_proto_tier"] == "paid_6l_over_50x50":
             tips.append(
                 {
                     "code": "FREE_PROTO_NEAR_MISS_6L",
                     "severity": "warn",
                     "title": "6 层沉金免费券卡线（50×50mm）",
-                    "detail": f"当前板框 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），略微收窄至 ≤50×50mm 可免 6 层沉金打样费。",
+                    "detail": (
+                        f"当前外接矩形 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），"
+                        "略微收窄至 ≤50×50mm 可免 6 层沉金打样费（以结算页为准）。"
+                    ),
                 }
             )
 
@@ -380,6 +458,12 @@ def analyze_order_cost_tips(
         )
 
     return {
+        "layer_count": layer_count,
+        "board_size_mm": free_proto["board_size_mm"],
+        "jlc_free_proto_eligible": free_proto["jlc_free_proto_eligible"],
+        "jlc_free_proto_tier": free_proto["jlc_free_proto_tier"],
+        "jlc_free_proto_hint_zh": free_proto["jlc_free_proto_hint_zh"],
+        "sizing_basis_note_zh": free_proto["sizing_basis_note_zh"],
         "near_miss_free_proto": near_miss_free_proto,
         "free_proto_excess_mm": free_proto_excess_mm,
         "duplicate_spec_groups": duplicate_spec_groups,

@@ -368,6 +368,18 @@ def write_interactive_html_report(
 
     cost_tips_html = ""
     raw_tips = list(cost_tips.get("tips") or [])
+    fp_ok = cost_tips.get("jlc_free_proto_eligible")
+    fp_hint = str(cost_tips.get("jlc_free_proto_hint_zh") or "").strip()
+    fp_sz = cost_tips.get("board_size_mm") if isinstance(cost_tips.get("board_size_mm"), dict) else None
+    sz_txt = (
+        f'{float(fp_sz["width"]):.1f}×{float(fp_sz["height"]):.1f} mm · '
+        if fp_sz and fp_sz.get("width") is not None and fp_sz.get("height") is not None
+        else ""
+    )
+    disclaimer = str(
+        cost_tips.get("sizing_basis_note_zh")
+        or "尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。"
+    )
     if raw_tips:
         tip_items = "".join(
             f'<div class="cost-tip-chip cost-tip-{html.escape(str(tp.get("severity") or "info"))}">'
@@ -376,10 +388,29 @@ def write_interactive_html_report(
             f"</div>"
             for tp in raw_tips[:6]
         )
+        fp_badge = (
+            f'<span class="fp-pill {"fp-ok" if fp_ok is True else "fp-warn"}">'
+            f'{html.escape(("✓ " if fp_ok is True else "") + sz_txt + fp_hint)}</span>'
+            if fp_hint
+            else ""
+        )
         cost_tips_html = (
             '<div class="cost-tips-strip">'
-            '<div class="cost-tips-head">💰 打样省钱 &amp; 账单排雷提示</div>'
+            f'<div class="cost-tips-head">💰 免费打样 &amp; 省钱排雷提示 {fp_badge}</div>'
             f'<div class="cost-tips-grid">{tip_items}</div>'
+            f'<div class="cost-tips-note">{html.escape(disclaimer)}</div>'
+            "</div>"
+        )
+    else:
+        status_line = (
+            f"✓ {sz_txt}{fp_hint} · 0 组同值多料号 · 无额外省钱告警"
+            if fp_ok is True and fp_hint
+            else (f"{sz_txt}{fp_hint} · 0 组同值多料号 · 无额外省钱告警" if fp_hint else "✓ 未发现多料号换料费或双面少量贴片省钱告警")
+        )
+        cost_tips_html = (
+            f'<div class="cost-tips-strip {"cost-tips-ok" if fp_ok is not False else ""}">'
+            f'<div class="cost-tips-head">💰 免费打样 &amp; 省钱体检：<span class="cost-ok-txt">{html.escape(status_line)}</span></div>'
+            f'<div class="cost-tips-note">{html.escape(disclaimer)}</div>'
             "</div>"
         )
 
@@ -565,7 +596,16 @@ def write_interactive_html_report(
   body.theme-enig tr.finding-row:hover {{ background: #1f190d; }}
   body.theme-enig .card {{ box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45); }}
   .cost-tips-strip {{ margin: 0 18px 10px; padding: 10px 12px; border-radius: 10px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.32); }}
-  .cost-tips-head {{ font-size: 12px; font-weight: 700; color: #fde68a; margin-bottom: 6px; }}
+  .cost-tips-strip.cost-tips-ok {{ background: rgba(16, 185, 129, 0.07); border-color: rgba(16, 185, 129, 0.32); }}
+  .cost-tips-head {{ font-size: 12px; font-weight: 700; color: #fde68a; margin-bottom: 4px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }}
+  .cost-tips-strip.cost-tips-ok .cost-tips-head {{ color: #6ee7b7; }}
+  .cost-ok-txt {{ font-weight: 500; color: #d1fae5; }}
+  .cost-tips-note {{ font-size: 10.5px; color: #94a3b8; margin-top: 4px; }}
+  .fp-pill {{ font-size: 10.5px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid rgba(245, 158, 11, 0.45); color: #fde68a; background: rgba(245, 158, 11, 0.14); }}
+  .fp-pill.fp-ok {{ border-color: rgba(16, 185, 129, 0.45); color: #a7f3d0; background: rgba(16, 185, 129, 0.16); }}
+  .tier-pill {{ font-size: 9.5px; padding: 1px 5px; border-radius: 4px; margin-left: 4px; background: #334155; color: #cbd5e1; }}
+  .tier-pill.tier-advisory {{ background: #1e293b; color: #94a3b8; border: 1px solid #475569; }}
+  tr.finding-row.is-advisory {{ opacity: 0.78; }}
   .cost-tips-grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 8px; }}
   .cost-tip-chip {{ font-size: 11.5px; padding: 7px 9px; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(148, 163, 184, 0.25); display: flex; flex-direction: column; gap: 2px; }}
   .cost-tip-chip.cost-tip-warn {{ border-color: rgba(245, 158, 11, 0.45); }}
@@ -1249,7 +1289,8 @@ def write_interactive_html_report(
       tbody.textContent = "";
       filtered.forEach((f) => {{
         const tr = document.createElement("tr");
-        tr.className = "finding-row" + (f.finding_id === state.selectedId ? " selected" : "");
+        const isAdv = f.finding_tier === "advisory";
+        tr.className = "finding-row" + (isAdv ? " is-advisory" : "") + (f.finding_id === state.selectedId ? " selected" : "");
         tr.setAttribute("data-finding-id", f.finding_id);
         const refs = [].concat(f.designators || [], f.net_names || []).join(", ") || "-";
         const deltaStr = f.delta !== null && f.delta !== undefined
@@ -1266,6 +1307,13 @@ def write_interactive_html_report(
         sp.className = "sev sev-" + f.severity;
         sp.textContent = f.severity;
         tdSev.appendChild(sp);
+        if (isAdv) {{
+          const tp = document.createElement("span");
+          tp.className = "tier-pill tier-advisory";
+          tp.textContent = state.lang === "zh" ? "参考" : "adv";
+          tp.title = "工艺/DRC 参考提示，不阻断打板";
+          tdSev.appendChild(tp);
+        }}
 
         const tdChk = document.createElement("td");
         const codeChk = document.createElement("code");
