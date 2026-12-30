@@ -1,6 +1,15 @@
 # FabVerify 制造验证助手（嘉立创 EDA 专业版扩展）
 
-> **以工程设计意图为绝对真值的全链路只读“出厂签收质检员”**：一键比对当前 PCB 或外部导出的 **Gerber + Excellon 钻孔 + BOM + 坐标文件（CPL）** 与原工程设计意图之间的制造等价性偏差，**每次校验均生成可视化《出厂签收体检单》与 7 维核验灯条**，支持一键打开多层交互铜皮叠图（`report.html`）、画布标红定位缺陷区域与 AI Agent（MCP）双向实时联动。
+> **🛡️ 与嘉立创 DRC 零冲突 · 100% 本地只读**：专拦软件内 DRC 查不到的「导出→打板」交付硬伤，并支持 **一行 URL 让 AI 遥控插件**、**常驻免费打样检查** 与 **手焊助手 (iBOM) 一键直达**。
+
+### 🔥 4 大王牌亮点（装完 1 秒看懂为什么好用）
+
+| 核心亮点 | 解决什么痛点 |
+| :--- | :--- |
+| **🛡️ 与 DRC 零冲突 · 7 大核心交付检查** | 主栏只拦 **① 漏层/阻焊钢网空层 ② 1–16+L 铜皮光栅断短路（附万用表测点）③ PTH/NPTH 与 `G85` 槽孔错配 ④ 阻焊/钢网漏开窗 ⑤ `.evar` DNP 变体漏网 ⑥ CPL 旋偏/正反面翻错 ⑦ 同一立创 C 码填错规格**；焊环/孔边距等 DRC 重叠项自动收进可折叠「参考提示」，**不和嘉立创 DRC 打架** |
+| **🤖 一行 URL 让 AI 直接遥控插件** | 无需装 Python！伴侣小窗自带 `http://127.0.0.1:49635/mcp`，插件**静默自动连接**；粘贴到 Cursor / Claude Code / Codex / Antigravity / Cherry Studio，说人话就能**遥控导出体检、画布高亮定位器件/网络、弹出 iBOM** |
+| **💰 常驻「嘉立创免费打样 & 省钱体检」** | **0 告警也常驻显示绿标 ✓**！一眼核对 `1–4L ≤100×100mm` / `6L沉金 ≤50×50mm` 达标或差几毫米卡线（按外接矩形估算，以结算页为准），自动提醒**同值多料号换料费**与**双面少量贴片** |
+| **🔧 一键直达交互式「手焊助手 (iBOM)」** | 面板《出厂签收体检单》内置 **`手焊助手 (iBOM)`** 直达按钮，按阻容规格分组、点一行全板高亮并本地打勾记进度 |
 
 - **在线交互展台（免安装先体验）**：https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/
 - **官方扩展广场**：https://jlc-ext.com/item/luciferc/fab-verify-inspector
@@ -105,7 +114,7 @@
 
 ## English Overview
 
-**FabVerify Inspector** (`v0.6.0`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**:
+**FabVerify Inspector** (`v0.6.1`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector designed for **zero conflict with built-in DRC**, with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**, **always-visible JLCPCB free-prototype & cost-saving checks**, and **direct Interactive Hand-Solder iBOM launch**:
 - **30-Second Setup (Two Local Components, 100% Offline)**:
   1. Install the extension and check both **显示在顶部菜单** (Show in Top Menu) and **允许外部交互** (Allow External Interaction) in Extension Manager → Configure.
   2. Download and double-click **`jlc-verify-bridge.exe`** from [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) — keep it running in the Windows system tray while verifying (auto-falls back across `49635 → 39635 / 29635 / 19635 / 49636 / 49637` if Windows reserves `49635`).

@@ -948,7 +948,7 @@ def _make_board_b_cases(board_dir: Path) -> tuple[list[MutationCaseSpec], list[M
             ),
             causal_matcher=lambda f, p=p_j2_1: (
                 f["check_type"] == "drill"
-                and f["severity"] == "error"
+                and f["severity"] == "warn"
                 and "Annular ring" in f["actual"]
                 and _near_xy(f, p["x_mm"], p["y_mm"])
             ),
@@ -970,7 +970,7 @@ def _make_board_b_cases(board_dir: Path) -> tuple[list[MutationCaseSpec], list[M
             ),
             causal_matcher=lambda f, p=p_j2_3: (
                 f["check_type"] == "drill"
-                and f["severity"] == "error"
+                and f["severity"] == "warn"
                 and "Annular ring" in f["actual"]
                 and _near_xy(f, p["x_mm"], p["y_mm"])
             ),
@@ -992,7 +992,7 @@ def _make_board_b_cases(board_dir: Path) -> tuple[list[MutationCaseSpec], list[M
             ),
             causal_matcher=lambda f, v=via_gnd_2: (
                 f["check_type"] == "drill"
-                and f["severity"] == "error"
+                and f["severity"] == "warn"
                 and "Annular ring" in f["actual"]
                 and _near_xy(f, v["x_mm"], v["y_mm"])
             ),
