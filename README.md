@@ -1,7 +1,7 @@
 # jlc-fab-verify (`FabVerify`) — 给嘉立创 EDA 装上 AI 遥控器 + 打样前最后一道防翻车门禁
 
 [![Fab Verify CI](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml/badge.svg)](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml)
-![Version](https://img.shields.io/badge/version-v0.6.1-0ea5e9)
+![Version](https://img.shields.io/badge/version-v0.6.2-0ea5e9)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro-.eprj3%201--16%2BL-orange)
 [![JLCEDA Marketplace](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%E6%89%A9%E5%B1%95%E5%B9%BF%E5%9C%BA-FabVerify%20%E5%B7%B2%E4%B8%8A%E6%9E%B6-00b894)](https://jlc-ext.com/item/luciferc/fab-verify-inspector)
@@ -137,7 +137,7 @@ flowchart LR
     FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
     ENG --> CLI["CLI / Doctor / 无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html + 手焊助手 iBOM"]
-    ENG --> EDA["EasyEDA Pro .eext v0.6.1（静默自连 + iBOM 直达 + 极速体检）"]
+    ENG --> EDA["EasyEDA Pro .eext v0.6.2（静默自连 + iBOM 直达 + 极速体检）"]
     ENG --> MCP["AI 遥控闭环 (POST /mcp Streamable HTTP + Stdio 8 工具 + SKILL.md)"]
 ```
 
