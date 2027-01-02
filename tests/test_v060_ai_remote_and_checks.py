@@ -104,7 +104,7 @@ class TestV060AiRemoteAndChecks(unittest.TestCase):
             self.assertEqual(st_notif, 202)
             self.assertIsNone(notif_body)
 
-            # 5. tools/list returns all 8 tools
+            # 5. tools/list returns all 9 tools
             st_tools, _, tools_body = _mcp_post(
                 base_url,
                 {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
@@ -626,12 +626,14 @@ global.fetch = async (url, opts) => {{
                     self.assertEqual(ptype, "string", f"Enum on non-string {tname}.{pname}")
 
     def test_guardrail_zero_innerhtml_and_no_local_path_leaks(self) -> None:
-        # 1. Zero innerHTML in all UI-rendering files
+        # 1. Zero innerHTML in all 6 UI-rendering files
         for rel in (
             "src/jlc_fab_verify/eda_bridge.py",
             "src/jlc_fab_verify/html_report.py",
+            "src/jlc_fab_verify/fab_diff.py",
             "extensions/easyeda-pro/iframe/index.html",
             "scripts/build_pages_site.py",
+            "scripts/run_demo_showcase.py",
         ):
             txt = (ROOT_DIR / rel).read_text(encoding="utf-8")
             self.assertNotIn("innerHTML", txt, f"Found innerHTML in {rel}")

@@ -60,6 +60,11 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
     truth_by_des = {
         str(c["designator"]): c for c in design_truth.get("components", [])
     }
+    pads_by_comp: dict[str, list[dict[str, Any]]] = {}
+    for p in design_truth.get("pads") or []:
+        ck = str(p.get("component_key") or "")
+        if ck:
+            pads_by_comp.setdefault(ck, []).append(p)
 
     des_counts = Counter(r.designator for r in parsed_fab.cpl_rows)
     cpl_by_des = {}
@@ -123,7 +128,27 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
 
         mx, my = transform_point(row.mid_x_mm, row.mid_y_mm, alignment)
         dist_mid = math.hypot(mx - cx, my - cy)
-        if dist_mid > cpl_mm:
+        eff_dist = dist_mid
+        exp_x, exp_y = cx, cy
+        if eff_dist > cpl_mm:
+            # Asymmetric footprints (modules, USB-C, relays): EasyEDA Pro Mid X/Y is the
+            # pad/body centroid while comp["x_mm"]/["y_mm"] is footprint origin (cbody).
+            # Only relax via pad centroid when Ref X/Y (if provided) matches footprint origin.
+            cpads = pads_by_comp.get(str(comp.get("component_key") or "")) or []
+            if cpads:
+                xs = [float(p["x_mm"]) if p.get("x_mm") is not None else cx for p in cpads]
+                ys = [float(p["y_mm"]) if p.get("y_mm") is not None else cy for p in cpads]
+                pad_cx = (min(xs) + max(xs)) * 0.5
+                pad_cy = (min(ys) + max(ys)) * 0.5
+                dist_pad = math.hypot(mx - pad_cx, my - pad_cy)
+                ref_ok = True
+                if row.ref_x_mm is not None and row.ref_y_mm is not None:
+                    rx, ry = transform_point(float(row.ref_x_mm), float(row.ref_y_mm), alignment)
+                    ref_ok = math.hypot(rx - cx, ry - cy) <= max(cpl_mm, 0.25)
+                if ref_ok and dist_pad < eff_dist:
+                    eff_dist = dist_pad
+                    exp_x, exp_y = pad_cx, pad_cy
+        if eff_dist > cpl_mm:
             findings.append(
                 make_finding(
                     check_type="cpl",
@@ -134,9 +159,9 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                     x=cx,
                     y=cy,
                     bbox_mm=bbox,
-                    expected=f"CPL Mid position ({cx:.3f}, {cy:.3f})",
-                    actual=f"CPL Mid position ({mx:.3f}, {my:.3f}) offset {dist_mid:.3f} mm",
-                    delta=dist_mid,
+                    expected=f"CPL Mid position ({exp_x:.3f}, {exp_y:.3f})",
+                    actual=f"CPL Mid position ({mx:.3f}, {my:.3f}) offset {eff_dist:.3f} mm",
+                    delta=eff_dist,
                     delta_unit="mm",
                 )
             )

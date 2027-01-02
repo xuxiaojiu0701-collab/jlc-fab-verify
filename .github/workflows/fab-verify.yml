@@ -86,12 +86,32 @@ jobs:
           cmp -s ./ci_eext/jlc-fab-verify-inspector.eext ./extensions/easyeda-pro/jlc-fab-verify-inspector.eext
           rm -rf ./ci_eext
 
-      - name: Smoke-test Milestone 6 one-click demo showcase hub
+      - name: Smoke-test Milestone 6 one-click demo showcase hub & GitHub Pages build
         run: |
           PYTHONPATH=src python scripts/run_demo_showcase.py --out ./ci_demo_showcase
           test -f ./ci_demo_showcase/index.html
           test -f ./ci_demo_showcase/demo_manifest.json
-          rm -rf ./ci_demo_showcase
+          PYTHONPATH=src python scripts/build_pages_site.py --out ./ci_pages_site
+          test -f ./ci_pages_site/index.html
+          test -f ./ci_pages_site/showcase/06_board_b_revision_diff/diff_report.html
+          rm -rf ./ci_demo_showcase ./ci_pages_site
+
+      - name: Dogfood reusable GitHub Action (./action.yml) on Board-B + Diff
+        uses: ./
+        with:
+          project: examples/board_b_4layer/project
+          package: examples/board_b_4layer/fab_clean.zip
+          before-package: examples/board_b_4layer/fab_clean.zip
+          out-dir: ./ci_action_dogfood
+          post-pr-comment: "false"
+          upload-artifact: "false"
+
+      - name: Verify dogfooded GitHub Action outputs
+        run: |
+          test -f ./ci_action_dogfood/report.html
+          test -f ./ci_action_dogfood/pr_comment.md
+          test -f ./ci_action_dogfood/fab_diff/diff_report.html
+          rm -rf ./ci_action_dogfood
 
   build-windows-bridge:
     name: Build & Smoke-Test Standalone Windows Bridge EXE

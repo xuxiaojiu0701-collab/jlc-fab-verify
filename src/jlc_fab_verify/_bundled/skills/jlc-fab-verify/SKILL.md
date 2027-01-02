@@ -21,12 +21,13 @@ Use `jlc-fab-verify` as the deterministic pre-fab sign-off gate comparing `.eprj
 - **Zero-Python Live AI Remote Control (Recommended)**: Run `jlc-verify-bridge.exe` and point MCP client to `http://127.0.0.1:49635/mcp` (Streamable HTTP). The EasyEDA Pro `.eext` extension auto-connects silently.
 - **Stdio MCP / CLI**: `pip install -e .` exposes `jlc-verify` (plus `jlc-verify doctor`), `jlc-verify-mcp`, and `jlc-verify-bridge`.
 
-## 8 Compact Read-Only MCP Tools
+## 9 Compact Read-Only MCP Tools
 
 | Tool | When to Use |
 | :--- | :--- |
 | `verify_open_pcb_in_easyeda` | User has a PCB open in EasyEDA Pro → one-click remote export, full 7-check verification, cost tips, and `report.html` / `ibom_url` |
 | `control_easyeda_view` | Read-only view actions: `status`, `highlight` (arbitrary `designators`/`net_names`/`x_mm,y_mm`), `open_panel`, `open_report` (`overlay` or `ibom`), `clear` |
+| `diff_fab_revisions` | Read-only 1-bit pixel-level copper diff (Red removed / Green added / Gray unchanged) + structured BOM/CPL/drill ECO + `diff_report.html` between two fabrication packages |
 | `inspect_project_variants` | Inspect local `.eprj3` board stats & `.evar` assembly variants / DNP lists |
 | `verify_fab_package` | Cross-source verify local `.eprj3` vs exported package dir or `.zip` |
 | `explain_finding` | Inspect specific `finding_id` / `root_cause_code` coordinates, delta & evidence crop path |
@@ -38,7 +39,8 @@ Use `jlc-fab-verify` as the deterministic pre-fab sign-off gate comparing `.eprj
 
 1. **Live PCB in EasyEDA Pro**: Call `control_easyeda_view(action="status")` → `verify_open_pcb_in_easyeda()`. Highlight problem parts with `control_easyeda_view(action="highlight", ...)` or open hand-solder view with `action="open_report", view="ibom"`.
 2. **Local `.eprj3` + Package**: Call `inspect_project_variants` → `verify_fab_package(..., overlay_format="none")` → guide fix in `pcb` / `schematic` / `export` → re-export → re-verify into a new directory → `compare_verification_runs(before, after)`.
-3. **Order Sign-Off Gate**: Approve fab order ONLY when `verdict == "PASS"`, `closed_loop_status` is `"RESOLVED"` or `"STILL_PASSING"`, `new_regression_count == 0`, and `baseline_drift_detected == False`.
+3. **Revision Diff & ECO Review**: Call `diff_fab_revisions(before_package=..., after_package=...)` (or CLI `jlc-verify diff`) to inspect Red/Green/Gray 1-bit copper diffs, risk flags, and BOM/CPL/drill changes.
+4. **Order Sign-Off Gate**: Approve fab order ONLY when `verdict == "PASS"`, `closed_loop_status` is `"RESOLVED"` or `"STILL_PASSING"`, `new_regression_count == 0`, and `baseline_drift_detected == False`.
 
 ## Key Root-Cause Categories
 

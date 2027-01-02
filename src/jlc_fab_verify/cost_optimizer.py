@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import hashlib
 import math
 import re
 from typing import Any
@@ -34,15 +35,54 @@ _RES_SUFFIX_RE = re.compile(
 _RES_INLINE_RE = re.compile(r"^(\d+)([rRkKmM])(\d+)$")
 _FP_PREFIX_RE = re.compile(r"^(?:R|C|L|RES|CAP|IND)[-_]", re.IGNORECASE)
 _STD_PKG_RE = re.compile(r"(?:^|[^0-9])(0201|0402|0603|0805|1206|1210|2010|2512)(?:[^0-9]|$)")
-_TOL_RE = re.compile(r"\s*[±+\-]?\s*\d+(?:\.\d+)?%\s*")
-_VOLT_RE = re.compile(r"\s*\d+(?:\.\d+)?v\s*$", re.IGNORECASE)
+_TOL_RE = re.compile(r"\s*[±+\-]?\s*\d+(?:\.\d+)?\s*%\s*")
+_VOLT_RE = re.compile(r"(?:^|[\s/_,;\-%]|(?<=[pnuµμm][fF])|(?<=[fF]))\d+(?:\.\d+)?\s*[vV](?:DC|AC)?(?![A-Za-z0-9])", re.IGNORECASE)
+_DIELEC_RE = re.compile(r"(?<![A-Za-z0-9])(C0G|NP0|NPO|X7R|X5R|X6S|X7S|X8R|Y5V|Z5U)(?![A-Za-z0-9])", re.IGNORECASE)
+_POWER_FRAC_RE = re.compile(r"(?:^|[\s/_,;\-%])(\d+)\s*/\s*(\d+)\s*(mW|W)(?![A-Za-z0-9])", re.IGNORECASE)
+_POWER_DEC_RE = re.compile(r"(?:^|[\s/_,;\-%])(\d+(?:\.\d+)?)\s*(mW|W)(?![A-Za-z0-9])", re.IGNORECASE)
+
+
+def _strip_power_ratings(text: str) -> str:
+    """Strip resistor wattage ratings (e.g. 1/10W, 0.25W, /1W) without eating value digits before '/'."""
+    def _repl_frac(m: re.Match[str]) -> str:
+        num = int(m.group(1))
+        den = int(m.group(2))
+        if 0 < num < den:
+            return " "
+        return m.group(0)
+
+    out = _POWER_FRAC_RE.sub(_repl_frac, text)
+    out = _POWER_DEC_RE.sub(" ", out)
+    return out
+
+
+def _extract_power_tag(text: str) -> str:
+    """Extract normalized resistor wattage tag (handling fractional <1W ratings and slash-delimited /1W)."""
+    for m in _POWER_FRAC_RE.finditer(text):
+        num = int(m.group(1))
+        den = int(m.group(2))
+        if 0 < num < den:
+            val_w = float(num) / float(den)
+            if str(m.group(3) or "").lower() == "mw":
+                val_w *= 1e-3
+            if val_w > 0:
+                return f"{_format_num(val_w)}W"
+    md = _POWER_DEC_RE.search(text)
+    if md:
+        val_w = float(md.group(1))
+        if str(md.group(2) or "").lower() == "mw":
+            val_w *= 1e-3
+        if val_w > 0:
+            return f"{_format_num(val_w)}W"
+    return ""
 _TOL_EXTRACT_RE = re.compile(r"[±+\-]?\s*(\d+(?:\.\d+)?)\s*%")
-_VOLT_EXTRACT_RE = re.compile(r"(?:^|[\s/_,]|[pnuµμm]?[fF])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)")
+_VOLT_EXTRACT_RE = re.compile(r"(?:^|[\s/_,;\-%]|[pnuµμm]?[fF])(\d+(?:\.\d+)?)\s*[vV](?:DC|AC)?(?![A-Za-z0-9])", re.IGNORECASE)
 _BGA_FP_RE = re.compile(r"(?:^|[^a-z0-9])(bga|wlcsp|csp|fbga|tfbga|lfbga)(?:[^a-z0-9]|$)", re.IGNORECASE)
 _FIDUCIAL_RE = re.compile(r"(?:^|[^a-z])(fid|fiducial|mark|optical)(?:[^a-z0-9]|$)", re.IGNORECASE)
 _POLARIZED_PREFIXES = {"U", "D", "LED", "Q", "J", "CN", "IC", "EC", "TC", "DS", "DZ"}
 _PIN1_PRIORITY = (
     ("1", "Pin 1"),
+    ("A1", "A1 (BGA Pin 1)"),
     ("K", "K (Cathode)"),
     ("+", "+"),
     ("C", "C (Cathode)"),
@@ -119,8 +159,10 @@ def normalize_component_value(raw_val: str, designator: str = "") -> str:
     is_res = prefix in {"R", "RN", "RP", "RV"}
 
     if is_cap or _CAP_RE.match(cleaned_no_ws):
-        base = _TOL_RE.sub("", cleaned_no_ws)
-        base = _VOLT_RE.sub("", base)
+        base = _DIELEC_RE.sub(" ", cleaned)
+        base = _TOL_RE.sub(" ", base)
+        base = _VOLT_RE.sub(" ", base)
+        base = re.sub(r"[\s/_,;\-]+", "", base)
         m = _CAP_RE.match(base)
         if m:
             num = float(m.group(1))
@@ -135,7 +177,10 @@ def normalize_component_value(raw_val: str, designator: str = "") -> str:
                 return f"{_format_num(pf)}pF"
 
     if is_res:
-        base = _TOL_RE.sub("", cleaned_no_ws)
+        base = _strip_power_ratings(cleaned)
+        base = _TOL_RE.sub(" ", base)
+        base = _VOLT_RE.sub(" ", base)
+        base = re.sub(r"[\s/_,;\-]+", "", base)
         m_inline = _RES_INLINE_RE.match(base)
         if m_inline:
             whole, unit, frac = m_inline.group(1), m_inline.group(2), m_inline.group(3)
@@ -168,19 +213,28 @@ def normalize_component_value(raw_val: str, designator: str = "") -> str:
     return re.sub(r"\s+", " ", cleaned).strip().lower()
 
 
-def _extract_passive_rating_key(raw_val: str, prefix: str) -> tuple[str, str]:
-    """Extract normalized (voltage, tolerance) tags so distinct ratings never merge."""
+def _extract_passive_rating_key(raw_val: str, prefix: str) -> tuple[str, str, str, str]:
+    """Extract normalized (voltage, tolerance, dielectric, power) tags so distinct ratings never merge."""
     txt = str(raw_val or "").strip().replace("μ", "u").replace("µ", "u")
     volt_tag = ""
     tol_tag = ""
-    if prefix in {"C", "EC", "TC"}:
+    dielec_tag = ""
+    power_tag = ""
+    if prefix in {"C", "EC", "TC", "R", "RN", "RP", "RV"}:
         mv = _VOLT_EXTRACT_RE.search(txt)
         if mv:
             volt_tag = f"{_format_num(float(mv.group(1)))}V"
+    if prefix in {"C", "EC", "TC"}:
+        md = _DIELEC_RE.search(txt)
+        if md:
+            raw_d = md.group(1).upper()
+            dielec_tag = "C0G" if raw_d in {"NP0", "NPO"} else raw_d
+    if prefix in {"R", "RN", "RP", "RV"}:
+        power_tag = _extract_power_tag(txt)
     mt = _TOL_EXTRACT_RE.search(txt)
     if mt:
         tol_tag = f"{_format_num(float(mt.group(1)))}%"
-    return (volt_tag, tol_tag)
+    return (volt_tag, tol_tag, dielec_tag, power_tag)
 
 
 def _extract_bom_value_map(bom_rows: list[Any] | None) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
@@ -375,8 +429,10 @@ def analyze_order_cost_tips(
                 }
             )
 
-    # 2. Same value + same package (+ matching rating/tolerance) with multiple distinct LCSC codes
-    spec_buckets: dict[tuple[str, str, str, str, str], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    # 2. Same value + same package (+ matching rating/tolerance/dielectric/power) with multiple distinct LCSC codes
+    spec_buckets: dict[tuple[str, str, str, str, str, str, str], dict[str, list[str]]] = defaultdict(
+        lambda: defaultdict(list)
+    )
     missing_lcsc_des: list[str] = []
     for comp in in_bom:
         des = str(comp.get("designator") or "").strip()
@@ -396,14 +452,14 @@ def analyze_order_cost_tips(
             continue
         val_norm = normalize_component_value(raw_val, des)
         pkg_norm = normalize_package_key(raw_fp)
-        volt_tag, tol_tag = _extract_passive_rating_key(raw_val, des_pref)
+        volt_tag, tol_tag, dielec_tag, power_tag = _extract_passive_rating_key(raw_val, des_pref)
         if not val_norm or not pkg_norm or not lcsc:
             continue
-        spec_buckets[(des_pref, pkg_norm, val_norm, volt_tag, tol_tag)][lcsc].append(des)
+        spec_buckets[(des_pref, pkg_norm, val_norm, volt_tag, tol_tag, dielec_tag, power_tag)][lcsc].append(des)
 
     duplicate_spec_groups: list[dict[str, Any]] = []
     total_extra_feeders = 0
-    for (des_pref, pkg_norm, val_norm, volt_tag, tol_tag), by_lcsc in sorted(spec_buckets.items()):
+    for (des_pref, pkg_norm, val_norm, volt_tag, tol_tag, dielec_tag, power_tag), by_lcsc in sorted(spec_buckets.items()):
         if len(by_lcsc) < 2:
             continue
         extra_cnt = len(by_lcsc) - 1
@@ -412,7 +468,7 @@ def analyze_order_cost_tips(
             {"lcsc_code": code, "designators": sorted(dess), "count": len(dess)}
             for code, dess in sorted(by_lcsc.items())
         ]
-        val_display = " ".join(p for p in (val_norm, volt_tag, tol_tag) if p)
+        val_display = " ".join(p for p in (val_norm, volt_tag, dielec_tag, power_tag, tol_tag) if p)
         duplicate_spec_groups.append(
             {
                 "prefix": des_pref,
@@ -622,6 +678,8 @@ def analyze_order_cost_tips(
             for p in pads:
                 if str(p.get("layer") or "") not in {side, "multi"}:
                     continue
+                if not bool(p.get("is_plated", True)) and float(p.get("hole_diameter_mm") or 0.0) > 0.0:
+                    continue
                 px = float(p.get("x_mm") or 0.0)
                 py = float(p.get("y_mm") or 0.0)
                 pw = float(p.get("width_mm") or 0.0)
@@ -638,11 +696,12 @@ def analyze_order_cost_tips(
                         side_pad_grid[(ix, iy)].append((pid, bx0, by0, bx1, by1))
             hit_pads: set[str] = set()
 
-            def _mark_segment_hits(ax: float, ay: float, bx: float, by: float) -> None:
-                ix0 = int(math.floor(min(ax, bx) / cell_mm))
-                ix1 = int(math.floor(max(ax, bx) / cell_mm))
-                iy0 = int(math.floor(min(ay, by) / cell_mm))
-                iy1 = int(math.floor(max(ay, by) / cell_mm))
+            def _mark_segment_hits(ax: float, ay: float, bx: float, by: float, half_w: float = 0.0) -> None:
+                hw = max(0.0, float(half_w))
+                ix0 = int(math.floor((min(ax, bx) - hw) / cell_mm))
+                ix1 = int(math.floor((max(ax, bx) + hw) / cell_mm))
+                iy0 = int(math.floor((min(ay, by) - hw) / cell_mm))
+                iy1 = int(math.floor((max(ay, by) + hw) / cell_mm))
                 seen_pids: set[str] = set()
                 for ix in range(ix0, ix1 + 1):
                     for iy in range(iy0, iy1 + 1):
@@ -650,7 +709,7 @@ def analyze_order_cost_tips(
                             if pid in hit_pads or pid in seen_pids:
                                 continue
                             seen_pids.add(pid)
-                            if _segment_intersects_aabb(ax, ay, bx, by, bx0, by0, bx1, by1):
+                            if _segment_intersects_aabb(ax, ay, bx, by, bx0 - hw, by0 - hw, bx1 + hw, by1 + hw):
                                 hit_pads.add(pid)
 
             for op in sops:
@@ -660,7 +719,7 @@ def analyze_order_cost_tips(
                 if kind == "line":
                     ax, ay = transform_point(float(op.x0_mm), float(op.y0_mm), eff_align)
                     bx, by = transform_point(float(op.x1_mm), float(op.y1_mm), eff_align)
-                    _mark_segment_hits(ax, ay, bx, by)
+                    _mark_segment_hits(ax, ay, bx, by, half_w=float(getattr(op, "width_mm", 0.0) or 0.0) * 0.5)
                 elif kind == "flash":
                     fx, fy = transform_point(float(op.x0_mm), float(op.y0_mm), eff_align)
                     cell = (int(math.floor(fx / cell_mm)), int(math.floor(fy / cell_mm)))
@@ -675,8 +734,15 @@ def analyze_order_cost_tips(
                         end_pt = transform_point(float(raw_pts[-1][0]), float(raw_pts[-1][1]), eff_align)
                         if sampled[-1] != end_pt:
                             sampled.append(end_pt)
+                        arc_half_w = float(getattr(op, "width_mm", 0.0) or 0.0) * 0.5
                         for idx_s in range(len(sampled) - 1):
-                            _mark_segment_hits(sampled[idx_s][0], sampled[idx_s][1], sampled[idx_s + 1][0], sampled[idx_s + 1][1])
+                            _mark_segment_hits(
+                                sampled[idx_s][0],
+                                sampled[idx_s][1],
+                                sampled[idx_s + 1][0],
+                                sampled[idx_s + 1][1],
+                                half_w=arc_half_w,
+                            )
                 elif kind == "region":
                     contours = getattr(op, "contours_mm", None) or ()
                     if not contours and getattr(op, "points_mm", None):
@@ -733,6 +799,7 @@ def analyze_order_cost_tips(
     smt_fiducial_missing = False
     if fine_pitch_sides:
         fid_count_by_side: dict[str, int] = {"top": 0, "bottom": 0}
+        counted_fid_comp_keys: set[str] = set()
         for comp in comps:
             side_c = "bottom" if str(comp.get("side") or "top") == "bottom" else "top"
             des_c = str(comp.get("designator") or "")
@@ -740,7 +807,10 @@ def analyze_order_cost_tips(
             fp_c = str(fp_map.get(des_c) or comp.get("footprint_norm") or "")
             if _FIDUCIAL_RE.search(des_c) or _FIDUCIAL_RE.search(val_c) or _FIDUCIAL_RE.search(fp_c):
                 fid_count_by_side[side_c] += 1
-        # Also count isolated single circular un-netted SMD pads (0.8..1.5mm)
+                ck_f = str(comp.get("component_key") or "").strip()
+                if ck_f:
+                    counted_fid_comp_keys.add(ck_f)
+        # Also count isolated single circular un-netted SMD pads (0.8..1.5mm) not already counted above
         comp_pad_counts: dict[str, int] = defaultdict(int)
         for p in pads:
             ck = str(p.get("component_key") or "")
@@ -753,10 +823,15 @@ def analyze_order_cost_tips(
                 continue
             if str(p.get("net_name") or "").strip():
                 continue
+            ck_p = str(p.get("component_key") or "").strip()
+            if ck_p and ck_p in counted_fid_comp_keys:
+                continue
             diam = float(p.get("width_mm") or 0.0)
-            if 0.8 <= diam <= 1.5 and comp_pad_counts.get(str(p.get("component_key") or ""), 0) <= 1:
+            if 0.8 <= diam <= 1.5 and comp_pad_counts.get(ck_p, 0) <= 1:
                 side_p = "bottom" if str(p.get("layer") or "top") == "bottom" else "top"
                 fid_count_by_side[side_p] += 1
+                if ck_p:
+                    counted_fid_comp_keys.add(ck_p)
         missing_sides = sorted(s for s in fine_pitch_sides if fid_count_by_side.get(s, 0) < 2)
         if missing_sides:
             smt_fiducial_missing = True
@@ -858,7 +933,7 @@ def build_interactive_bom_groups(
         if ck:
             pads_by_comp[str(ck)].append(pad)
 
-    buckets: dict[tuple[str, str, str, str, str], dict[str, Any]] = {}
+    buckets: dict[tuple[str, str, str, str, str, str], dict[str, Any]] = {}
     for comp in sorted(
         (c for c in (design_truth.get("components") or []) if isinstance(c, dict)),
         key=lambda c: str(c.get("designator") or ""),
@@ -877,15 +952,20 @@ def build_interactive_bom_groups(
         lcsc = str(lcsc_map.get(des) or comp.get("lcsc_code") or "").strip().upper()
         value_disp = raw_val.strip() or "-"
         fp_disp = raw_fp.strip() or "-"
+        des_pref_m = re.match(r"^[A-Za-z]+", des)
+        des_pref_i = des_pref_m.group(0).upper() if des_pref_m else ""
+        rating_key = "|".join(_extract_passive_rating_key(raw_val, des_pref_i)) if not lcsc else ""
         group_key = (
             side,
             "dnp" if bom_status == "dnp" else "in_bom",
             normalize_component_value(raw_val, des) or value_disp.lower(),
             normalize_package_key(raw_fp) or fp_disp.lower(),
             lcsc,
+            rating_key,
         )
         if group_key not in buckets:
-            gid = f"ibom_{len(buckets) + 1}"
+            stable_hash = hashlib.sha1("|".join(group_key).encode("utf-8")).hexdigest()[:10]
+            gid = f"ibom_{stable_hash}"
             buckets[group_key] = {
                 "group_id": gid,
                 "side": side,
@@ -899,8 +979,8 @@ def build_interactive_bom_groups(
         cy = round(float(comp.get("y_mm") or 0.0), 3)
         cpads = pads_by_comp.get(str(comp.get("component_key") or ""), [])
         if cpads:
-            xs = [float(p.get("x_mm") or cx) for p in cpads]
-            ys = [float(p.get("y_mm") or cy) for p in cpads]
+            xs = [float(p["x_mm"]) if p.get("x_mm") is not None else cx for p in cpads]
+            ys = [float(p["y_mm"]) if p.get("y_mm") is not None else cy for p in cpads]
             hw = max(0.45, max(float(p.get("width_mm") or 0.4) for p in cpads) * 0.5)
             hh = max(0.45, max(float(p.get("height_mm") or 0.4) for p in cpads) * 0.5)
             bbox = [round(min(xs) - hw, 3), round(min(ys) - hh, 3), round(max(xs) + hw, 3), round(max(ys) + hh, 3)]
@@ -914,7 +994,9 @@ def build_interactive_bom_groups(
             for p in cpads:
                 pn = str(p.get("pad_number") or "").strip().upper()
                 if pn == target_pn:
-                    pin1_mm = [round(float(p.get("x_mm") or cx), 3), round(float(p.get("y_mm") or cy), 3)]
+                    px_val = float(p["x_mm"]) if p.get("x_mm") is not None else cx
+                    py_val = float(p["y_mm"]) if p.get("y_mm") is not None else cy
+                    pin1_mm = [round(px_val, 3), round(py_val, 3)]
                     pin1_label = target_lbl
                     break
             if pin1_mm is not None:

@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import posixpath
+import time
 import zipfile
 from collections.abc import Iterable
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 
 class SafetyError(Exception):
@@ -177,3 +180,209 @@ def safe_extract_zip(
         ) from exc
 
     return extracted
+
+
+EVIDENCE_MANIFEST_NAME = "evidence_manifest.json"
+
+
+def _sha256_file_hex(file_path: Path) -> str:
+    hasher = hashlib.sha256()
+    _update_hash_from_file(hasher, file_path)
+    return hasher.hexdigest()
+
+
+def write_evidence_manifest(
+    out_dir: Path,
+    *,
+    tool_version: str,
+    verdict: str,
+    variant: str = "default",
+    project_sha256: str = "",
+    package_sha256: str = "",
+    extra_inputs: dict[str, str] | None = None,
+) -> Path:
+    """Write an unkeyed SHA-256 tamper-evident evidence_manifest.json covering all files in out_dir.
+
+    Note: manifest_sha256 covers the entire manifest payload (metadata, inputs, and files list)
+    to detect accidental corruption or partial tampering of report files or summary fields.
+    """
+    root = out_dir.resolve()
+    entries: list[dict[str, Any]] = []
+    for file_path in sorted(
+        (
+            p
+            for p in root.rglob("*")
+            if p.is_file() and p.relative_to(root).as_posix() != EVIDENCE_MANIFEST_NAME
+        ),
+        key=lambda p: p.relative_to(root).as_posix(),
+    ):
+        rel = file_path.relative_to(root).as_posix()
+        entries.append(
+            {
+                "path": rel,
+                "size_bytes": int(file_path.stat().st_size),
+                "sha256": _sha256_file_hex(file_path),
+            }
+        )
+    inputs_map: dict[str, str] = {
+        "project_sha256": str(project_sha256 or ""),
+        "package_sha256": str(package_sha256 or ""),
+    }
+    if extra_inputs:
+        for k, v in extra_inputs.items():
+            inputs_map[str(k)] = str(v or "")
+    manifest_body: dict[str, Any] = {
+        "schema_version": "1.0",
+        "integrity_mode": "sha256_manifest",
+        "tool_version": str(tool_version),
+        "generated_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "verdict": str(verdict).upper(),
+        "variant": str(variant),
+        "inputs": inputs_map,
+        "file_count": len(entries),
+        "files": entries,
+    }
+    canonical_body = json.dumps(manifest_body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    manifest_digest = hashlib.sha256(canonical_body).hexdigest()
+    manifest: dict[str, Any] = dict(manifest_body)
+    manifest["manifest_sha256"] = manifest_digest
+    manifest_path = root / EVIDENCE_MANIFEST_NAME
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return manifest_path
+
+
+def verify_evidence_pack(pack_dir: Path) -> dict[str, Any]:
+    """Independently verify integrity of a report directory against its evidence_manifest.json."""
+    root = pack_dir.resolve()
+    manifest_path = root / EVIDENCE_MANIFEST_NAME
+    if not root.is_dir() or not manifest_path.is_file():
+        return {
+            "ok": False,
+            "code": "MANIFEST_MISSING",
+            "pack_dir": str(root),
+            "error": f"Evidence manifest '{EVIDENCE_MANIFEST_NAME}' not found in '{root}'.",
+        }
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return {
+            "ok": False,
+            "code": "MANIFEST_CORRUPT",
+            "pack_dir": str(root),
+            "error": f"Failed to parse '{EVIDENCE_MANIFEST_NAME}': {exc}",
+        }
+    if not isinstance(manifest, dict):
+        return {
+            "ok": False,
+            "code": "MANIFEST_INVALID",
+            "pack_dir": str(root),
+            "error": "Evidence manifest root must be a JSON object.",
+        }
+    raw_files = manifest.get("files")
+    if not isinstance(raw_files, list):
+        return {
+            "ok": False,
+            "code": "MANIFEST_INVALID",
+            "pack_dir": str(root),
+            "error": "Manifest missing valid 'files' list.",
+        }
+    raw_file_count = manifest.get("file_count")
+    if raw_file_count is not None and (type(raw_file_count) is not int or raw_file_count != len(raw_files)):
+        return {
+            "ok": False,
+            "code": "MANIFEST_INVALID",
+            "pack_dir": str(root),
+            "error": "Manifest 'file_count' does not match 'files' length.",
+        }
+
+    body_without_digest = {k: v for k, v in manifest.items() if k != "manifest_sha256"}
+    canonical_body = json.dumps(body_without_digest, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    expected_digest = hashlib.sha256(canonical_body).hexdigest()
+    recorded_digest = str(manifest.get("manifest_sha256") or "")
+    manifest_digest_ok = bool(recorded_digest and recorded_digest == expected_digest)
+
+    missing: list[str] = []
+    mismatched: list[dict[str, Any]] = []
+    listed_paths: set[str] = set()
+    verified_count = 0
+
+    for item in raw_files:
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not item["path"].strip():
+            return {
+                "ok": False,
+                "code": "MANIFEST_INVALID",
+                "pack_dir": str(root),
+                "error": "Invalid entry inside manifest 'files'.",
+            }
+        raw_sz = item.get("size_bytes")
+        if type(raw_sz) is not int or raw_sz < 0:
+            return {
+                "ok": False,
+                "code": "MANIFEST_INVALID",
+                "pack_dir": str(root),
+                "error": f"Invalid size_bytes for manifest entry '{item.get('path')}'.",
+            }
+        raw_rel = item["path"]
+        rel = raw_rel.replace("\\", "/")
+        pure = PurePosixPath(rel)
+        if (
+            rel.startswith("/")
+            or (len(rel) >= 2 and rel[1] == ":")
+            or ".." in pure.parts
+            or "." in pure.parts
+            or rel == EVIDENCE_MANIFEST_NAME
+            or rel != pure.as_posix()
+        ):
+            mismatched.append({"path": raw_rel, "reason": "invalid_path"})
+            continue
+        if rel in listed_paths:
+            mismatched.append({"path": rel, "reason": "duplicate_entry"})
+            continue
+        listed_paths.add(rel)
+        target = (root / Path(*pure.parts)).resolve()
+        try:
+            target.relative_to(root)
+        except ValueError:
+            mismatched.append({"path": rel, "reason": "path_escape"})
+            continue
+        if not target.is_file():
+            missing.append(rel)
+            continue
+        actual_sha = _sha256_file_hex(target)
+        actual_sz = int(target.stat().st_size)
+        if actual_sha != str(item.get("sha256") or "") or actual_sz != raw_sz:
+            mismatched.append(
+                {
+                    "path": rel,
+                    "expected_sha256": str(item.get("sha256") or ""),
+                    "actual_sha256": actual_sha,
+                    "expected_size": raw_sz,
+                    "actual_size": actual_sz,
+                }
+            )
+        else:
+            verified_count += 1
+
+    actual_files = {
+        p.relative_to(root).as_posix()
+        for p in root.rglob("*")
+        if p.is_file() and p.relative_to(root).as_posix() != EVIDENCE_MANIFEST_NAME
+    }
+    unexpected = sorted(actual_files - listed_paths)
+    ok = manifest_digest_ok and not missing and not mismatched and not unexpected
+    return {
+        "ok": ok,
+        "code": "VERIFIED" if ok else "TAMPERED_OR_INCOMPLETE",
+        "pack_dir": str(root),
+        "integrity_mode": str(manifest.get("integrity_mode") or "sha256_manifest"),
+        "tool_version": str(manifest.get("tool_version") or ""),
+        "verdict": str(manifest.get("verdict") or ""),
+        "variant": str(manifest.get("variant") or ""),
+        "manifest_digest_ok": manifest_digest_ok,
+        "verified_files": verified_count,
+        "expected_files": len(raw_files),
+        "missing": missing,
+        "mismatched": mismatched,
+        "unexpected": unexpected,
+        "inputs": manifest.get("inputs") or {},
+    }

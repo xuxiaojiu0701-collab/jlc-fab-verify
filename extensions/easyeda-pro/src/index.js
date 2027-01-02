@@ -1135,10 +1135,37 @@ var edaEsbuildExportName = (() => {
         }
       }
       isEpcb2 = typeof epcb2Source === 'string' && epcb2Source.includes('DOCHEAD') && epcb2Source.includes('||');
-      hasFootprint = isEpcb2 && /"docType"\s*:\s*"FOOTPRINT"/.test(epcb2Source);
+      let allFootprintsEmbedded = false;
+      if (isEpcb2) {
+        const embeddedFpUuids = new Set();
+        const referencedFpUuids = new Set();
+        let curDocType = '';
+        const srcLines = epcb2Source.split(/\r?\n/);
+        for (let li = 0; li < srcLines.length; li += 1) {
+          const ln = srcLines[li];
+          if (!ln) continue;
+          if (ln.indexOf('"DOCHEAD"') !== -1 || ln.indexOf('"docType"') !== -1) {
+            const dtM = /"docType"\s*:\s*"([^"]+)"/.exec(ln);
+            if (dtM) {
+              curDocType = String(dtM[1] || '').toUpperCase();
+              if (curDocType === 'FOOTPRINT') {
+                const uuM = /"uuid"\s*:\s*"([^"]+)"/.exec(ln);
+                if (uuM && uuM[1]) embeddedFpUuids.add(String(uuM[1]).trim().toLowerCase());
+              }
+            }
+          }
+          if (curDocType === 'PCB' && ln.indexOf('"ATTR"') !== -1 && ln.indexOf('"Footprint"') !== -1) {
+            const valM = /"key"\s*:\s*"Footprint"[^}]*"value"\s*:\s*"([^"]+)"|"value"\s*:\s*"([^"]+)"[^}]*"key"\s*:\s*"Footprint"/.exec(ln);
+            const u = valM ? String(valM[1] || valM[2] || '').trim().toLowerCase() : '';
+            if (u && /^[0-9a-f]{16,}$/i.test(u)) referencedFpUuids.add(u);
+          }
+        }
+        hasFootprint = embeddedFpUuids.size > 0;
+        allFootprintsEmbedded = hasFootprint && (referencedFpUuids.size === 0 || Array.from(referencedFpUuids).every((u) => embeddedFpUuids.has(u)));
+      }
       hasDevice = isEpcb2 && /"docType"\s*:\s*"DEVICE"/.test(epcb2Source);
 
-      if (isEpcb2 && !hasFootprint && typeof eda.sys_FileManager.getDocumentFootprintSources === 'function') {
+      if (isEpcb2 && !allFootprintsEmbedded && typeof eda.sys_FileManager.getDocumentFootprintSources === 'function') {
         try {
           const fpSources = await eda.sys_FileManager.getDocumentFootprintSources();
           if (Array.isArray(fpSources) && fpSources.length > 0) {
@@ -1164,7 +1191,7 @@ var edaEsbuildExportName = (() => {
         }
       }
 
-      if ((variantName !== 'default' || !isEpcb2 || !hasFootprint || !hasDevice) &&
+      if ((variantName !== 'default' || !isEpcb2 || !allFootprintsEmbedded || !hasDevice) &&
           typeof eda.sys_FileManager.getProjectFile === 'function') {
         let projFile = null;
         try {
@@ -1255,31 +1282,71 @@ var edaEsbuildExportName = (() => {
     return String(Number(v).toFixed(6)).replace(/\.?0+$/, '') || '0';
   }
 
+  function _stripQuickPower(rawTxt) {
+    return String(rawTxt || '')
+      .replace(/(?:^|[\s/_,;\-%])(\d+)\s*\/\s*(\d+)\s*(?:mW|W)(?![A-Za-z0-9])/gi, (full, g1, g2) => {
+        const num = Number(g1), den = Number(g2);
+        return (num > 0 && den > 0 && num < den) ? ' ' : full;
+      })
+      .replace(/(?:^|[\s/_,;\-%])\d+(?:\.\d+)?\s*(?:mW|W)(?![A-Za-z0-9])/gi, ' ');
+  }
+
+  function _extractQuickPower(rawTxt) {
+    const txt = String(rawTxt || '');
+    const fracRe = /(?:^|[\s/_,;\-%])(\d+)\s*\/\s*(\d+)\s*(mW|W)(?![A-Za-z0-9])/gi;
+    let mf;
+    while ((mf = fracRe.exec(txt)) !== null) {
+      const num = Number(mf[1]), den = Number(mf[2]);
+      if (num > 0 && den > 0 && num < den) {
+        let vw = num / den;
+        if (String(mf[3] || '').toLowerCase() === 'mw') vw *= 1e-3;
+        if (vw > 0) return _fmtQuickNum(vw) + 'W';
+      }
+    }
+    const md = /(?:^|[\s/_,;\-%])(\d+(?:\.\d+)?)\s*(mW|W)(?![A-Za-z0-9])/i.exec(txt);
+    if (md) {
+      let vw = Number(md[1] || 0);
+      if (String(md[2] || '').toLowerCase() === 'mw') vw *= 1e-3;
+      if (vw > 0) return _fmtQuickNum(vw) + 'W';
+    }
+    return '';
+  }
+
   function _normalizeQuickVal(rawVal, des) {
-    const cleaned = String(rawVal || '').replace(/[μµ]/g, 'u').replace(/Ω/g, 'Ω').replace(/\s+/g, '').trim();
+    const rawTxt = String(rawVal || '').replace(/[μµ]/g, 'u').replace(/Ω/g, 'Ω').trim();
+    const cleaned = rawTxt.replace(/\s+/g, '');
     if (!cleaned || /^(?:n\/?a|none|null|dnp|nc|tbd|\?|-|--|unknown)$/i.test(cleaned)) return '';
     const prefM = /^[A-Za-z]+/.exec(String(des || '').trim());
     const pref = prefM ? prefM[0].toUpperCase() : '';
-    const noTol = cleaned.replace(/[±+\-]?\d+(?:\.\d+)?%/g, '');
     if (pref === 'C' || pref === 'EC' || pref === 'TC' || /^\d+(?:\.\d+)?(?:pf|nf|uf|mf|f)$/i.test(cleaned)) {
-      const baseC = noTol.replace(/\d+(?:\.\d+)?v$/i, '');
+      const baseC = rawTxt
+        .replace(/(?<![A-Za-z0-9])(?:C0G|NP0|NPO|X7R|X5R|X6S|X7S|X8R|Y5V|Z5U)(?![A-Za-z0-9])/gi, ' ')
+        .replace(/[±+\-]?\s*\d+(?:\.\d+)?\s*%/g, ' ')
+        .replace(/(?:^|[\s/_,;\-%]|(?<=[pnuµμm][fF])|(?<=[fF]))\d+(?:\.\d+)?\s*[vV](?:DC|AC)?(?![A-Za-z0-9])/gi, ' ')
+        .replace(/[\s/_,;\-]+/g, '');
       const mC = /^(\d+(?:\.\d+)?)(pf|nf|uf|mf|f)$/i.exec(baseC);
       if (mC) {
         const mult = { pf: 1, nf: 1e3, uf: 1e6, mf: 1e9, f: 1e12 }[mC[2].toLowerCase()];
         const pf = Number(mC[1]) * mult;
-        if (pf >= 1e6) return _fmtQuickNum(pf / 1e6) + 'uF';
-        if (pf >= 1e3) return _fmtQuickNum(pf / 1e3) + 'nF';
-        return _fmtQuickNum(pf) + 'pF';
+        if (pf > 0) {
+          if (pf >= 1e6) return _fmtQuickNum(pf / 1e6) + 'uF';
+          if (pf >= 1e3) return _fmtQuickNum(pf / 1e3) + 'nF';
+          return _fmtQuickNum(pf) + 'pF';
+        }
       }
     }
     if (pref === 'R' || pref === 'RN' || pref === 'RP' || pref === 'RV') {
-      const mIn = /^(\d+)([rRkKmM])(\d+)$/.exec(noTol);
+      const baseR = _stripQuickPower(rawTxt)
+        .replace(/[±+\-]?\s*\d+(?:\.\d+)?\s*%/g, ' ')
+        .replace(/(?:^|[\s/_,;\-%])\d+(?:\.\d+)?\s*[vV](?:DC|AC)?(?![A-Za-z0-9])/gi, ' ')
+        .replace(/[\s/_,;\-]+/g, '');
+      const mIn = /^(\d+)([rRkKmM])(\d+)$/.exec(baseR);
       let ohm = -1;
       if (mIn) {
         const mul = { r: 1, R: 1, k: 1e3, K: 1e3, m: 1e-3, M: 1e6 }[mIn[2]];
         ohm = Number(mIn[1] + '.' + mIn[3]) * mul;
       } else {
-        const mS = /^(\d+(?:\.\d+)?)(mΩ|mohm|mOhm|mR|m|MΩ|Mohm|MOhm|MEG|Meg|meg|M|kΩ|KΩ|kohm|Kohm|kOhm|KOhm|k|K|Ω|ohm|Ohm|OHM|r|R|GΩ|Gohm|G|g)?$/.exec(noTol);
+        const mS = /^(\d+(?:\.\d+)?)(mΩ|mohm|mOhm|mR|m|MΩ|Mohm|MOhm|MEG|Meg|meg|M|kΩ|KΩ|kohm|Kohm|kOhm|KOhm|k|K|Ω|ohm|Ohm|OHM|r|R|GΩ|Gohm|G|g)?$/.exec(baseR);
         if (mS) {
           const u = mS[2] || '';
           const mul = (u === 'm' || u === 'mΩ' || u === 'mohm' || u === 'mOhm' || u === 'mR') ? 1e-3
@@ -1302,13 +1369,25 @@ var edaEsbuildExportName = (() => {
     const txt = String(rawVal || '').replace(/[μµ]/g, 'u').trim();
     let volt = '';
     let tol = '';
-    if (pref === 'C' || pref === 'EC' || pref === 'TC') {
-      const mv = /(?:^|[\s/_,]|[pnuµμm]?[fF])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)/.exec(txt);
+    let dielec = '';
+    let power = '';
+    if (pref === 'C' || pref === 'EC' || pref === 'TC' || pref === 'R' || pref === 'RN' || pref === 'RP' || pref === 'RV') {
+      const mv = /(?:^|[\s/_,;\-%]|[pnuµμm]?[fF])(\d+(?:\.\d+)?)\s*[vV](?:DC|AC)?(?![A-Za-z0-9])/i.exec(txt);
       if (mv) volt = _fmtQuickNum(Number(mv[1])) + 'V';
+    }
+    if (pref === 'C' || pref === 'EC' || pref === 'TC') {
+      const md = /(?<![A-Za-z0-9])(C0G|NP0|NPO|X7R|X5R|X6S|X7S|X8R|Y5V|Z5U)(?![A-Za-z0-9])/i.exec(txt);
+      if (md) {
+        const dUp = md[1].toUpperCase();
+        dielec = (dUp === 'NP0' || dUp === 'NPO') ? 'C0G' : dUp;
+      }
+    }
+    if (pref === 'R' || pref === 'RN' || pref === 'RP' || pref === 'RV') {
+      power = _extractQuickPower(txt);
     }
     const mt = /[±+\-]?\s*(\d+(?:\.\d+)?)\s*%/.exec(txt);
     if (mt) tol = _fmtQuickNum(Number(mt[1])) + '%';
-    return volt + '|' + tol;
+    return volt + '|' + tol + '|' + dielec + '|' + power;
   }
 
   function _readCompSide(comp) {
@@ -1577,9 +1656,15 @@ var edaEsbuildExportName = (() => {
     try {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       let foundOutline = false;
+      const toFiniteNum = (v) => {
+        if (v === null || v === undefined || typeof v === 'boolean') return NaN;
+        if (typeof v === 'string' && v.trim() === '') return NaN;
+        const n = Number(v);
+        return Number.isFinite(n) ? n : NaN;
+      };
       const extendBbox = (x, y) => {
-        const xn = Number(x);
-        const yn = Number(y);
+        const xn = toFiniteNum(x);
+        const yn = toFiniteNum(y);
         if (Number.isFinite(xn) && Number.isFinite(yn)) {
           minX = Math.min(minX, xn);
           maxX = Math.max(maxX, xn);
@@ -1625,20 +1710,26 @@ var edaEsbuildExportName = (() => {
         }
         const head = typeof src[0] === 'string' ? src[0].toUpperCase() : '';
         if (head === 'R' && src.length >= 5) {
-          const rx = Number(src[1]), ry = Number(src[2]), rw = Number(src[3]), rh = Number(src[4]);
-          const angDeg = src.length >= 6 ? Number(src[5] || 0) : 0;
-          const localCorners = [[0, 0], [rw, 0], [rw, -rh], [0, -rh]];
-          const rad = angDeg * Math.PI / 180;
-          const cosA = Math.cos(rad), sinA = Math.sin(rad);
-          for (const lc of localCorners) {
-            extendBbox(rx + lc[0] * cosA - lc[1] * sinA, ry + lc[0] * sinA + lc[1] * cosA);
+          const rx = toFiniteNum(src[1]), ry = toFiniteNum(src[2]);
+          const rw = Math.abs(toFiniteNum(src[3])), rh = Math.abs(toFiniteNum(src[4]));
+          const rawAng = src.length >= 6 ? toFiniteNum(src[5]) : 0;
+          const angDeg = Number.isFinite(rawAng) ? rawAng : 0;
+          if (Number.isFinite(rx) && Number.isFinite(ry) && Number.isFinite(rw) && Number.isFinite(rh)) {
+            const localCorners = [[0, 0], [rw, 0], [rw, -rh], [0, -rh]];
+            const rad = angDeg * Math.PI / 180;
+            const cosA = Math.cos(rad), sinA = Math.sin(rad);
+            for (const lc of localCorners) {
+              extendBbox(rx + lc[0] * cosA - lc[1] * sinA, ry + lc[0] * sinA + lc[1] * cosA);
+            }
           }
           return;
         }
         if (head === 'CIRCLE' && src.length >= 4) {
-          const cx = Number(src[1]), cy = Number(src[2]), cr = Math.abs(Number(src[3]));
-          extendBbox(cx - cr, cy - cr);
-          extendBbox(cx + cr, cy + cr);
+          const cx = toFiniteNum(src[1]), cy = toFiniteNum(src[2]), cr = Math.abs(toFiniteNum(src[3]));
+          if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(cr)) {
+            extendBbox(cx - cr, cy - cr);
+            extendBbox(cx + cr, cy + cr);
+          }
           return;
         }
         const extendArcExtrema = (sx, sy, sweepDeg, ex, ey) => {
@@ -1675,31 +1766,41 @@ var edaEsbuildExportName = (() => {
           if (typeof tok === 'string') {
             const cmd = tok.toUpperCase();
             if ((cmd === 'M' || cmd === 'L') && idx + 2 < src.length) {
-              lastX = Number(src[idx + 1]);
-              lastY = Number(src[idx + 2]);
-              extendBbox(lastX, lastY);
+              const nx = toFiniteNum(src[idx + 1]);
+              const ny = toFiniteNum(src[idx + 2]);
+              if (Number.isFinite(nx) && Number.isFinite(ny)) {
+                lastX = nx;
+                lastY = ny;
+                extendBbox(lastX, lastY);
+              }
               idx += 3;
               continue;
             }
             if ((cmd === 'ARC' || cmd === 'CARC') && idx + 3 < src.length) {
-              const sw = Number(src[idx + 1]);
-              const ex = Number(src[idx + 2]);
-              const ey = Number(src[idx + 3]);
-              if (lastX !== null && lastY !== null) {
-                extendArcExtrema(lastX, lastY, sw, ex, ey);
-              } else {
-                extendBbox(ex, ey);
+              const sw = toFiniteNum(src[idx + 1]);
+              const ex = toFiniteNum(src[idx + 2]);
+              const ey = toFiniteNum(src[idx + 3]);
+              if (Number.isFinite(ex) && Number.isFinite(ey)) {
+                if (lastX !== null && lastY !== null && Number.isFinite(sw)) {
+                  extendArcExtrema(lastX, lastY, sw, ex, ey);
+                } else {
+                  extendBbox(ex, ey);
+                }
+                lastX = ex;
+                lastY = ey;
               }
-              lastX = ex;
-              lastY = ey;
               idx += 4;
               continue;
             }
             idx += 1;
             continue;
           }
-          if (idx + 1 < src.length && Number.isFinite(Number(src[idx])) && Number.isFinite(Number(src[idx + 1]))) {
-            extendBbox(src[idx], src[idx + 1]);
+          const px = toFiniteNum(src[idx]);
+          const py = idx + 1 < src.length ? toFiniteNum(src[idx + 1]) : NaN;
+          if (Number.isFinite(px) && Number.isFinite(py)) {
+            lastX = px;
+            lastY = py;
+            extendBbox(lastX, lastY);
             idx += 2;
           } else {
             idx += 1;
@@ -1734,14 +1835,14 @@ var edaEsbuildExportName = (() => {
         if (Array.isArray(allArcs)) {
           for (const ar of allArcs) {
             if (isOutlineLayer(_getVal(ar, 'getState_Layer', ['layer']))) {
-              const sx = Number(_getVal(ar, 'getState_StartX', ['startX']));
-              const sy = Number(_getVal(ar, 'getState_StartY', ['startY']));
-              const ex = Number(_getVal(ar, 'getState_EndX', ['endX']));
-              const ey = Number(_getVal(ar, 'getState_EndY', ['endY']));
-              const sweep = Number(_getVal(ar, 'getState_ArcAngle', ['arcAngle', 'sweepAngle', 'angle']));
-              const cx = Number(_getVal(ar, 'getState_CenterX', ['centerX']));
-              const cy = Number(_getVal(ar, 'getState_CenterY', ['centerY']));
-              const rad = Math.abs(Number(_getVal(ar, 'getState_Radius', ['radius'])));
+              const sx = toFiniteNum(_getVal(ar, 'getState_StartX', ['startX']));
+              const sy = toFiniteNum(_getVal(ar, 'getState_StartY', ['startY']));
+              const ex = toFiniteNum(_getVal(ar, 'getState_EndX', ['endX']));
+              const ey = toFiniteNum(_getVal(ar, 'getState_EndY', ['endY']));
+              const sweep = toFiniteNum(_getVal(ar, 'getState_ArcAngle', ['arcAngle', 'sweepAngle', 'angle']));
+              const cx = toFiniteNum(_getVal(ar, 'getState_CenterX', ['centerX']));
+              const cy = toFiniteNum(_getVal(ar, 'getState_CenterY', ['centerY']));
+              const rad = Math.abs(toFiniteNum(_getVal(ar, 'getState_Radius', ['radius'])));
               extendBbox(sx, sy);
               extendBbox(ex, ey);
               if (Number.isFinite(sweep) && Math.abs(sweep) > 1e-3 && Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(ex) && Number.isFinite(ey)) {
@@ -1843,15 +1944,20 @@ var edaEsbuildExportName = (() => {
         detail: '如 ' + dupGroups[0].package + ' ' + dupGroups[0].value + ' 建议统一为一个基础库料号。',
       });
     }
-    const doubleSideMinor = topDes.length > 0 && botDes.length > 0 && Math.min(topDes.length, botDes.length) <= 5;
+    const _smdExplicitRe = /(?:^|[^a-z0-9])(smd|smt)(?:[^a-z0-9]|$)/i;
+    const _thtFpRe = /(?:^|[^a-z0-9])(hdr|header|pinheader|dip|sip|tht|th|axial|radial|to-?220|to-?92|conn[-_]?th|rj45|dc[-_]?jack|terminal|screw|kf301|xh2\.54|ph2\.0|vh3\.96)(?:[^a-z0-9]|$)/i;
+    const _isLikelySmd = (fp) => _smdExplicitRe.test(fp) || !_thtFpRe.test(fp);
+    const smtTopDes = parsedComps.filter((p) => !p.isDnp && p.side !== 'bottom' && _isLikelySmd(p.fpName)).map((p) => p.des);
+    const smtBotDes = parsedComps.filter((p) => !p.isDnp && p.side === 'bottom' && _isLikelySmd(p.fpName)).map((p) => p.des);
+    const doubleSideMinor = smtTopDes.length > 0 && smtBotDes.length > 0 && Math.min(smtTopDes.length, smtBotDes.length) <= 5;
     if (doubleSideMinor) {
-      const minorZh = botDes.length <= topDes.length ? '底面' : '顶面';
-      const minorArr = botDes.length <= topDes.length ? botDes : topDes;
+      const minorZh = smtBotDes.length <= smtTopDes.length ? '底面' : '顶面';
+      const minorArr = smtBotDes.length <= smtTopDes.length ? smtBotDes : smtTopDes;
       costTipsList.push({
         code: 'DOUBLE_SIDE_MINOR_SMT',
         severity: 'warn',
-        title: '双面贴片：' + minorZh + '仅 ' + minorArr.length + ' 颗器件',
-        detail: '如 ' + minorArr.slice(0, 4).join(', ') + '，移至单面可省双面 SMT 开机与钢网费。',
+        title: '双面贴片：' + minorZh + '仅 ' + minorArr.length + ' 颗疑似贴片器件',
+        detail: '如 ' + minorArr.slice(0, 4).join(', ') + '，移至单面可省双面 SMT 开机与钢网费（离线估算，以完整校验为准）。',
       });
     }
     if (missingLcscDes.length > 0) {
@@ -1906,6 +2012,36 @@ var edaEsbuildExportName = (() => {
           jlc_free_proto_tier: quickFreeTier,
           jlc_free_proto_hint_zh: quickFreeHintZh,
           sizing_basis_note_zh: '按本地静态参考规则（2026-12）与板框外接矩形估算；实际免费资格（领券档位/1.6mm绿油/单片不拼板/沉金面积≤20%等）以嘉立创结算页为准。',
+          free_proto_checklist: [
+            {
+              id: 'board_size',
+              label_zh: '尺寸与层数',
+              label_en: 'Size & Layers',
+              status: quickFreeOk === true ? 'pass' : (quickFreeOk === false ? 'warn' : 'manual'),
+              detail_zh: quickFreeHintZh || '未获取到完整板框外接矩形，请结合导出 Gerber 复核',
+            },
+            {
+              id: 'drill_tier',
+              label_zh: '最小孔径',
+              label_en: 'Min Drill',
+              status: 'manual',
+              detail_zh: '免 .exe 极速体检未导出钻孔文件，启动伴侣 .exe 可自动核验',
+            },
+            {
+              id: 'bga_pitch',
+              label_zh: '细间距 BGA',
+              label_en: 'Fine-Pitch BGA',
+              status: 'manual',
+              detail_zh: '免 .exe 极速体检未解析焊盘间距，启动伴侣 .exe 可自动核验',
+            },
+            {
+              id: 'checkout_manual',
+              label_zh: '绿油/1.6mm/单片/沉金面积',
+              label_en: 'Color/Thickness/Single/ENIG',
+              status: 'manual',
+              detail_zh: '领券档位、阻焊颜色、板厚、非拼板及沉金面积比例请以嘉立创结算页为准',
+            },
+          ],
           duplicate_spec_groups: dupGroups,
           extra_feeder_count: extraFeeders,
           missing_lcsc_count: missingLcscDes.length,

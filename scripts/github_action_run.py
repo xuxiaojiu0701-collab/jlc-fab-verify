@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import urllib.error
 import urllib.request
@@ -18,7 +19,12 @@ if str(SRC_DIR) not in sys.path:
 from jlc_fab_verify import __version__  # noqa: E402
 from jlc_fab_verify.fab_diff import diff_fabrication_packages  # noqa: E402
 from jlc_fab_verify.runner import run_verification  # noqa: E402
-from jlc_fab_verify.safety import OutputPathConflictError, assert_output_dir_isolated  # noqa: E402
+from jlc_fab_verify.safety import (  # noqa: E402
+    EVIDENCE_MANIFEST_NAME,
+    OutputPathConflictError,
+    assert_output_dir_isolated,
+    write_evidence_manifest,
+)
 
 COMMENT_MARKER = "<!-- jlc-fab-verify-pr-comment -->"
 
@@ -93,8 +99,16 @@ def _build_pr_markdown(
         )
         for item in findings[:12]:
             loc = item.get("location_mm") or {}
-            refs = ", ".join(list(item.get("designators") or []) + list(item.get("net_names") or [])) or "-"
-            actual = str(item.get("actual") or "").replace("|", "\\|").replace("\n", " ")[:120]
+            raw_refs = [
+                str(r).replace("|", "\\|").replace("\r", " ").replace("\n", " ").strip()
+                for r in (list(item.get("designators") or []) + list(item.get("net_names") or []))
+                if str(r).strip()
+            ]
+            if len(raw_refs) > 8:
+                refs = ", ".join(raw_refs[:8]) + f" (+{len(raw_refs) - 8})"
+            else:
+                refs = ", ".join(raw_refs) or "-"
+            actual = str(item.get("actual") or "").replace("|", "\\|").replace("\r", " ").replace("\n", " ")[:120]
             lines.append(
                 f"| `{item.get('finding_id')}` | `{str(item.get('severity')).upper()}` | "
                 f"`{item.get('check_type')}` | `{item.get('layer') or 'multi'}` | {refs} | "
@@ -111,6 +125,7 @@ def _build_pr_markdown(
         cpl_d = eco.get("cpl") or {}
         drl_d = eco.get("drills") or {}
         risks = diff_result.get("risk_flags") or []
+        waived_risks = diff_result.get("waived_risk_flags") or []
         lines.extend(
             [
                 "",
@@ -122,6 +137,10 @@ def _build_pr_markdown(
                 f"- **风险标签**：`{', '.join(r.get('code', '') for r in risks) if risks else '无'}`",
             ]
         )
+        if waived_risks:
+            lines.append(
+                f"- **已豁免风险（留痕）**：`{', '.join(r.get('code', '') for r in waived_risks)}`"
+            )
         ldiffs = diff_result.get("layer_diffs") or []
         if ldiffs:
             lines.extend(
@@ -141,7 +160,12 @@ def _build_pr_markdown(
         lines.extend(["", f"> ⚠️ {diff_warning}"])
 
     lines.extend(["", "---", "*由 [jlc-fab-verify](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify) 纯只读自动生成*"])
-    return "\n".join(lines) + "\n"
+    md = "\n".join(lines) + "\n"
+    max_comment_chars = 60000
+    if len(md) > max_comment_chars:
+        suffix = "\n\n*……（报告内容过长已截断，完整内容请查看 Action Artifact 中的 `report.html`）*\n"
+        md = md[: max_comment_chars - len(suffix)] + suffix
+    return md
 
 
 def _write_github_output(values: dict[str, str]) -> None:
@@ -178,9 +202,13 @@ def _upsert_pr_comment(body_md: str) -> bool:
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return False
-    pr_num = (event.get("pull_request") or {}).get("number")
+    pr_obj = event.get("pull_request") or {}
+    pr_num = pr_obj.get("number")
     if not pr_num:
         return False
+    head_full = str(((pr_obj.get("head") or {}).get("repo") or {}).get("full_name") or "")
+    base_full = str(((pr_obj.get("base") or {}).get("repo") or {}).get("full_name") or "")
+    is_fork_pr = bool(head_full and base_full and head_full.lower() != base_full.lower())
 
     headers = {
         "Authorization": f"Bearer {token}",
@@ -191,15 +219,35 @@ def _upsert_pr_comment(body_md: str) -> bool:
     base = f"https://api.github.com/repos/{repo}"
     existing_id: int | None = None
     try:
-        req = urllib.request.Request(f"{base}/issues/{pr_num}/comments?per_page=100", headers=headers)
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            comments = json.loads(resp.read().decode("utf-8"))
-        for cm in comments:
-            if isinstance(cm, dict) and COMMENT_MARKER in str(cm.get("body") or ""):
-                existing_id = int(cm["id"])
+        next_url: str | None = f"{base}/issues/{pr_num}/comments?per_page=100"
+        pages = 0
+        while next_url and pages < 10:
+            pages += 1
+            req = urllib.request.Request(next_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                comments = json.loads(resp.read().decode("utf-8"))
+                link_hdr = resp.headers.get("Link") or ""
+            for cm in comments:
+                if isinstance(cm, dict) and COMMENT_MARKER in str(cm.get("body") or ""):
+                    existing_id = int(cm["id"])
+                    break
+            if existing_id is not None:
                 break
+            next_url = None
+            for part in link_hdr.split(","):
+                if 'rel="next"' in part:
+                    start_i = part.find("<")
+                    end_i = part.find(">")
+                    if start_i != -1 and end_i > start_i:
+                        next_url = part[start_i + 1 : end_i].strip()
+                    break
     except urllib.error.HTTPError as exc:
-        hint = " (check workflow permissions: pull-requests: write)" if exc.code == 403 else ""
+        if exc.code == 403 and is_fork_pr:
+            hint = " (fork PR GITHUB_TOKEN is read-only; comment skipped safely)"
+        elif exc.code == 403:
+            hint = " (check workflow permissions: pull-requests: write)"
+        else:
+            hint = ""
         print(f"[jlc-fab-verify action] PR comment list failed: HTTP {exc.code}{hint}", file=sys.stderr)
         return False
     except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
@@ -217,7 +265,12 @@ def _upsert_pr_comment(body_md: str) -> bool:
         with urllib.request.urlopen(req, timeout=15):
             return True
     except urllib.error.HTTPError as exc:
-        hint = " (check workflow permissions: pull-requests: write)" if exc.code == 403 else ""
+        if exc.code == 403 and is_fork_pr:
+            hint = " (fork PR GITHUB_TOKEN is read-only; comment skipped safely)"
+        elif exc.code == 403:
+            hint = " (check workflow permissions: pull-requests: write)"
+        else:
+            hint = ""
         print(f"[jlc-fab-verify action] PR comment upsert failed: HTTP {exc.code}{hint}", file=sys.stderr)
         return False
     except (urllib.error.URLError, TimeoutError) as exc:
@@ -232,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--variant", default="default")
     parser.add_argument("--strict", default="false")
     parser.add_argument("--before-package", default="")
+    parser.add_argument("--ignore-diff-risks", default="")
     parser.add_argument("--out-dir", default="jlc_fab_verify_report", type=Path)
     parser.add_argument("--post-pr-comment", default="true")
     args = parser.parse_args(argv)
@@ -261,7 +315,7 @@ def main(argv: list[str] | None = None) -> int:
                 "fatal_count": "0",
                 "error_count": "0",
                 "warn_count": "0",
-                "free_proto_eligible": "None",
+                "free_proto_eligible": "",
                 "report_dir": str(out_dir),
             }
         )
@@ -289,16 +343,18 @@ def main(argv: list[str] | None = None) -> int:
 
     diff_result: dict[str, Any] | None = None
     diff_warning: str | None = None
-    if before_raw and before_path is not None:
+    if verify_findings is not None and before_raw and before_path is not None:
         if not before_path.exists():
             diff_warning = f"指定的 `--before-package` 不存在，已跳过版本 Diff：`{before_raw}`"
             print(f"[jlc-fab-verify action] {diff_warning}", file=sys.stderr)
         else:
             try:
+                ignore_codes = [c.strip() for c in re.split(r"[\s,;]+", str(args.ignore_diff_risks or "")) if c.strip()]
                 diff_result = diff_fabrication_packages(
                     before_path,
                     args.package,
                     out_dir / "fab_diff",
+                    ignore_risk_codes=ignore_codes,
                 )
             except Exception as exc:
                 diff_warning = f"版本铜皮 Diff 执行失败：{exc}"
@@ -315,8 +371,27 @@ def main(argv: list[str] | None = None) -> int:
     (out_dir / "pr_comment.md").write_text(md, encoding="utf-8")
     _write_step_summary(md)
 
+    # Re-seal evidence_manifest.json after adding pr_comment.md / fab_diff/ so verify-pack passes on Action Artifacts
+    manifest_file = out_dir / EVIDENCE_MANIFEST_NAME
+    if verify_findings is not None and manifest_file.is_file():
+        try:
+            prev_manifest = json.loads(manifest_file.read_text(encoding="utf-8"))
+            prev_inputs = prev_manifest.get("inputs") if isinstance(prev_manifest, dict) else {}
+            write_evidence_manifest(
+                out_dir,
+                tool_version=str(verify_findings.get("tool_version") or __version__),
+                verdict=str((verify_findings.get("summary") or {}).get("status") or "fail"),
+                variant=str(verify_findings.get("variant") or args.variant),
+                project_sha256=str((prev_inputs or {}).get("project_sha256") or ""),
+                package_sha256=str((prev_inputs or {}).get("package_sha256") or ""),
+            )
+        except (OSError, json.JSONDecodeError):
+            pass
+
     counts = ((verify_findings or {}).get("summary") or {}).get("counts_by_severity") or {}
     verdict = str(((verify_findings or {}).get("summary") or {}).get("status") or "fail").upper()
+    raw_fp = (cost_tips or {}).get("jlc_free_proto_eligible")
+    fp_out = "true" if raw_fp is True else ("false" if raw_fp is False else "")
     _write_github_output(
         {
             "verdict": verdict,
@@ -324,7 +399,7 @@ def main(argv: list[str] | None = None) -> int:
             "fatal_count": str(int(counts.get("fatal") or 0)),
             "error_count": str(int(counts.get("error") or 0)),
             "warn_count": str(int(counts.get("warn") or 0)),
-            "free_proto_eligible": str((cost_tips or {}).get("jlc_free_proto_eligible")),
+            "free_proto_eligible": fp_out,
             "report_dir": str(out_dir),
         }
     )

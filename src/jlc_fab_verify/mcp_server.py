@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import atexit
 from collections import deque
 import contextlib
 import contextvars
 import json
+import math
 import os
 import shutil
 import sys
@@ -24,6 +26,7 @@ from .eda_bridge import (
     BRIDGE_CANDIDATE_PORTS,
     DEFAULT_BRIDGE_PORT,
     EasyEDABridgeClient,
+    _VERIFY_EXEC_LOCK,
     _find_finding,
     _validate_loopback_url,
     discover_running_bridge_url,
@@ -47,7 +50,52 @@ SKILL_URI = "jlc-fab-verify://skill/SKILL.md"
 MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024
 _MAX_AUTO_MCP_TEMP_DIRS = 8
 _AUTO_MCP_TEMP_DIRS: deque[Path] = deque()
+_ACTIVE_AUTO_MCP_TEMP_DIRS: set[Path] = set()
+_PINNED_BRIDGE_TEMP_DIR: Path | None = None
 _AUTO_MCP_TEMP_LOCK = threading.Lock()
+
+
+def _cleanup_all_auto_mcp_temp_dirs() -> None:
+    with _AUTO_MCP_TEMP_LOCK:
+        while _AUTO_MCP_TEMP_DIRS:
+            old_dir = _AUTO_MCP_TEMP_DIRS.popleft()
+            if old_dir.exists():
+                shutil.rmtree(old_dir, ignore_errors=True)
+        _ACTIVE_AUTO_MCP_TEMP_DIRS.clear()
+
+
+atexit.register(_cleanup_all_auto_mcp_temp_dirs)
+
+
+def _track_auto_temp_dir(path: Path, *, mark_active: bool = False) -> Path:
+    """Track auto-created MCP temp output directories and evict oldest idle entries cleanly."""
+    with _AUTO_MCP_TEMP_LOCK:
+        if mark_active:
+            _ACTIVE_AUTO_MCP_TEMP_DIRS.add(path)
+        _AUTO_MCP_TEMP_DIRS.append(path)
+        kept: list[Path] = []
+        while len(_AUTO_MCP_TEMP_DIRS) > _MAX_AUTO_MCP_TEMP_DIRS:
+            old_dir = _AUTO_MCP_TEMP_DIRS.popleft()
+            if old_dir == path or old_dir in _ACTIVE_AUTO_MCP_TEMP_DIRS or old_dir == _PINNED_BRIDGE_TEMP_DIR:
+                kept.append(old_dir)
+                continue
+            if old_dir.exists():
+                shutil.rmtree(old_dir, ignore_errors=True)
+        for item in reversed(kept):
+            _AUTO_MCP_TEMP_DIRS.appendleft(item)
+    return path
+
+
+def _release_auto_temp_dir(path: Path | None, *, pin_for_bridge: bool = False) -> None:
+    global _PINNED_BRIDGE_TEMP_DIR
+    if path is None:
+        return
+    with _AUTO_MCP_TEMP_LOCK:
+        _ACTIVE_AUTO_MCP_TEMP_DIRS.discard(path)
+        if pin_for_bridge:
+            _PINNED_BRIDGE_TEMP_DIR = path
+
+
 _BRIDGE_URL_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "jlc_fab_verify_mcp_bridge_url_override",
     default=None,
@@ -67,15 +115,16 @@ class _MCPParseError(Exception):
 
 _FALLBACK_SKILL_MD = """---
 name: jlc-fab-verify
-description: Read-only cross-source PCB manufacturing package verification using EasyEDA Pro .eprj3 as design truth.
+description: Read-only cross-source PCB manufacturing package verification, pixel copper diff, and EasyEDA Pro AI remote control.
 ---
-# jlc-fab-verify Skill
+# jlc-fab-verify Skill (9 Read-Only MCP Tools)
 
-1. Call `inspect_project_variants` to discover PCB stats and `.evar` assembly variants.
-2. Call `verify_fab_package` (with `overlay_format="none"` during iterative fixes).
-3. Inspect `root_cause_groups` for designators, nets, coordinates, and remediation steps.
-4. Guide fixes in EasyEDA Pro PCB/Schematic/Export, re-export package, then re-verify.
-5. Call `compare_verification_runs` to prove `closed_loop_status == "RESOLVED"`.
+1. Live PCB in EasyEDA Pro: call `control_easyeda_view(action="status")` then `verify_open_pcb_in_easyeda()`, and use `control_easyeda_view` (`highlight` / `open_report` with `view="ibom"` / `clear`) or `locate_finding_in_easyeda`.
+2. Local `.eprj3` + package: call `inspect_project_variants` -> `verify_fab_package` (with `overlay_format="none"` during iterative fixes) -> `explain_finding`.
+3. Guide fixes in EasyEDA Pro PCB/Schematic/Export, re-export package, then re-verify into a new directory.
+4. Call `compare_verification_runs` to prove `closed_loop_status == "RESOLVED"` with `baseline_drift_detected == False`.
+5. Revision review: call `diff_fab_revisions(before_package=..., after_package=...)` for 1-bit Red/Green/Gray copper diff PNGs, structured ECO, and `diff_report.html`.
+6. Capabilities & boundaries: call `get_verification_capabilities`.
 """
 
 TOOLS_SPEC: list[dict[str, Any]] = [
@@ -377,6 +426,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                     "default": 25.0,
                     "description": "Raster pixel resolution in microns for copper diff (default: 25.0).",
                 },
+                "ignore_risk_codes": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": "Optional list of expected risk flag codes to waive with audit trail (e.g. ['BOM_COMPONENT_REMOVED']).",
+                },
             },
             "required": ["before_package", "after_package"],
             "additionalProperties": False,
@@ -563,59 +617,61 @@ def _tool_verify_fab_package(args: dict[str, Any]) -> dict[str, Any]:
     include_raw = bool(args.get("include_raw_findings", False))
 
     raw_out = args.get("out_dir")
+    auto_temp_dir: Path | None = None
     if isinstance(raw_out, str) and raw_out.strip():
         out_path = Path(raw_out.strip())
     else:
-        out_path = Path(tempfile.mkdtemp(prefix="jlc_fab_verify_"))
-        with _AUTO_MCP_TEMP_LOCK:
-            _AUTO_MCP_TEMP_DIRS.append(out_path)
-            while len(_AUTO_MCP_TEMP_DIRS) > _MAX_AUTO_MCP_TEMP_DIRS:
-                old_dir = _AUTO_MCP_TEMP_DIRS.popleft()
-                if old_dir != out_path and old_dir.exists():
-                    shutil.rmtree(old_dir, ignore_errors=True)
+        auto_temp_dir = _track_auto_temp_dir(Path(tempfile.mkdtemp(prefix="jlc_fab_verify_")), mark_active=True)
+        out_path = auto_temp_dir
 
     try:
-        assert_output_dir_isolated(out_path, [proj_path, pkg_path])
-    except OutputPathConflictError as exc:
-        return _tool_err(str(exc))
-
-    err_lines: list[str] = []
-    exit_code, verify_findings, _written = run_verification(
-        project_path=proj_path,
-        truth_path=None,
-        package_path=pkg_path,
-        out_dir=out_path,
-        variant=variant,
-        strict=strict,
-        report_format="all" if include_raw else "agent",
-        overlay_format=overlay_format,
-        error_sink=err_lines,
-    )
-
-    if verify_findings is None:
-        detail = "\n".join(err_lines).strip() or f"Verification exited with code {exit_code}."
-        return _tool_err(detail)
-
-    agent_json_path = out_path / "agent_report.json"
-    if not agent_json_path.is_file():
-        return _tool_err(f"Expected agent_report.json was not produced in '{out_path}'.")
-
-    payload = json.loads(agent_json_path.read_text(encoding="utf-8"))
-    resolved_out = str(out_path.resolve())
-    payload["exit_code"] = int(exit_code)
-    payload["out_dir"] = resolved_out
-    if isinstance(payload.get("artifacts"), dict):
-        payload["artifacts"]["out_dir"] = resolved_out
-    cost_tips_path = out_path / "order_cost_tips.json"
-    if cost_tips_path.is_file():
         try:
-            payload["order_cost_tips"] = json.loads(cost_tips_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            pass
-    bridge_sync = _try_push_report_to_bridge(out_path)
-    if bridge_sync is not None:
-        payload["bridge_sync"] = bridge_sync
-    return _tool_ok(payload)
+            assert_output_dir_isolated(out_path, [proj_path, pkg_path])
+        except OutputPathConflictError as exc:
+            return _tool_err(str(exc))
+
+        err_lines: list[str] = []
+        with _VERIFY_EXEC_LOCK:
+            exit_code, verify_findings, _written = run_verification(
+                project_path=proj_path,
+                truth_path=None,
+                package_path=pkg_path,
+                out_dir=out_path,
+                variant=variant,
+                strict=strict,
+                report_format="all" if include_raw else "agent",
+                overlay_format=overlay_format,
+                error_sink=err_lines,
+            )
+
+        if verify_findings is None:
+            detail = "\n".join(err_lines).strip() or f"Verification exited with code {exit_code}."
+            return _tool_err(detail)
+
+        agent_json_path = out_path / "agent_report.json"
+        if not agent_json_path.is_file():
+            return _tool_err(f"Expected agent_report.json was not produced in '{out_path}'.")
+
+        payload = json.loads(agent_json_path.read_text(encoding="utf-8"))
+        resolved_out = str(out_path.resolve())
+        payload["exit_code"] = int(exit_code)
+        payload["out_dir"] = resolved_out
+        if isinstance(payload.get("artifacts"), dict):
+            payload["artifacts"]["out_dir"] = resolved_out
+        cost_tips_path = out_path / "order_cost_tips.json"
+        if cost_tips_path.is_file():
+            try:
+                payload["order_cost_tips"] = json.loads(cost_tips_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                pass
+        bridge_sync = _try_push_report_to_bridge(out_path)
+        if bridge_sync is not None:
+            payload["bridge_sync"] = bridge_sync
+        _release_auto_temp_dir(auto_temp_dir, pin_for_bridge=(bridge_sync is not None))
+        auto_temp_dir = None
+        return _tool_ok(payload)
+    finally:
+        _release_auto_temp_dir(auto_temp_dir)
 
 
 def _tool_inspect_project_variants(args: dict[str, Any]) -> dict[str, Any]:
@@ -976,20 +1032,50 @@ def _tool_diff_fab_revisions(args: dict[str, Any]) -> dict[str, Any]:
     if not after_p.exists():
         return _tool_err(f"After package not found: '{after_p}'")
 
+    raw_res = args.get("resolution_um")
+    if raw_res is None:
+        res_um = 25.0
+    elif isinstance(raw_res, bool):
+        return _tool_err(f"Invalid resolution_um={raw_res!r}: must be a positive finite number.")
+    else:
+        try:
+            res_um = float(raw_res)
+        except (TypeError, ValueError):
+            return _tool_err(f"Invalid resolution_um={raw_res!r}: must be a positive finite number.")
+        if not math.isfinite(res_um) or res_um <= 0.0:
+            return _tool_err(f"Invalid resolution_um={raw_res!r}: must be a positive finite number.")
+        res_um = max(5.0, min(200.0, res_um))
+
+    raw_ignore = args.get("ignore_risk_codes")
+    ignore_codes: list[str] = []
+    if raw_ignore is not None:
+        if not isinstance(raw_ignore, list):
+            return _tool_err("Invalid ignore_risk_codes: must be an array of risk code strings.")
+        ignore_codes = [str(c).strip() for c in raw_ignore if str(c).strip()]
+
     raw_out = args.get("out_dir")
+    auto_temp_dir: Path | None = None
     if isinstance(raw_out, str) and raw_out.strip():
         out_p = Path(raw_out.strip())
     else:
-        out_p = _track_auto_temp_dir(Path(tempfile.mkdtemp(prefix="jlc_fab_diff_mcp_")))
+        auto_temp_dir = _track_auto_temp_dir(Path(tempfile.mkdtemp(prefix="jlc_fab_diff_mcp_")), mark_active=True)
+        out_p = auto_temp_dir
 
-    res_um = float(args.get("resolution_um") or 25.0)
-    res_um = max(5.0, min(200.0, res_um))
     try:
-        diff_res = diff_fabrication_packages(before_p, after_p, out_p, resolution_um=res_um)
+        with _VERIFY_EXEC_LOCK:
+            diff_res = diff_fabrication_packages(
+                before_p,
+                after_p,
+                out_p,
+                resolution_um=res_um,
+                ignore_risk_codes=ignore_codes,
+            )
     except OutputPathConflictError as exc:
         return _tool_err(str(exc))
     except Exception as exc:
         return _tool_err(f"Copper diff failed: {exc}")
+    finally:
+        _release_auto_temp_dir(auto_temp_dir)
     return _tool_ok(diff_res)
 
 

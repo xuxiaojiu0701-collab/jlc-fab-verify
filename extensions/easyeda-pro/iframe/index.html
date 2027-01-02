@@ -262,6 +262,11 @@
   .cost-tip-line { margin-top:3px; color:#e2e8f0; }
   .signoff-cost-tips.ok { background:rgba(16,185,129,0.08); border-color:rgba(16,185,129,0.34); color:#6ee7b7; }
   .signoff-cost-tips.ok strong { color:#a7f3d0; }
+  .fp-chk-row { display:flex; flex-wrap:wrap; gap:5px; margin-top:6px; }
+  .fp-chk-pill { display:inline-flex; align-items:center; font-size:10.5px; padding:2px 7px; border-radius:999px; border:1px solid #334155; background:#0f172a; color:#cbd5e1; }
+  .fp-chk-pill.fp-chk-pass { border-color:rgba(16,185,129,0.45); background:rgba(16,185,129,0.12); color:#a7f3d0; }
+  .fp-chk-pill.fp-chk-warn { border-color:rgba(245,158,11,0.48); background:rgba(245,158,11,0.13); color:#fde68a; }
+  .fp-chk-pill.fp-chk-manual { border-color:#475569; background:rgba(148,163,184,0.10); color:#cbd5e1; }
   .cost-tip-note { margin-top:4px; font-size:10px; color:#94a3b8; }
   .advisory-section { margin-top:6px; border:1px dashed #334155; border-radius:8px; padding:6px 8px; background:rgba(15,23,42,0.55); }
   .advisory-section > summary { cursor:pointer; font-size:11px; color:#94a3b8; font-weight:600; user-select:none; }
@@ -276,7 +281,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.7.1</span></div>
+      <div class="title">FabVerify <span class="ver">v0.7.2</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -470,7 +475,7 @@
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
-    const EXT_VERSION = "0.7.1";
+    const EXT_VERSION = "0.7.2";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -1172,6 +1177,22 @@
           ? (Number(fpSz.width).toFixed(1) + "×" + Number(fpSz.height).toFixed(1) + "mm · ")
           : "";
         const noteTxt = (ct && ct.sizing_basis_note_zh) || "按本地静态参考规则（2026-12）与板框外接矩形估算；实际免费资格（领券档位/1.6mm绿油/单片不拼板/沉金面积≤20%等）以嘉立创结算页为准。";
+        const fpChkList = ct && Array.isArray(ct.free_proto_checklist) ? ct.free_proto_checklist : [];
+        const appendFpChecklist = () => {
+          if (!fpChkList.length) return;
+          const row = document.createElement("div");
+          row.className = "fp-chk-row";
+          const iconMap = { pass: "✓ ", warn: "⚠ ", manual: "○ " };
+          fpChkList.forEach((it) => {
+            const st = String((it && it.status) || "manual").toLowerCase();
+            const pill = document.createElement("span");
+            pill.className = "fp-chk-pill fp-chk-" + (st === "pass" || st === "warn" ? st : "manual");
+            pill.textContent = (iconMap[st] || "○ ") + String((it && it.label_zh) || "");
+            if (it && it.detail_zh) pill.title = String(it.detail_zh);
+            row.appendChild(pill);
+          });
+          costTipsEl.appendChild(row);
+        };
         if (!hasCostData) {
           costTipsEl.className = "signoff-cost-tips visible";
           const head = document.createElement("strong");
@@ -1182,6 +1203,7 @@
           const head = document.createElement("strong");
           head.textContent = "💰 免费打样 & 省钱排雷（" + tipsArr.length + " 项建议" + (fpHint ? (" · " + szTxt + fpHint) : "") + "）";
           costTipsEl.appendChild(head);
+          appendFpChecklist();
           tipsArr.slice(0, 5).forEach((tp) => {
             const ln = document.createElement("div");
             ln.className = "cost-tip-line";
@@ -1203,6 +1225,7 @@
             head.textContent = "💰 免费打样 & 省钱体检：✓ 未发现多料号换料费或双面少量贴片告警";
           }
           costTipsEl.appendChild(head);
+          appendFpChecklist();
           const nt = document.createElement("div");
           nt.className = "cost-tip-note";
           nt.textContent = noteTxt;

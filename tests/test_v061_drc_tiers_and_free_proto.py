@@ -219,7 +219,7 @@ class TestV061DrcTiersAndFreeProto(unittest.TestCase):
 
     def test_extension_ui_ibom_button_and_zero_innerhtml(self) -> None:
         iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("v0.7.1", iframe_html)
+        self.assertIn("v0.7.2", iframe_html)
         self.assertIn("btn-open-ibom", iframe_html)
         self.assertIn("手焊助手 (iBOM)", iframe_html)
         self.assertIn("advisory-section", iframe_html)

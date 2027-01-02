@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import socket
 import sys
+import time
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -15,12 +18,18 @@ from .eda_bridge import BRIDGE_CANDIDATE_PORTS, DEFAULT_BRIDGE_PORT, probe_bridg
 from .fab_diff import diff_fabrication_packages
 from .fab_parser import FabParseError
 from .exit_codes import (
+    EXIT_DEFECT,
     EXIT_INPUT_ERROR,
     EXIT_PARSE_OR_ALIGN_ERROR,
     EXIT_PASS,
 )
 from .runner import run_verification
-from .safety import OutputPathConflictError, assert_output_dir_isolated
+from .safety import (
+    OutputPathConflictError,
+    UnsafeArchiveError,
+    assert_output_dir_isolated,
+    verify_evidence_pack,
+)
 
 LEGACY_PROJECT_SUFFIXES = {".eprj", ".eprj2"}
 
@@ -124,6 +133,14 @@ def build_parser() -> argparse.ArgumentParser:
             "Read-only cross-source manufacturing package verification engine "
             "using EasyEDA Pro .eprj3 as design intent truth."
         ),
+        epilog=(
+            "Subcommands:\n"
+            "  jlc-verify doctor       Self-check Python, raster backend, loopback bridge & MCP JSON\n"
+            "  jlc-verify diff         1-bit pixel copper revision diff + structured ECO (supports --ignore-risk / --fail-on-risk)\n"
+            "  jlc-verify verify-pack  Independently verify SHA-256 evidence_manifest.json integrity\n"
+            "  jlc-verify watch        Read-only watch mode on an EasyEDA Pro export folder"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     source_group = parser.add_mutually_exclusive_group(required=True)
     source_group.add_argument(
@@ -233,7 +250,7 @@ def validate_cli_inputs(args: argparse.Namespace) -> int | None:
 
     try:
         assert_output_dir_isolated(args.out, input_paths)
-    except OutputPathConflictError as exc:
+    except (OutputPathConflictError, UnsafeArchiveError, ValueError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR
 
@@ -249,6 +266,22 @@ def _main_diff(argv: list[str]) -> int:
     p.add_argument("--after", type=Path, required=True, help="New fabrication package directory or .zip.")
     p.add_argument("--out", type=Path, required=True, help="Isolated output directory for diff_report.html and JSON/MD.")
     p.add_argument("--resolution-um", type=float, default=25.0, help="Raster pixel size in microns (default: 25.0).")
+    p.add_argument(
+        "--ignore-risk",
+        action="append",
+        default=[],
+        help="Waive an expected risk code with audit trail (repeatable, e.g. --ignore-risk BOM_COMPONENT_REMOVED).",
+    )
+    p.add_argument(
+        "--fail-on-risk",
+        action="store_true",
+        help="Return exit code 1 if any unwaived error/fatal risk flag is triggered.",
+    )
+    p.add_argument(
+        "--fail-on-warn",
+        action="store_true",
+        help="Return exit code 1 if any unwaived risk flag (including warn) is triggered.",
+    )
     p.add_argument("--stdout", action="store_true", help="Print fab_diff.json to stdout.")
     args = p.parse_args(argv)
     if not args.before.exists() or not args.after.exists():
@@ -260,8 +293,9 @@ def _main_diff(argv: list[str]) -> int:
             args.after,
             args.out,
             resolution_um=args.resolution_um,
+            ignore_risk_codes=args.ignore_risk,
         )
-    except OutputPathConflictError as exc:
+    except (OutputPathConflictError, UnsafeArchiveError, ValueError) as exc:
         print(f"[ERROR] {exc}", file=sys.stderr)
         return EXIT_INPUT_ERROR
     except FabParseError as exc:
@@ -270,11 +304,166 @@ def _main_diff(argv: list[str]) -> int:
     if args.stdout:
         print(json.dumps(res, ensure_ascii=False, indent=2))
     else:
+        waived_cnt = len(res.get("waived_risk_flags") or [])
         print(
             f"[jlc-verify diff] layers={len(res['layer_diffs'])} risks={len(res['risk_flags'])} "
-            f"runtime={res['runtime_ms']}ms out='{args.out}'"
+            f"waived={waived_cnt} runtime={res['runtime_ms']}ms out='{args.out}'"
         )
+    active_risks = list(res.get("risk_flags") or [])
+    if args.fail_on_warn and active_risks:
+        return EXIT_DEFECT
+    if args.fail_on_risk and any(str(r.get("severity") or "").lower() in {"error", "fatal"} for r in active_risks):
+        return EXIT_DEFECT
     return EXIT_PASS
+
+
+def _main_verify_pack(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(
+        prog="jlc-verify verify-pack",
+        description="Independently verify SHA-256 tamper-evident integrity of a jlc-fab-verify report directory.",
+    )
+    p.add_argument("pack_dir", type=Path, help="Report output directory containing evidence_manifest.json.")
+    p.add_argument("--stdout", action="store_true", help="Emit JSON verification result to stdout.")
+    args = p.parse_args(argv)
+    res = verify_evidence_pack(args.pack_dir)
+    if args.stdout:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        if res["ok"]:
+            print(
+                f"[jlc-verify verify-pack] VERIFIED verdict={res['verdict']} "
+                f"files={res['verified_files']}/{res['expected_files']} dir='{res['pack_dir']}'"
+            )
+        else:
+            print(
+                f"[jlc-verify verify-pack] FAILED code={res['code']} "
+                f"missing={len(res.get('missing') or [])} mismatched={len(res.get('mismatched') or [])} "
+                f"unexpected={len(res.get('unexpected') or [])} dir='{res['pack_dir']}'",
+                file=sys.stderr,
+            )
+    if res["ok"]:
+        return EXIT_PASS
+    if res.get("code") in {"MANIFEST_MISSING", "MANIFEST_CORRUPT", "MANIFEST_INVALID"}:
+        return EXIT_INPUT_ERROR
+    return EXIT_DEFECT
+
+
+def _main_watch(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(
+        prog="jlc-verify watch",
+        description="Read-only watch mode: poll an export directory for new/updated .zip packages and auto-verify.",
+    )
+    p.add_argument("--project", type=Path, required=True, help="Path to .eprj3 project directory or .eprj3 file.")
+    p.add_argument("--watch-dir", type=Path, required=True, help="Directory where EasyEDA Pro exports .zip packages.")
+    p.add_argument("--out", type=Path, required=True, help="Isolated output root for watch runs.")
+    p.add_argument("--variant", default="default", help="Assembly variant name (default: default).")
+    p.add_argument("--strict", action="store_true", help="Promote warnings to blocking errors.")
+    p.add_argument("--interval", type=float, default=1.5, help="Polling interval in seconds (default: 1.5).")
+    p.add_argument("--max-runs", type=int, default=0, help="Stop automatically after N verification runs (0 = forever).")
+    args = p.parse_args(argv)
+
+    if not args.project.exists():
+        print(f"[ERROR] Project path does not exist: '{args.project}'", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    if args.project.is_file() and args.project.suffix.lower() in LEGACY_PROJECT_SUFFIXES:
+        print(
+            f"[ERROR] Legacy project file '{args.project.name}' is not supported in watch mode. "
+            "Please convert to .eprj3.",
+            file=sys.stderr,
+        )
+        return EXIT_PARSE_OR_ALIGN_ERROR
+    if not args.watch_dir.is_dir():
+        print(f"[ERROR] Watch directory does not exist: '{args.watch_dir}'", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    if not math.isfinite(args.interval) or args.interval <= 0.0:
+        print(f"[ERROR] Invalid --interval={args.interval!r}: must be a positive finite number.", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    try:
+        assert_output_dir_isolated(args.out, [args.project, args.watch_dir])
+    except OutputPathConflictError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+
+    seen_sig: dict[Path, tuple[int, int]] = {}
+    pending_unstable: dict[Path, tuple[tuple[int, int], int]] = {}
+    run_idx = 0
+    dir_seq = 0
+    last_code = EXIT_PASS
+    interval = max(0.2, min(3600.0, float(args.interval)))
+    print(f"[jlc-verify watch] watching '{args.watch_dir}' against '{args.project}' (Ctrl+C to stop)...")
+    try:
+        while True:
+            candidates: list[tuple[int, int, Path]] = []
+            try:
+                raw_zips = list(args.watch_dir.glob("*.zip"))
+            except OSError:
+                raw_zips = []
+            for zp in raw_zips:
+                try:
+                    if not zp.is_file():
+                        continue
+                    st = zp.stat()
+                except OSError:
+                    continue
+                if st.st_size <= 0:
+                    continue
+                candidates.append((st.st_mtime_ns, st.st_size, zp))
+            candidates.sort(key=lambda item: (item[0], item[2].name))
+
+            triggered = False
+            for mtime_ns, size_bytes, zp in candidates:
+                sig = (mtime_ns, size_bytes)
+                if seen_sig.get(zp) == sig:
+                    continue
+                # Partial-write debounce: if archive is not yet a valid zip, wait until stable across >=2 polls
+                try:
+                    zip_ready = zipfile.is_zipfile(zp)
+                except OSError:
+                    zip_ready = False
+                if not zip_ready:
+                    prev_pend = pending_unstable.get(zp)
+                    if prev_pend is None or prev_pend[0] != sig:
+                        pending_unstable[zp] = (sig, 1)
+                        continue
+                    stable_polls = prev_pend[1] + 1
+                    if stable_polls < 2:
+                        pending_unstable[zp] = (sig, stable_polls)
+                        continue
+                pending_unstable.pop(zp, None)
+                seen_sig[zp] = sig
+                run_idx += 1
+                dir_seq += 1
+                triggered = True
+                run_out = args.out / f"run_{dir_seq:03d}_{zp.stem}"
+                while run_out.exists():
+                    dir_seq += 1
+                    run_out = args.out / f"run_{dir_seq:03d}_{zp.stem}"
+                code, vf, _written = run_verification(
+                    project_path=args.project,
+                    truth_path=None,
+                    package_path=zp,
+                    out_dir=run_out,
+                    variant=args.variant,
+                    strict=args.strict,
+                    report_format="all",
+                    overlay_format="both",
+                )
+                last_code = int(code)
+                status = str(((vf or {}).get("summary") or {}).get("status") or "fail").upper()
+                cnts = ((vf or {}).get("summary") or {}).get("counts_by_severity") or {}
+                print(
+                    f"[jlc-verify watch #{run_idx}] pkg='{zp.name}' verdict={status} exit={code} "
+                    f"fatal={cnts.get('fatal', 0)} error={cnts.get('error', 0)} warn={cnts.get('warn', 0)} out='{run_out}'"
+                )
+                if args.max_runs > 0 and run_idx >= args.max_runs:
+                    return last_code
+            if args.max_runs > 0 and run_idx >= args.max_runs:
+                return last_code
+            if not triggered:
+                time.sleep(interval)
+    except KeyboardInterrupt:
+        print(f"\n[jlc-verify watch] stopped cleanly after {run_idx} run(s).")
+        return EXIT_PASS
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -284,6 +473,10 @@ def main(argv: list[str] | None = None) -> int:
         return _main_doctor(raw_argv[1:])
     if raw_argv and raw_argv[0] == "diff":
         return _main_diff(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "verify-pack":
+        return _main_verify_pack(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "watch":
+        return _main_watch(raw_argv[1:])
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)

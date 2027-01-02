@@ -1,6 +1,6 @@
 # FabVerify 制造验证助手（嘉立创 EDA 专业版扩展）
 
-> **🛡️ 与嘉立创 DRC 零冲突 · 100% 本地只读**：专拦软件内 DRC 查不到的「导出→打板」交付硬伤，现已升级 **`v0.7.1`** — **6 大王牌能力**：一行 URL 9 工具 AI 遥控、像素级铜皮版本 Diff & ECO、可复用 GitHub Action、绿/黄/灰免费打样核查条、标杆级 iBOM（料袋扫码 / 画布反查 / `Pin-1` / `1:1` 真实焊盘打印）。
+> **🛡️ 与嘉立创 DRC 零冲突 · 100% 本地只读**：专拦软件内 DRC 查不到的「导出→打板」交付硬伤，现已升级 **`v0.7.2`** — **6 大王牌能力**：一行 URL 9 工具 AI 遥控、3 模式像素级铜皮版本 Diff（叠加/卷帘/闪烁）& 留痕豁免 ECO、可复用 GitHub Action + SHA-256 证据包验真、面板与报告同步绿/黄/灰免费打样核查条、标杆级 iBOM（料袋扫码 / 画布反查 / `Pin-1` / `1:1` 真实焊盘打印）。
 
 ### 🔥 6 大王牌亮点（装完 1 秒看懂为什么好用）
 
@@ -74,7 +74,7 @@
 
 ### 2. 4L 100×100mm 一键实检通过 + 《出厂签收体检单》与绿黄灰核查条
 
-即使板子零缺陷（`PASS`），面板也会呈现完整的《**出厂签收体检单**》：板框尺寸与嘉立创 `1–6L 10×10~100×100mm` 静态参考尺寸提示（浏览器 `report.html` 提供**绿/黄/灰透明核查条**，明确区分本地已核验项与待结算页确认灰项）、层数与正反面贴片分布（双面少量贴片自动弹出省钱提醒）、BOM/CPL/DNP 对账计数、缺立创编号（`Cxxxxxx`）与最小钻孔/环宽提醒、对比上次校验的闭环进度条、`7` 维核验灯条，以及一键打开支持 **动态多层内电层（`Inner1..InnerN`）+ 中英文切换 + 沉金主题实时同步** 的交互叠图（`report.html`）：
+即使板子零缺陷（`PASS`），面板也会呈现完整的《**出厂签收体检单**》：板框尺寸与嘉立创 `1–6L 10×10~100×100mm` 静态参考尺寸提示（扩展面板、免 `.exe` 极速体检与浏览器 `report.html` 均同步展示**绿/黄/灰透明核查条**，明确区分本地已核验项与待结算页确认灰项）、层数与正反面贴片分布（双面少量贴片自动弹出省钱提醒）、BOM/CPL/DNP 对账计数、缺立创编号（`Cxxxxxx`）与最小钻孔/环宽提醒、对比上次校验的闭环进度条、`7` 维核验灯条，以及一键打开支持 **动态多层内电层（`Inner1..InnerN`）+ 中英文切换 + 沉金主题实时同步** 的交互叠图（`report.html`）：
 
 ![4L 100×100mm 一键实检通过与免费打样体检](./images/demo-live-pass.png)
 
@@ -123,12 +123,12 @@
 
 ## English Overview
 
-**FabVerify Inspector** (`v0.7.1`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector designed for **zero conflict with built-in DRC**, with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**, **1-bit pixel-level copper revision diff (`jlc-verify diff` / `diff_fab_revisions`)**, **reusable GitHub Action (`action.yml`)**, **always-visible JLCPCB free-prototype & cost-saving checks (green/amber/grey checklist + fine-pitch BGA / silkscreen / fiducial advisories)**, and **direct Interactive Hand-Solder iBOM launch (LCSC bag QR scan, reverse lookup, Pin-1 arrows & 1:1 print)**:
+**FabVerify Inspector** (`v0.7.2`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector designed for **zero conflict with built-in DRC**, with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**, **3-mode 1-bit pixel-level copper revision diff (`jlc-verify diff` / `diff_fab_revisions`, Overlay / Swipe / Blink + audited waivers)**, **SHA-256 sign-off evidence pack verification (`jlc-verify verify-pack`) & export watch mode (`jlc-verify watch`)**, **reusable GitHub Action (`action.yml`)**, **always-visible JLCPCB free-prototype & cost-saving checks (synced green/amber/grey checklist in-panel & in `report.html`)**, and **direct Interactive Hand-Solder iBOM launch (LCSC bag QR scan, reverse lookup, Pin-1 arrows & 1:1 print)**:
 - **30-Second Setup (Two Local Components, 100% Offline)**:
   1. Install the extension and check both **显示在顶部菜单** (Show in Top Menu) and **允许外部交互** (Allow External Interaction) in Extension Manager → Configure.
   2. Download and double-click **`jlc-verify-bridge.exe`** from [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) — keep it running in the Windows system tray while verifying (auto-falls back across `49635 → 39635 / 29635 / 19635 / 49636 / 49637` if Windows reserves `49635`).
   3. Open any PCB → top menu **FabVerify → 一键导出并校验当前 PCB**.
-- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.7.1`)**: Every run (even `PASS`) displays board size & domestic JLC static reference tier hints (`1–6L 10×10~100×100mm`), SMT side/BOM/DNP breakdown with double-sided minor-side SMT cost-saving hint, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 1–16+L copper overlay (`report.html` with dynamic `Inner1..InnerN` views and live ENIG theme sync).
+- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.7.2`)**: Every run (even `PASS`) displays board size & domestic JLC static reference tier hints (`1–6L 10×10~100×100mm`), SMT side/BOM/DNP breakdown with double-sided minor-side SMT cost-saving hint, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 1–16+L copper overlay (`report.html` with dynamic `Inner1..InnerN` views and live ENIG theme sync).
 - **Pre-Order Practical Checks (`v0.4.0`)**: Stacked/overlapping drill hits, hole-to-board-edge `< 0.25mm` clearance (castellated half-holes exempted), `Cxxxx` LCSC format, BOM Quantity vs. designator count, and silent empty mask/paste Gerber layers.
 - **ENIG-1K Genesis Badge & Theme (`v0.3.1`)**: Optional matte-black + 24K ENIG gold genesis badge & synced theme for the first 1,000 GitHub stargazers (PNG plaque export included).
 - **Marketplace & Issues**: [EDA Extension Marketplace](https://jlc-ext.com/item/luciferc/fab-verify-inspector) | [GitHub Issues](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues).

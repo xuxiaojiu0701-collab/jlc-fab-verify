@@ -22,6 +22,7 @@ from .copper_render import (
     render_copper_layer_data_uri,
 )
 from .html_report import write_interactive_html_report
+from .safety import write_evidence_manifest
 
 MAX_EVIDENCE_CROPS = 50
 BG_COLOR = "#0f172a"
@@ -395,12 +396,16 @@ def _render_board_png(
     bounds = _board_bounds(design_truth)
     bw = bounds[2] - bounds[0]
     bh = bounds[3] - bounds[1]
-    width_px = 1400
+    max_dim = 1400
     margin_px = 40
     legend_h = 46
-    scale = (width_px - 2 * margin_px) / max(bw, 1e-6)
+    scale = min(
+        (max_dim - 2 * margin_px) / max(bw, 1e-6),
+        (max_dim - legend_h - 2 * margin_px) / max(bh, 1e-6),
+    )
+    width_px = max(640, min(max_dim, int(round(2 * margin_px + bw * scale))))
     draw_h = int(round(bh * scale))
-    height_px = max(420, legend_h + 2 * margin_px + draw_h)
+    height_px = max(420, min(max_dim, legend_h + 2 * margin_px + draw_h))
 
     img = Image.new("RGB", (width_px, height_px), BG_COLOR)
     font = ImageFont.load_default()
@@ -516,9 +521,14 @@ def _render_board_svg(
     bh = bounds[3] - bounds[1]
     width_px = 1200.0
     margin_px = 36
+    max_dim = 1400.0
     legend_h = 40
-    scale = (width_px - 2 * margin_px) / max(bw, 1e-6)
-    height_px = max(380.0, legend_h + 2 * margin_px + bh * scale)
+    scale = min(
+        (max_dim - 2 * margin_px) / max(bw, 1e-6),
+        (max_dim - legend_h - 2 * margin_px) / max(bh, 1e-6),
+    )
+    width_px = max(640.0, min(max_dim, 2 * margin_px + bw * scale))
+    height_px = max(380.0, min(max_dim, legend_h + 2 * margin_px + bh * scale))
 
     w_int = int(width_px)
     h_int = int(round(height_px))
@@ -762,6 +772,7 @@ def render_verification_outputs(
             written.append(png_path)
 
     # 3. Reports & sidecar cost/free-proto summary
+    tips_payload: dict[str, Any] | None = None
     if report_format in {"json", "html", "agent", "all"}:
         try:
             bom_rows = getattr(parsed_fab, "bom_rows", None) if parsed_fab is not None else None
@@ -805,6 +816,7 @@ def render_verification_outputs(
             overlay_format=overlay_format,
             parsed_fab=parsed_fab,
             out_dir=out_dir,
+            precomputed_cost_tips=tips_payload,
         )
         written.append(html_path)
 
@@ -829,5 +841,19 @@ def render_verification_outputs(
         agent_md_path = out_dir / "agent_summary.md"
         agent_md_path.write_text(render_agent_markdown(agent_payload), encoding="utf-8")
         written.append(agent_md_path)
+
+    if report_format in {"json", "md", "html", "agent", "all"}:
+        try:
+            manifest_path = write_evidence_manifest(
+                out_dir,
+                tool_version=str(verify_findings.get("tool_version") or ""),
+                verdict=str((verify_findings.get("summary") or {}).get("status") or "fail"),
+                variant=str(verify_findings.get("variant") or "default"),
+                project_sha256=str((design_truth.get("meta") or {}).get("source_dir_sha256") or ""),
+                package_sha256=str(fab_index.get("package_sha256") or ""),
+            )
+            written.append(manifest_path)
+        except OSError:
+            pass
 
     return written

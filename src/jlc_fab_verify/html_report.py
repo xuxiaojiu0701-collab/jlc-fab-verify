@@ -107,10 +107,15 @@ def _build_interactive_svg(
     bounds = _board_bounds(design_truth)
     bw = bounds[2] - bounds[0]
     bh = bounds[3] - bounds[1]
-    width_px = 1000.0
     margin_px = 36
+    max_svg_dim = 1400.0
+    width_px = 1000.0
     scale = (width_px - 2 * margin_px) / max(bw, 1e-6)
     height_px = max(340.0, 2 * margin_px + bh * scale)
+    if height_px > max_svg_dim:
+        height_px = max_svg_dim
+        scale = (height_px - 2 * margin_px) / max(bh, 1e-6)
+        width_px = max(360.0, 2 * margin_px + bw * scale)
     w_int = int(round(width_px))
     h_int = int(round(height_px))
 
@@ -291,6 +296,7 @@ def write_interactive_html_report(
     overlay_format: str = "both",
     parsed_fab: Any | None = None,
     out_dir: Path | None = None,
+    precomputed_cost_tips: dict[str, Any] | None = None,
 ) -> None:
     """Write standalone offline interactive report.html (Milestone 4)."""
     summary = verify_findings["summary"]
@@ -355,11 +361,15 @@ def write_interactive_html_report(
     )
 
     bom_rows = getattr(parsed_fab, "bom_rows", None) if parsed_fab is not None else None
-    cost_tips = analyze_order_cost_tips(
-        design_truth,
-        bom_rows,
-        parsed_fab=parsed_fab,
-        alignment=align,
+    cost_tips = (
+        precomputed_cost_tips
+        if isinstance(precomputed_cost_tips, dict)
+        else analyze_order_cost_tips(
+            design_truth,
+            bom_rows,
+            parsed_fab=parsed_fab,
+            alignment=align,
+        )
     )
     ibom_groups = build_interactive_bom_groups(design_truth, bom_rows)
     if effective_out_dir.is_dir():
@@ -2089,8 +2099,10 @@ def write_interactive_html_report(
     function extractLcscFromScan(raw) {{
       const txt = String(raw || "").trim();
       if (!txt) return "";
-      const m = /(?:^|[^A-Za-z0-9])(C\\d{{4,}})(?:[^0-9]|$)/i.exec(txt);
-      return m ? m[1].toUpperCase() : "";
+      const keyMatch = /(?:^|[{{,\\s&?])["']?(?:pc|p|lcsc|part|code)["']?\\s*[:=]\\s*["']?(C\\d{{4,}})["']?(?=$|[}},\\s&;])/i.exec(txt);
+      if (keyMatch) return keyMatch[1].toUpperCase();
+      const bareMatch = /(?:^|[^A-Za-z0-9])(C\\d{{4,}})(?=$|[^A-Za-z0-9])/i.exec(txt);
+      return bareMatch ? bareMatch[1].toUpperCase() : "";
     }}
 
     function getFilteredIbomGroups() {{
@@ -2123,7 +2135,8 @@ def write_interactive_html_report(
       if (lcsc) {{
         matches = IBOM_GROUPS.filter((g) => String(g.lcsc_code || "").toUpperCase() === lcsc);
         labelTxt = lcsc;
-      }} else {{
+      }}
+      if (!matches.length) {{
         const qUpper = raw.toUpperCase();
         matches = IBOM_GROUPS.filter((g) => (g.parts || []).some((p) => String(p.designator || "").toUpperCase() === qUpper));
         if (matches.length) {{
@@ -2146,11 +2159,19 @@ def write_interactive_html_report(
         }}
         return false;
       }}
+      const first = matches[0];
+      const matchSet = new Set(matches.map((g) => g.group_id));
+      if (!getFilteredIbomGroups().some((g) => matchSet.has(g.group_id))) {{
+        ibomState.side = "all";
+        ibomState.search = "";
+        const srchInput = document.getElementById("ibom-search");
+        if (srchInput) srchInput.value = "";
+        document.querySelectorAll(".ibom-side-pill").forEach((b) => b.classList.toggle("active", b.dataset.ibomSide === "all"));
+      }}
       const hasTop = matches.some((g) => g.side !== "bottom");
       const hasBot = matches.some((g) => g.side === "bottom");
       if (hasTop && hasBot) setSideMode("split");
       else setSideMode(hasBot ? "bottom" : "top");
-      const first = matches[0];
       ibomState.selectedId = first.group_id;
       ibomState.lastHitDes = exactHitDes;
       renderIbomHighlights(matches);
@@ -2527,16 +2548,23 @@ def write_interactive_html_report(
     ALL_SIDES.forEach((s) => setupSvgInteractions(s, svgBySide[s]));
     renderPolarityArrows();
     applyLanguage("zh");
-    try {{
-      const urlParams = new URLSearchParams(window.location.search || "");
-      const reqTab = String(urlParams.get("tab") || "").trim().toLowerCase();
-      const reqHash = String(window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
-      if (reqTab === "ibom" || reqHash === "ibom") {{
-        setViewMode("ibom");
-      }} else if (reqTab === "group" || reqHash === "group") {{
-        setViewMode("group");
-      }}
-    }} catch (_tabErr) {{}}
+    const applyRouteTabFromUrl = () => {{
+      try {{
+        const urlParams = new URLSearchParams(window.location.search || "");
+        const reqTab = String(urlParams.get("tab") || "").trim().toLowerCase();
+        const reqHash = String(window.location.hash || "").replace(/^#/, "").trim().toLowerCase();
+        const target = reqHash || reqTab;
+        if (target === "ibom") {{
+          setViewMode("ibom");
+        }} else if (target === "group") {{
+          setViewMode("group");
+        }} else if (target === "findings" || target === "overlay" || target === "list") {{
+          setViewMode("list");
+        }}
+      }} catch (_tabErr) {{}}
+    }};
+    applyRouteTabFromUrl();
+    window.addEventListener("hashchange", applyRouteTabFromUrl);
     syncMarkerHighlights();
     syncLiveEnigBadge();
     window.addEventListener("focus", syncLiveEnigBadge);

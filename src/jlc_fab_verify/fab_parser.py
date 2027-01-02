@@ -32,41 +32,72 @@ GERBER_ADD_RE = re.compile(r"%ADD(\d+)([CROP]),([^%*]+)\*%?")
 GERBER_ADD_ANY_RE = re.compile(r"%ADD(\d+)([^,*\r\n]+?)(?:,([^%*]*))?\*%")
 GERBER_BLOCK_COORD_RE = re.compile(r"([GXYIJDM])([-+]?\d+(?:\.\d+)?|\d+)")
 
-EXCELLON_TOOL_RE = re.compile(r"^T0*(\d+)(?:[FS][\d.]+)*C([\d.]+)", re.IGNORECASE)
+EXCELLON_TOOL_RE = re.compile(r"^T0*(\d+)(?:[FSBHZ][\d.+-]+)*C([\d.]+)", re.IGNORECASE)
 EXCELLON_TOOL_SELECT_RE = re.compile(r"^T0*(\d+)(?:M.*)?$", re.IGNORECASE)
 EXCELLON_G85_RE = re.compile(
-    r"^(?:X([-+]?\d+(?:\.\d+)?))?(?:Y([-+]?\d+(?:\.\d+)?))?G85(?:X([-+]?\d+(?:\.\d+)?))?(?:Y([-+]?\d+(?:\.\d+)?))?",
+    r"^(?:X\s*([-+]?\d+(?:\.\d+)?))?\s*(?:Y\s*([-+]?\d+(?:\.\d+)?))?\s*G85\s*(?:X\s*([-+]?\d+(?:\.\d+)?))?\s*(?:Y\s*([-+]?\d+(?:\.\d+)?))?",
     re.IGNORECASE,
 )
-EXCELLON_HIT_RE = re.compile(r"^(?:X([-+]?\d+(?:\.\d+)?))?(?:Y([-+]?\d+(?:\.\d+)?))?$", re.IGNORECASE)
+EXCELLON_HIT_RE = re.compile(r"^(?:X\s*([-+]?\d+(?:\.\d+)?))?\s*(?:Y\s*([-+]?\d+(?:\.\d+)?))?$", re.IGNORECASE)
 
 DESIGNATOR_SPLIT_RE = re.compile(r"[,;，、\s]+")
 COORD_VALUE_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*(mm|mil|in|inch)?\s*$", re.IGNORECASE)
-_HEADER_UNIT_SUFFIX_RE = re.compile(r"\s*[\(（]\s*(?:mm|mil|in|inch|deg|°)\s*[\)）]\s*$", re.IGNORECASE)
+_HEADER_UNIT_SUFFIX_RE = re.compile(r"\s*[\(（\[]\s*(?:mm|mil|in|inch|deg|°|度)\s*[\)）\]]\s*$", re.IGNORECASE)
 _ROT_VALUE_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*(?:deg|°|度)?\s*$", re.IGNORECASE)
 
 HEADER_KEYWORDS = {
     "designator",
     "designators",
+    "ref",
     "位号",
     "mid x",
+    "mid y",
+    "midx",
+    "midy",
     "center-x",
+    "center-y",
+    "centerx",
+    "centery",
     "pos x",
+    "pos y",
+    "posx",
+    "posy",
     "中心x",
+    "中心y",
     "中心点x",
+    "中心点y",
+    "x坐标",
+    "y坐标",
     "footprint",
+    "package",
     "封装",
     "comment",
+    "value",
+    "值",
+    "参数",
+    "器件名称",
     "quantity",
+    "qty",
     "数量",
     "rotation",
+    "rot",
+    "angle",
     "旋转",
     "旋转角度",
     "角度",
     "layer",
+    "side",
+    "tb",
     "层",
+    "面",
+    "正反面",
     "supplier part",
+    "lcsc",
+    "lcsc part",
     "立创编号",
+    "商品编号",
+    "mpn",
+    "型号",
 }
 
 
@@ -1623,10 +1654,12 @@ def parse_excellon_drills(
     """Parse an Excellon drill file including T01 tool mapping and G85 slots."""
     text = path.read_text(encoding="utf-8", errors="replace")
     unit = "mm"
+    unit_explicit = False
     zero_mode = "T"
     int_digits, dec_digits = 4, 5
     has_file_format = False
     tools: dict[int, float] = {}
+    raw_tool_vals: dict[int, float] = {}
     current_tool: int | None = None
     cur_x = 0.0
     cur_y = 0.0
@@ -1644,8 +1677,19 @@ def parse_excellon_drills(
                 dec_digits = int(m_ff.group(2))
                 has_file_format = True
             continue
-        if upper.startswith("METRIC"):
+        # Strip inline semicolon comments on non-comment lines
+        if ";" in ln:
+            ln = ln.split(";", 1)[0].strip()
+            if not ln:
+                continue
+            upper = ln.upper()
+        if upper == "M30" or upper.startswith("M30 "):
+            break
+        if upper.startswith("METRIC") or re.match(r"^M71(?:\b|,|$)", upper):
             unit = "mm"
+            unit_explicit = True
+            if not has_file_format:
+                int_digits, dec_digits = 3, 3
             if "TZ" in upper:
                 zero_mode = "T"
             elif "LZ" in upper:
@@ -1654,8 +1698,10 @@ def parse_excellon_drills(
             if m_fmt:
                 int_digits = len(m_fmt.group(1))
                 dec_digits = len(m_fmt.group(2))
+                has_file_format = True
             continue
-        if upper.startswith("INCH"):
+        if upper.startswith("INCH") or re.match(r"^M72(?:\b|,|$)", upper):
+            prev_unit = unit
             unit = "inch"
             if not has_file_format:
                 int_digits, dec_digits = 2, 4
@@ -1667,14 +1713,19 @@ def parse_excellon_drills(
             if m_fmt:
                 int_digits = len(m_fmt.group(1))
                 dec_digits = len(m_fmt.group(2))
+                has_file_format = True
+            if not unit_explicit and prev_unit != "inch" and raw_tool_vals:
+                for tk, tv in raw_tool_vals.items():
+                    tools[tk] = round(tv * 25.4, 5)
+            unit_explicit = True
             continue
 
         m_tool = EXCELLON_TOOL_RE.match(ln)
         if m_tool:
             t_num = int(m_tool.group(1))
-            dia = float(m_tool.group(2))
-            if unit == "inch":
-                dia *= 25.4
+            raw_dia = float(m_tool.group(2))
+            raw_tool_vals[t_num] = raw_dia
+            dia = raw_dia * 25.4 if unit == "inch" else raw_dia
             tools[t_num] = round(dia, 5)
             continue
 
@@ -1683,9 +1734,18 @@ def parse_excellon_drills(
             current_tool = int(m_sel.group(1))
             continue
 
+        # Support combined tool/mode prefix on coordinate lines (e.g. T01X10Y20, G05X10Y20)
+        hit_upper = upper
+        m_inline_tool = re.match(r"^T0*(\d+)\s*(?=[XYG])", hit_upper)
+        if m_inline_tool:
+            current_tool = int(m_inline_tool.group(1))
+            hit_upper = hit_upper[m_inline_tool.end() :].strip()
+        if hit_upper.startswith("G05") and len(hit_upper) > 3 and hit_upper[3] in "XY ":
+            hit_upper = hit_upper[3:].strip()
+
         dia = tools.get(current_tool or -1, 0.0)
-        if "G85" in upper:
-            m_g85 = EXCELLON_G85_RE.match(upper)
+        if "G85" in hit_upper:
+            m_g85 = EXCELLON_G85_RE.match(hit_upper)
             if m_g85:
                 sx = (
                     _parse_excellon_coord(m_g85.group(1), unit=unit, zero_mode=zero_mode, dec_digits=dec_digits, int_digits=int_digits)
@@ -1726,8 +1786,8 @@ def parse_excellon_drills(
                 )
             continue
 
-        if upper.startswith("X") or upper.startswith("Y"):
-            m_xy = EXCELLON_HIT_RE.match(upper)
+        if hit_upper.startswith("X") or hit_upper.startswith("Y"):
+            m_xy = EXCELLON_HIT_RE.match(hit_upper)
             if m_xy:
                 if m_xy.group(1) is not None:
                     cur_x = _parse_excellon_coord(
@@ -1752,12 +1812,19 @@ def parse_excellon_drills(
     return unit, holes
 
 
+def _norm_header_cell(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    if not txt:
+        return ""
+    return _HEADER_UNIT_SUFFIX_RE.sub("", txt).strip().lower()
+
+
 def _find_header_row_idx(preview_rows: list[tuple[Any, ...]]) -> int:
     best_single = -1
     first_non_empty = 0
     found_non_empty = False
     for idx, row in enumerate(preview_rows[:20]):
-        cells = [str(c).strip().lower() for c in (row or ()) if c is not None and str(c).strip() != ""]
+        cells = [_norm_header_cell(c) for c in (row or ()) if c is not None and str(c).strip() != ""]
         if not cells:
             continue
         if not found_non_empty:
@@ -1843,7 +1910,7 @@ def _read_table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     for ln in non_empty_lines[:20]:
         for cand_delim in ("\t", ",", ";"):
             try:
-                cells = [c.strip().lower() for c in next(csv.reader([ln], delimiter=cand_delim), []) if c.strip()]
+                cells = [_norm_header_cell(c) for c in next(csv.reader([ln], delimiter=cand_delim), []) if c.strip()]
             except csv.Error:
                 continue
             score = sum(1 for cell in cells if cell in HEADER_KEYWORDS)
@@ -1896,14 +1963,21 @@ def _pick_col(headers: list[str], candidates: tuple[str, ...]) -> str | None:
     return None
 
 
-def _parse_coord_mm(raw: str | None) -> float | None:
+def _header_coord_unit(col_name: str | None) -> str:
+    if not col_name:
+        return "mm"
+    m = re.search(r"[\(\[（【]\s*(mm|mil|in|inch)\s*[\)\]）】]", str(col_name), re.IGNORECASE)
+    return m.group(1).lower() if m else "mm"
+
+
+def _parse_coord_mm(raw: str | None, *, default_unit: str = "mm") -> float | None:
     if raw is None or not str(raw).strip():
         return None
     m = COORD_VALUE_RE.match(str(raw))
     if not m:
         return None
     val = float(m.group(1))
-    unit = (m.group(2) or "mm").lower()
+    unit = (m.group(2) or default_unit or "mm").lower()
     if unit == "mil":
         val *= 0.0254
     elif unit in {"in", "inch"}:
@@ -1913,7 +1987,13 @@ def _parse_coord_mm(raw: str | None) -> float | None:
 
 def _normalize_side(raw: str | None) -> str:
     val = (raw or "t").strip().lower()
-    if val in {"b", "bot", "bottom", "bottomlayer", "反面", "底层"} or "bot" in val:
+    if (
+        val in {"b", "bot", "bottom", "bottomlayer", "back", "b.cu", "b_cu", "2", "反面", "底层", "底面", "背面", "底部", "下层"}
+        or "bot" in val
+        or "底" in val
+        or "背" in val
+        or "反面" in val
+    ):
         return "bottom"
     return "top"
 
@@ -1966,12 +2046,12 @@ def _parse_bom_file(path: Path) -> list[BomRow]:
 
 def _parse_cpl_file(path: Path) -> list[CplRow]:
     headers, rows = _read_table_rows(path)
-    des_col = _pick_col(headers, ("designator", "位号"))
+    des_col = _pick_col(headers, ("designator", "ref", "位号"))
     if not des_col:
         return []
     fp_col = _pick_col(headers, ("footprint", "package", "封装"))
-    mid_x_col = _pick_col(headers, ("mid x", "center-x", "pos x", "x", "中心x", "中心点x", "x坐标"))
-    mid_y_col = _pick_col(headers, ("mid y", "center-y", "pos y", "y", "中心y", "中心点y", "y坐标"))
+    mid_x_col = _pick_col(headers, ("mid x", "midx", "center-x", "centerx", "pos x", "posx", "x", "中心x", "中心点x", "x坐标"))
+    mid_y_col = _pick_col(headers, ("mid y", "midy", "center-y", "centery", "pos y", "posy", "y", "中心y", "中心点y", "y坐标"))
     ref_x_col = _pick_col(headers, ("ref x",))
     ref_y_col = _pick_col(headers, ("ref y",))
     pad_x_col = _pick_col(headers, ("pad x",))
@@ -1980,13 +2060,20 @@ def _parse_cpl_file(path: Path) -> list[CplRow]:
     rot_col = _pick_col(headers, ("rotation", "rot", "angle", "旋转", "角度", "旋转角度"))
     smd_col = _pick_col(headers, ("smd",))
 
+    mid_x_unit = _header_coord_unit(mid_x_col)
+    mid_y_unit = _header_coord_unit(mid_y_col)
+    ref_x_unit = _header_coord_unit(ref_x_col)
+    ref_y_unit = _header_coord_unit(ref_y_col)
+    pad_x_unit = _header_coord_unit(pad_x_col)
+    pad_y_unit = _header_coord_unit(pad_y_col)
+
     out: list[CplRow] = []
     for row in rows:
         des = row.get(des_col, "").strip()
         if not des:
             continue
-        mx = _parse_coord_mm(row.get(mid_x_col) if mid_x_col else None)
-        my = _parse_coord_mm(row.get(mid_y_col) if mid_y_col else None)
+        mx = _parse_coord_mm(row.get(mid_x_col) if mid_x_col else None, default_unit=mid_x_unit)
+        my = _parse_coord_mm(row.get(mid_y_col) if mid_y_col else None, default_unit=mid_y_unit)
         if mx is None or my is None:
             continue
         rot = 0.0
@@ -2009,10 +2096,10 @@ def _parse_cpl_file(path: Path) -> list[CplRow]:
                 footprint=row.get(fp_col, "") if fp_col else "",
                 mid_x_mm=mx,
                 mid_y_mm=my,
-                ref_x_mm=_parse_coord_mm(row.get(ref_x_col) if ref_x_col else None),
-                ref_y_mm=_parse_coord_mm(row.get(ref_y_col) if ref_y_col else None),
-                pad_x_mm=_parse_coord_mm(row.get(pad_x_col) if pad_x_col else None),
-                pad_y_mm=_parse_coord_mm(row.get(pad_y_col) if pad_y_col else None),
+                ref_x_mm=_parse_coord_mm(row.get(ref_x_col) if ref_x_col else None, default_unit=ref_x_unit),
+                ref_y_mm=_parse_coord_mm(row.get(ref_y_col) if ref_y_col else None, default_unit=ref_y_unit),
+                pad_x_mm=_parse_coord_mm(row.get(pad_x_col) if pad_x_col else None, default_unit=pad_x_unit),
+                pad_y_mm=_parse_coord_mm(row.get(pad_y_col) if pad_y_col else None, default_unit=pad_y_unit),
                 side=_normalize_side(row.get(side_col) if side_col else None),
                 rotation_deg=rot,
                 is_smd=is_smd,

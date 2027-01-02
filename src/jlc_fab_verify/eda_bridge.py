@@ -77,10 +77,19 @@ MAX_RETAINED_TEMP_DIRS = 3
 _VERIFY_EXEC_LOCK = threading.Lock()
 
 _LOOPBACK_HOSTS = {"127.0.0.1", "localhost"}
-_ALLOWED_ORIGIN_RE = re.compile(
-    r"^(?:http://(127\.0\.0\.1|localhost)|https://([a-z0-9-]+\.)?(lceda\.cn|easyeda\.com))(:\d{1,5})?$",
+_LOOPBACK_ORIGIN_RE = re.compile(
+    r"^http://(127\.0\.0\.1|localhost)(:\d{1,5})?$",
     re.IGNORECASE,
 )
+_EDITOR_ORIGIN_RE = re.compile(
+    r"^https://(pro\.lceda\.cn|pro\.easyeda\.com)(:\d{1,5})?$",
+    re.IGNORECASE,
+)
+_ALLOWED_ORIGIN_RE = re.compile(
+    r"^(?:http://(127\.0\.0\.1|localhost)|https://(pro\.lceda\.cn|pro\.easyeda\.com))(:\d{1,5})?$",
+    re.IGNORECASE,
+)
+_LOOPBACK_ONLY_ROUTE_PREFIXES = ("/autostart", "/mcp", "/remote/", "/push-report")
 _FIXED_ZIP_TIME = (2026, 12, 10, 0, 0, 0)
 _SAFE_CROP_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
 _SAFE_LIVE_EXTS = {".zip", ".xlsx", ".csv", ".tsv", ".txt"}
@@ -128,10 +137,18 @@ def _validate_loopback_host(host: str) -> str:
 
 
 def _allowed_cors_origin(origin: str | None, *, route: str | None = None) -> str | None:
-    del route  # Policy is uniform across all routes; Origin: null is never permitted.
+    """Route-scoped CORS: privileged local endpoints accept loopback only; editor endpoints accept pro.lceda.cn/pro.easyeda.com."""
     if not origin or origin == "null":
         return None
-    if _ALLOWED_ORIGIN_RE.match(origin):
+    if _LOOPBACK_ORIGIN_RE.match(origin):
+        return origin
+    route_str = str(route or "").strip()
+    if route_str and any(
+        route_str == pfx or (pfx.endswith("/") and route_str.startswith(pfx))
+        for pfx in _LOOPBACK_ONLY_ROUTE_PREFIXES
+    ):
+        return None
+    if _EDITOR_ORIGIN_RE.match(origin):
         return origin
     return None
 
@@ -1201,11 +1218,16 @@ def _is_extension_connected(bridge_state: dict[str, Any]) -> bool:
     return last_ts > 0.0 and (time.monotonic() - last_ts) <= EXTENSION_ACTIVE_TTL_SEC
 
 
-def _mark_eda_seen(bridge_state: dict[str, Any]) -> None:
+def _mark_eda_seen(bridge_state: dict[str, Any], *, refresh_poll: bool = False) -> None:
     """Record that an EasyEDA Pro extension request reached this bridge instance."""
     cond: threading.Condition = bridge_state["cond"]
     with cond:
-        bridge_state["last_eda_request_ts"] = time.monotonic()
+        now_ts = time.monotonic()
+        bridge_state["last_eda_request_ts"] = now_ts
+        # Only keepalive a currently-active /events session (e.g. during >20s /verify-live); never resurrect dead sessions
+        prev_poll_ts = float(bridge_state.get("last_extension_poll_ts") or 0.0)
+        if refresh_poll and prev_poll_ts > 0.0 and (now_ts - prev_poll_ts) <= EXTENSION_ACTIVE_TTL_SEC * 2.0:
+            bridge_state["last_extension_poll_ts"] = now_ts
 
 
 def _publish_event(
@@ -1849,11 +1871,18 @@ def _execute_bridge_verification(
         active_rep = Path(bridge_state["report_dir"]).resolve() if bridge_state.get("report_dir") else None
         dirs_by_rev: dict[int, str] = bridge_state.setdefault("report_dirs_by_rev", {})
         while len(temp_dirs) > MAX_RETAINED_TEMP_DIRS:
-            cand = temp_dirs[0]
-            cand_root = Path(cand.name).resolve()
-            if active_rep is not None and (active_rep == cand_root or cand_root in active_rep.parents):
+            evict_idx: int | None = None
+            for idx_td, cand in enumerate(temp_dirs):
+                cand_root = Path(cand.name).resolve()
+                if active_rep is not None and (active_rep == cand_root or cand_root in active_rep.parents):
+                    continue
+                evict_idx = idx_td
                 break
-            evicted.append(temp_dirs.pop(0))
+            if evict_idx is None:
+                break
+            cand = temp_dirs.pop(evict_idx)
+            cand_root = Path(cand.name).resolve()
+            evicted.append(cand)
             for old_rev in [
                 rk
                 for rk, rp in list(dirs_by_rev.items())
@@ -3162,6 +3191,8 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         return False
 
     def do_OPTIONS(self) -> None:  # noqa: N802
+        if not self._check_loopback_host():
+            return
         self.send_response(HTTPStatus.NO_CONTENT)
         self._send_cors_headers()
         self.send_header("Content-Length", "0")
@@ -3197,7 +3228,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             )
             return
         if self.headers.get("X-JLC-Fab-Verify") == "1":
-            _mark_eda_seen(self.bridge_state)
+            _mark_eda_seen(self.bridge_state, refresh_poll=(route != "/health"))
         client: EasyEDABridgeClient = self.bridge_state["client"]
         with self.bridge_state["cond"]:
             payload: dict[str, Any] | None = self.bridge_state.get("payload")
@@ -3431,7 +3462,13 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             "/variants",
             "/events/ack",
         }:
-            _mark_eda_seen(self.bridge_state)
+            _mark_eda_seen(
+                self.bridge_state,
+                refresh_poll=(
+                    self.headers.get("X-JLC-Fab-Verify") == "1"
+                    or route in {"/verify-live", "/events/ack"}
+                ),
+            )
         client: EasyEDABridgeClient = self.bridge_state["client"]
         with self.bridge_state["cond"]:
             payload: dict[str, Any] | None = self.bridge_state.get("payload")
@@ -3650,11 +3687,12 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 cur_rep_dir = self.bridge_state.get("report_dir")
                 cur_rev = int(self.bridge_state.get("report_rev") or 0)
             ack_rep_dir = ack.get("report_dir")
-            if cur_payload is None or (
+            stale_rev = (
                 cur_rev <= pre_rev
                 and "report_dir" in ack
                 and (not ack_rep_dir or str(ack_rep_dir) != str(cur_rep_dir or ""))
-            ):
+            )
+            if cur_payload is None or stale_rev:
                 self._send_json(
                     HTTPStatus.OK,
                     {
@@ -4316,6 +4354,7 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 )
                 return
 
+            _mark_eda_seen(self.bridge_state, refresh_poll=True)
             seq = _publish_event(
                 self.bridge_state,
                 "report_updated",

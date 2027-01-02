@@ -33,7 +33,12 @@ from jlc_fab_verify.exit_codes import (  # noqa: E402
 )
 from jlc_fab_verify.fab_parser import load_fabrication_package  # noqa: E402
 from jlc_fab_verify.runner import get_peak_working_set_mb, run_verification  # noqa: E402
-from jlc_fab_verify.safety import assert_output_dir_isolated, compute_path_sha256  # noqa: E402
+from jlc_fab_verify.safety import (  # noqa: E402
+    EVIDENCE_MANIFEST_NAME,
+    assert_output_dir_isolated,
+    compute_path_sha256,
+    write_evidence_manifest,
+)
 from jlc_fab_verify.truth_extractor import extract_design_truth  # noqa: E402
 
 EXAMPLES_DIR = ROOT_DIR / "examples"
@@ -76,15 +81,74 @@ def _load_fab_index(out_dir: Path) -> dict[str, Any]:
     return json.loads(fab_path.read_text(encoding="utf-8"))
 
 
-def _sanitize_repo_paths(text: str) -> str:
-    """Replace absolute local repository root paths with '<repo>' in report outputs."""
+def _sanitize_repo_paths(text: str, extra_roots: tuple[tuple[Path, str], ...] = ()) -> str:
+    """Replace absolute local repository/output root paths with portable tokens in showcase outputs."""
     if not text:
         return text
     out = text
-    for variant in {str(ROOT_DIR), ROOT_DIR.as_posix()}:
-        if variant:
-            out = re.sub(re.escape(variant), "<repo>", out, flags=re.IGNORECASE)
+    roots: list[tuple[Path, str]] = [*extra_roots, (ROOT_DIR, "<repo>")]
+    # Replace longer paths first so nested out_dir under ROOT_DIR is matched cleanly
+    roots.sort(key=lambda item: len(str(item[0])), reverse=True)
+    for root_path, token in roots:
+        resolved = root_path.resolve()
+        for variant in {str(root_path), root_path.as_posix(), str(resolved), resolved.as_posix()}:
+            if variant:
+                out = re.sub(re.escape(variant), token, out, flags=re.IGNORECASE)
     return out
+
+
+def _sanitize_json_obj(obj: Any, extra_roots: tuple[tuple[Path, str], ...]) -> Any:
+    if isinstance(obj, str):
+        return _sanitize_repo_paths(obj, extra_roots=extra_roots)
+    if isinstance(obj, list):
+        return [_sanitize_json_obj(item, extra_roots) for item in obj]
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_obj(v, extra_roots) for k, v in obj.items()}
+    return obj
+
+
+def _sanitize_and_reseal_pack(sc_dir: Path, out_root: Path) -> None:
+    """Sanitize absolute local/CI paths inside showcase report files and re-seal evidence_manifest.json."""
+    extra_roots = ((out_root, "<showcase>"),)
+    for fname in ("agent_report.json", "design_truth.json", "fab_package_index.json", "fab_diff.json"):
+        fp = sc_dir / fname
+        if fp.is_file():
+            try:
+                data = json.loads(fp.read_text(encoding="utf-8"))
+                cleaned = _sanitize_json_obj(data, extra_roots)
+                fp.write_text(json.dumps(cleaned, ensure_ascii=False, indent=2), encoding="utf-8")
+            except (OSError, json.JSONDecodeError):
+                pass
+    for fname in ("agent_summary.md", "report.md", "fab_diff.md"):
+        fp = sc_dir / fname
+        if fp.is_file():
+            try:
+                txt = fp.read_text(encoding="utf-8")
+                fp.write_text(_sanitize_repo_paths(txt, extra_roots=extra_roots), encoding="utf-8")
+            except OSError:
+                pass
+    manifest_p = sc_dir / EVIDENCE_MANIFEST_NAME
+    if manifest_p.is_file():
+        try:
+            prev = json.loads(manifest_p.read_text(encoding="utf-8"))
+            if isinstance(prev, dict):
+                prev_inputs = prev.get("inputs") if isinstance(prev.get("inputs"), dict) else {}
+                extra_in = {
+                    k: str(v)
+                    for k, v in prev_inputs.items()
+                    if k not in {"project_sha256", "package_sha256"}
+                }
+                write_evidence_manifest(
+                    sc_dir,
+                    tool_version=str(prev.get("tool_version") or __version__),
+                    verdict=str(prev.get("verdict") or "PASS"),
+                    variant=str(prev.get("variant") or "default"),
+                    project_sha256=str(prev_inputs.get("project_sha256") or ""),
+                    package_sha256=str(prev_inputs.get("package_sha256") or ""),
+                    extra_inputs=extra_in or None,
+                )
+        except (OSError, json.JSONDecodeError):
+            pass
 
 
 def _extract_root_cause_codes(agent_payload: dict[str, Any], vf_payload: dict[str, Any]) -> list[str]:
@@ -812,6 +876,17 @@ def run_demo_showcase(out_dir: Path) -> dict[str, Any]:
             },
         )
     )
+
+    # Sanitize local/CI absolute paths in all scenario outputs and re-seal evidence manifests
+    for sc_dir in (
+        out_path / "01_board_b_clean",
+        out_path / "02_board_b_compound_defects",
+        out_path / "03_board_c_variant_lite_leak",
+        out_path / "04_board_a_2layer_natural_open",
+        out_path / "05_guardrails_scale_1pct",
+    ):
+        if sc_dir.is_dir():
+            _sanitize_and_reseal_pack(sc_dir, out_path)
 
     # Verify source projects & archives remained 100% unmodified
     after_hashes = _snapshot_hashes(board_inputs)

@@ -4,7 +4,7 @@
 
 ## 1. 项目定位与当前版本
 
-- **项目名称**：`jlc-fab-verify`（嘉立创 EDA 专业版扩展名：**FabVerify 制造验证助手**，`v0.7.1`）
+- **项目名称**：`jlc-fab-verify`（嘉立创 EDA 专业版扩展名：**FabVerify 制造验证助手**，`v0.7.2`）
 - **核心作用**：以 `.eprj3` 源工程（`.epcb2` / `.esch2` / `.evar`）为设计意图真值，对导出的制造包（Gerber RS-274X + Excellon 钻孔 + 阻焊/钢网 + BOM `.xlsx`/`.csv` + UTF-16 CPL）做**纯只读、零 GUI 依赖、100% 确定性**跨源一致性核验，在打板与 SMT 下单前拦截漏层、混包、漏开窗、DNP 漏网、旋偏、`G85` 槽孔错配与铜皮物理断短路。
 - **官方入口**：
   - 在线交互展台（免安装直接体验）：https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/
@@ -130,7 +130,7 @@ jlc-verify \
 ### 可用 MCP 能力
 
 - **9 个精炼正交只读工具**（同时支持免 Python `POST http://127.0.0.1:49635/mcp` 与 Stdio `jlc-verify-mcp`）：
-  - `diff_fab_revisions`：只读对比两版制造包，生成 1-bit 像素级红/绿/灰铜皮差异图、`fab_diff.md` 与 `diff_report.html` 结构化 ECO 报告（CLI：`jlc-verify diff --before v1.zip --after v2.zip --out ./out`）。
+  - `diff_fab_revisions`：只读对比两版制造包，生成 1-bit 像素级红/绿/灰铜皮差异图（叠加/卷帘/闪烁三模式）、`fab_diff.md` 与 `diff_report.html` 结构化 ECO 报告，支持 `ignore_risk_codes` 审计留痕豁免（CLI：`jlc-verify diff --before v1.zip --after v2.zip --out ./out [--ignore-risk CODE] [--fail-on-risk]`；另支持 `jlc-verify verify-pack <report_dir>` 离线校验 SHA-256 签核证据包与 `jlc-verify watch` 导出目录自动复验）。
   - `verify_open_pcb_in_easyeda`：一句话遥控已连接的嘉立创 EDA `.eext` 导出当前 PCB 并执行全量 7 维核验 + 省钱排雷，返回分组根因与 `report.html` / `ibom_url`。
   - `control_easyeda_view`：纯只读视图遥控——查连接状态（`status`）、在画布高亮任意位号/网络/坐标（`highlight`）、打开面板（`open_panel`）、打开叠图或手焊助手（`open_report`, `view="ibom"`）、清除标记（`clear`）。
   - `inspect_project_variants`：读取板卡基础信息与 `.evar` 装配变体 / DNP 列表。

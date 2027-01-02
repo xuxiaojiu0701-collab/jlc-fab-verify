@@ -37,12 +37,63 @@ PROMPT_REVERIFY = (
     "我修完重新导出后，再用 compare_verification_runs 对比确认 RESOLVED 且 0 新增回归。"
 )
 
+SNIPPET_MCP_HTTP = """{
+  "mcpServers": {
+    "jlc-fab-verify": {
+      "url": "http://127.0.0.1:49635/mcp"
+    }
+  }
+}"""
+
+SNIPPET_GH_ACTION = """permissions:
+  contents: read
+  pull-requests: write
+
+steps:
+  - uses: actions/checkout@v7
+  - uses: xuxiaojiu0701-collab/jlc-fab-verify@v0.7.2
+    with:
+      project: ./hardware/project
+      package: ./hardware/fab.zip
+      before-package: ./hardware/prev_fab.zip"""
+
 _SCENARIO_LABELS: dict[str, tuple[str, str]] = {
     "01_board_b_clean": ("Board-B · 4L 干净基线", "PASS · 0 偏差"),
     "02_board_b_compound_defects": ("Board-B · 复合致命缺陷", "短路 + 缺孔 + 旋偏"),
     "03_board_c_variant_lite_leak": ("Board-C · 变体 DNP 漏网", "lite 变体拦截 C1/R1/R2"),
     "04_board_a_2layer_natural_open": ("Board-A · 2L 天然断路", "捕获 GND / VCC 未连完"),
 }
+
+
+def _build_revision_diff_demo(out_dir: Path) -> dict[str, Any] | None:
+    """Build live 1-bit pixel copper diff + ECO HTML demo for Board-B clean vs mutated."""
+    showcase_dir = out_dir / "showcase"
+    before_zip = ROOT_DIR / "examples" / "board_b_4layer" / "fab_clean.zip"
+    after_zip = showcase_dir / "_mutated_packages" / "board_b_compound_defects.zip"
+    if not before_zip.is_file() or not after_zip.is_file():
+        return None
+    src_dir = str(ROOT_DIR / "src")
+    if src_dir not in sys.path:
+        sys.path.insert(0, src_dir)
+    from jlc_fab_verify.fab_diff import diff_fabrication_packages
+
+    diff_dir = showcase_dir / "06_board_b_revision_diff"
+    if diff_dir.exists():
+        shutil.rmtree(diff_dir)
+    res = diff_fabrication_packages(before_zip, after_zip, diff_dir)
+    # Sanitize absolute local/CI paths inside published diff artifacts and re-seal manifest
+    scripts_dir = str(ROOT_DIR / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import run_demo_showcase as rds
+
+    rds._sanitize_and_reseal_pack(diff_dir, showcase_dir)
+    return {
+        "report_html_rel": "06_board_b_revision_diff/diff_report.html",
+        "risk_count": len(res.get("risk_flags") or []),
+        "layer_count": len(res.get("layer_diffs") or []),
+        "runtime_ms": float(res.get("runtime_ms") or 0.0),
+    }
 
 
 def _build_showcase_data(out_dir: Path) -> dict[str, Any]:
@@ -76,6 +127,7 @@ def _copy_assets(out_dir: Path) -> None:
         (ROOT_DIR / "docs" / "assets" / "board_b_clean_overlay.png", assets_dir / "board_b_clean_overlay.png"),
         (ROOT_DIR / "docs" / "assets" / "board_b_defect_overlay.png", assets_dir / "board_b_defect_overlay.png"),
         (ROOT_DIR / "docs" / "assets" / "board_b_defect_crop.png", assets_dir / "board_b_defect_crop.png"),
+        (ROOT_DIR / "docs" / "assets" / "demo_ibom_workbench.png", assets_dir / "demo_ibom_workbench.png"),
     ]
     for src, dst in copies:
         if not src.is_file():
@@ -83,12 +135,11 @@ def _copy_assets(out_dir: Path) -> None:
         shutil.copy2(src, dst)
 
 
-def _render_index_html(manifest: dict[str, Any]) -> str:
-    version = html.escape(str(manifest.get("tool_version") or "0.7.1"))
+def _render_index_html(manifest: dict[str, Any], diff_demo: dict[str, Any] | None = None) -> str:
+    version = html.escape(str(manifest.get("tool_version") or "0.7.2"))
     scenarios = list(manifest.get("scenarios") or [])
     tabs_html: list[str] = []
     default_report_url = "showcase/index.html"
-    default_title = "5 场景总控台"
     default_note = "所有场景均由只读引擎基于仓库内真实开源工程实时生成。"
     interactive_items: list[dict[str, str]] = []
 
@@ -116,10 +167,37 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
                 "note": note_txt,
             }
         )
+        if sid == "01_board_b_clean":
+            interactive_items.append(
+                {
+                    "id": "01b_board_b_ibom",
+                    "url": f"{report_url}?tab=ibom",
+                    "title": "Board-B · 手焊助手 iBOM",
+                    "sub": "料袋扫码 / 反查 / Pin-1 / 1:1 打印",
+                    "badge": "交互焊接",
+                    "badge_cls": "pill-pass",
+                    "note": "Board-B · 标杆级交互手焊助手 iBOM（支持立创 Cxxxx 扫码、画布反向点选、Pin-1 箭头与 1:1 焊盘打印）",
+                }
+            )
+        if sid == "02_board_b_compound_defects" and isinstance(diff_demo, dict) and diff_demo.get("report_html_rel"):
+            d_rel = str(diff_demo["report_html_rel"])
+            d_risks = int(diff_demo.get("risk_count") or 0)
+            d_layers = int(diff_demo.get("layer_count") or 0)
+            d_ms = float(diff_demo.get("runtime_ms") or 0.0)
+            interactive_items.append(
+                {
+                    "id": "06_board_b_revision_diff",
+                    "url": f"showcase/{d_rel}",
+                    "title": "Board-B · 像素铜皮 Diff",
+                    "sub": "红删 / 绿增 / 灰保留 + 结构化 ECO",
+                    "badge": f"{d_layers} 层 · {d_risks} 风险",
+                    "badge_cls": "pill-fail" if d_risks > 0 else "pill-pass",
+                    "note": f"Board-B 改版 1-bit 像素级铜皮 Diff & ECO（{d_layers} 铜层 · 检出 {d_risks} 项风险 · 耗时 {d_ms:.0f}ms · 支持滚轮缩放拖拽）",
+                }
+            )
 
     if interactive_items:
         default_report_url = interactive_items[0]["url"]
-        default_title = interactive_items[0]["title"]
         default_note = interactive_items[0]["note"]
         for idx, item in enumerate(interactive_items):
             active_cls = " active" if idx == 0 else ""
@@ -253,7 +331,7 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
     .sec-head h2 {{ margin: 0; font-size: 22px; }}
     .sec-head p {{ margin: 4px 0 0; color: var(--muted); font-size: 14px; }}
     .scenario-tabs {{
-      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px;
+      display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px;
       margin-bottom: 12px;
     }}
     .scenario-tab {{
@@ -288,7 +366,7 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
     .frame-actions {{ display: flex; gap: 8px; flex-wrap: wrap; }}
     .btn-sm {{ padding: 6px 11px; font-size: 12.5px; border-radius: 8px; }}
     iframe#demo-frame {{ display: block; width: 100%; height: 680px; border: 0; background: #0f141d; }}
-    .proof-grid {{ display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }}
+    .proof-grid {{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }}
     .proof-card {{
       background: var(--card); border: 1px solid var(--line-soft); border-radius: var(--radius);
       overflow: hidden;
@@ -448,17 +526,40 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
             <span>自动生成 5 um/px 局部证据图与中文修复指引，直定位号与坐标。</span>
           </figcaption>
         </figure>
+        <figure class="proof-card" style="margin:0;">
+          <img src="assets/demo_ibom_workbench.png" alt="标杆级交互手焊助手 iBOM 实机界面" />
+          <figcaption class="proof-cap">
+            <strong>交互手焊助手 iBOM（扫码 / 反查 / Pin-1 / 1:1 打印）</strong>
+            <span>支持立创料袋 Cxxxx 扫码全板高亮、画布反向点选、极性箭头与 1:1 真实焊盘打印核对。</span>
+          </figcaption>
+        </figure>
       </div>
     </section>
 
     <section id="ai-prompt">
       <div class="sec-head">
         <div>
-          <h2>🤖 复制这段话发给你的 AI，自动安装与使用</h2>
-          <p>仓库已内置 <a href="{REPO_URL}/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>、SKILL.md 与原生 MCP Server（<code>jlc-verify-mcp</code>）。</p>
+          <h2>🤖 复制配置或指令发给你的 AI，自动安装与遥控</h2>
+          <p>仓库已内置 <a href="{REPO_URL}/blob/main/AGENTS.md" target="_blank" rel="noopener">AGENTS.md</a>、SKILL.md、免 Python <code>POST http://127.0.0.1:49635/mcp</code> 与 Stdio <code>jlc-verify-mcp</code>（统一 9 个只读工具）以及可复用 <code>action.yml</code>。</p>
         </div>
       </div>
       <div class="ai-grid">
+        <div class="card">
+          <div class="card-head">
+            <h3>一行 URL 接入 AI 遥控（免 Python /mcp）</h3>
+            <button type="button" class="btn btn-sm copy-btn" data-target="snippet-mcp-http">复制 JSON</button>
+          </div>
+          <pre id="snippet-mcp-http" class="prompt">{html.escape(SNIPPET_MCP_HTTP)}</pre>
+        </div>
+        <div class="card">
+          <div class="card-head">
+            <h3>硬件仓库 PR 自动审板 + Diff（action.yml）</h3>
+            <button type="button" class="btn btn-sm copy-btn" data-target="snippet-gh-action">复制 YAML</button>
+          </div>
+          <pre id="snippet-gh-action" class="prompt">{html.escape(SNIPPET_GH_ACTION)}</pre>
+        </div>
+      </div>
+      <div class="ai-grid" style="margin-top:14px;">
         <div class="card">
           <div class="card-head">
             <h3>有 AI 编程助手（自动装 CLI + MCP）</h3>
@@ -584,13 +685,15 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
 def build_site(out_dir: Path) -> dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = _build_showcase_data(out_dir)
+    diff_demo = _build_revision_diff_demo(out_dir)
     _copy_assets(out_dir)
-    index_html = _render_index_html(manifest)
+    index_html = _render_index_html(manifest, diff_demo=diff_demo)
     (out_dir / "index.html").write_text(index_html, encoding="utf-8")
     (out_dir / ".nojekyll").write_text("", encoding="utf-8")
     return {
         "out_dir": str(out_dir),
         "scenarios": len(manifest.get("scenarios") or []),
+        "has_diff_demo": bool(diff_demo),
         "index_bytes": (out_dir / "index.html").stat().st_size,
         "inputs_unchanged": bool(manifest.get("all_inputs_unchanged", False)),
         "all_passed": bool(manifest.get("all_passed", False)),

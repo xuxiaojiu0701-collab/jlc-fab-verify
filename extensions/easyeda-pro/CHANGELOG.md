@@ -2,6 +2,14 @@
 
 本文件记录 **FabVerify 制造验证助手**（`fab-verify-inspector`）嘉立创 EDA 专业版扩展的主要版本更新。
 
+## [0.7.2] - 2027-01-02
+
+### 全仓双轮深度审计加固 + 4 项高价值工程升级
+- **面板内置绿/黄/灰「免费打样核查条」**：嘉立创 EDA 面板与「⚡ 免 .exe 极速体检」现已直接渲染与 `report.html` / PR 评论一致的绿/黄/灰核查条；同时修复 `Number(null)===0` 引起的圆弧/板框外接矩形偏移、真实 `.epcb2` 封装 UUID 嵌入检测及 SMD 接插件误判。
+- **3 模式像素级铜皮 Diff（叠加 / 卷帘 / 闪烁）与留痕豁免**：`diff_report.html` 新增卷帘滑块（Swipe）与闪烁对比（Blink）模式、以鼠标为中心的滚轮缩放与自适应图例；修复 PNG 上下倒置并新增 `--ignore-risk` / `ignore_risk_codes` 审计留痕豁免与 `--fail-on-risk` 门禁。
+- **签核证据包独立验真 & 导出目录 Watch 模式**：所有核验与 Diff 报告自动产出覆盖全文件的 SHA-256 `evidence_manifest.json`（支持 `jlc-verify verify-pack` 离线防篡改验真）；新增 `jlc-verify watch` 只读导出目录自动复验。
+- **底层解析与安全加固**：修复 Excellon `METRIC,LZ,0000.00000` 遇 `M71` 缩放错乱、`100/1W` 斜杠功率误解析、`0.0` 坐标焊盘偏移、路由级 CORS / `OPTIONS` Host 防护、`?tab=findings` 视图切换及 `report.html` 扫码 JSON 兼容。
+
 ## [0.7.1] - 2027-01-02
 
 ### 文档与扩展广场详情升级（6 大王牌亮点 + 实机图同步）

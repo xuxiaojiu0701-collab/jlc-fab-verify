@@ -1,18 +1,19 @@
 # MCP Server & Zero-Python AI Remote Control Guide
 
-`jlc-fab-verify` ships with **two zero-external-dependency MCP transports** exposing the exact same **8 compact, orthogonal, strictly read-only tools**:
+`jlc-fab-verify` ships with **two zero-external-dependency MCP transports** exposing the exact same **9 compact, orthogonal, strictly read-only tools**:
 
 1. **Zero-Python Streamable HTTP (`POST http://127.0.0.1:49635/mcp`)** — built directly into `jlc-verify-bridge.exe` (no Python, no `git clone`, no `PYTHONPATH`). Just double-click `jlc-verify-bridge.exe` and paste the 5-line JSON below into Cursor, Antigravity, Claude Code, Codex, or Cherry Studio.
 2. **Stdio MCP (`jlc-verify-mcp` / `python -m jlc_fab_verify.mcp_server`)** — ideal for headless CI, scripts, or local Python installs.
 
 Run `jlc-verify doctor` anytime to inspect Python/OpenCV/Pillow backends, loopback ports (`49635, 39635, 29635, 19635, 49636, 49637`), live bridge status, and print a ready-to-copy MCP JSON snippet.
 
-## Available MCP Capabilities (8 Tools + Skill + 2 Prompts)
+## Available MCP Capabilities (9 Tools + Skill + 2 Prompts)
 
 - **Live EasyEDA Pro Remote-Control Tools (Strictly Read-Only)**:
   - `verify_open_pcb_in_easyeda`: Remotely triggers the connected EasyEDA Pro `.eext` extension to export the currently open PCB (Gerber + Drill + BOM + CPL), run full 7-check verification + JLCPCB cost-saving tips, refresh the sign-off panel, and return grouped root causes plus `report_html_url` & `ibom_url`.
   - `control_easyeda_view`: Read-only view actions — `status` (bridge/extension/board/last run), `highlight` (select & zoom arbitrary `designators`, `net_names`, and/or `x_mm, y_mm` coordinates with no `finding_id` required), `open_panel`, `open_report` (`overlay` or `ibom` hand-solder view), and `clear`.
-- **File & Closed-Loop Verification Tools**:
+- **File, Revision Diff & Closed-Loop Verification Tools**:
+  - `diff_fab_revisions`: Read-only 1-bit pixel-level copper diff (Red removed / Green added / Gray unchanged) + structured BOM/CPL/drill ECO + zero-CDN `diff_report.html` between two fabrication packages.
   - `verify_fab_package`: Cross-source verify `.eprj3` vs Gerber/Excellon/BOM/CPL (dir or `.zip`) -> returns `agent_report.json` with grouped root causes and fix steps; automatically syncs to an active local `jlc-verify-bridge` (`127.0.0.1:49635`) unless `JLC_VERIFY_DISABLE_BRIDGE_SYNC=1`.
   - `inspect_project_variants`: Read board summary and `.evar` assembly variants / DNP component lists.
   - `explain_finding`: Inspect specific `finding_id` / `root_cause_code` locations and zoomed `crops/*.png` evidence.

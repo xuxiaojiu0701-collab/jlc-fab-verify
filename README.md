@@ -1,7 +1,7 @@
 # jlc-fab-verify (`FabVerify`) — 给嘉立创 EDA 装上 AI 遥控器 + 打样前最后一道防翻车门禁
 
 [![Fab Verify CI](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml/badge.svg)](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml)
-![Version](https://img.shields.io/badge/version-v0.7.1-0ea5e9)
+![Version](https://img.shields.io/badge/version-v0.7.2-0ea5e9)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro-.eprj3%201--16%2BL-orange)
 [![JLCEDA Marketplace](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%E6%89%A9%E5%B1%95%E5%B9%BF%E5%9C%BA-FabVerify%20%E5%B7%B2%E4%B8%8A%E6%9E%B6-00b894)](https://jlc-ext.com/item/luciferc/fab-verify-inspector)
@@ -117,7 +117,7 @@
 
 | 干净基线叠图（`exit=0`, `0` 误报） | 核心指标汇总（实测可一键复现） |
 | :---: | :--- |
-| ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | • **4L Board-B（294 器件 / 380 过孔 / 4 `G85` 槽孔）**：干净包 `exit=0`、`0` 误报，配准残差 `0.000008 mm`<br>• **Schema 契约与全量单测**：`8/8` Schema v1.0 契约 PASS + **`150/150` 单元测试 PASS**<br>• **G6 多板缺陷注入套件（Board-A/B/C 共 37 项注入 + 3 门禁）**：召回率 **`100.00%`**、`FP = 0`<br>• **1–16+L 正/负片内电层**：`20 um/px` 粗扫 + `5 um/px` 瓦片精扫，`OpenCV` + `Pillow` 双后端一致，峰值内存 **`214.94 MB`**（远低于 500 MB 门禁）<br>• **明确诚实展示状态**：缺少生产文件或极速离线模式明确标记灰色 **`未测`**，绝不把未检查项伪装成绿灯通过<br>• **3-Vendor MCP Schema & 隐私守卫**：自动化校验 OpenAI / Anthropic / Gemini 兼容、**6 个 UI 文件全量零 `innerHTML`**、零本地路径泄露 |
+| ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | • **4L Board-B（294 器件 / 380 过孔 / 4 `G85` 槽孔）**：干净包 `exit=0`、`0` 误报，配准残差 `0.000008 mm`<br>• **Schema 契约与全量单测**：`8/8` Schema v1.0 契约 PASS + **`170+` 单元测试全绿 PASS**<br>• **G6 多板缺陷注入套件（Board-A/B/C 共 37 项注入 + 3 门禁）**：召回率 **`100.00%`**、`FP = 0`<br>• **1–16+L 正/负片内电层**：`20 um/px` 粗扫 + `5 um/px` 瓦片精扫，`OpenCV` + `Pillow` 双后端一致，峰值内存 **`~210 MB`**（远低于 500 MB 门禁）<br>• **明确诚实展示状态**：缺少生产文件或极速离线模式明确标记灰色 **`未测`**，绝不把未检查项伪装成绿灯通过<br>• **3-Vendor MCP Schema & 隐私守卫**：自动化校验 OpenAI / Anthropic / Gemini 兼容、**6 个 UI 文件全量零 `innerHTML`**、零本地路径泄露 |
 
 ---
 
@@ -136,21 +136,34 @@ jlc-verify --project ./examples/board_b_4layer/project \
            --out ./tmp_out/board_b \
            --variant default
 
-# 4. 两版生产包 1-bit 像素级铜皮 Diff + 结构化 ECO 审查（输出 diff_report.html / fab_diff.md）
-jlc-verify diff --before ./rev1/fab.zip --after ./rev2/fab.zip --out ./tmp_out/fab_diff
+# 4. 两版生产包 1-bit 像素级铜皮 Diff（叠加 / 卷帘 / 闪烁三模式 + 留痕豁免 + 结构化 ECO）
+jlc-verify diff \
+  --before ./examples/board_b_4layer/fab_clean.zip \
+  --after ./examples/board_c_variant/fab_default_clean.zip \
+  --out ./tmp_out/fab_diff
 
-# 5. 启动本地伴侣（同时提供桌面小窗、/report.html 与免 Python Streamable HTTP POST /mcp）
+# 5. 独立验真签核证据包 SHA-256 防篡改完整性，或监听导出目录自动复验
+jlc-verify verify-pack ./tmp_out/board_b
+jlc-verify watch --project ./examples/board_b_4layer/project --watch-dir ./exports --out ./tmp_out/watch_runs
+
+# 6. 启动本地伴侣（同时提供桌面小窗、/report.html 与免 Python Streamable HTTP POST /mcp）
 jlc-verify-bridge serve --port 49635
 ```
 
-### ♻️ 6 行 YAML 接入任意硬件仓库 GitHub Actions PR 自动审板（`action.yml`）
+### ♻️ 几行 YAML 接入任意硬件仓库 GitHub Actions PR 自动审板（`action.yml`）
 
 ```yaml
-- uses: xuxiaojiu0701-collab/jlc-fab-verify@v0.7.1
-  with:
-    project: ./hardware/project
-    package: ./hardware/fab.zip
-    before-package: ./hardware/prev_fab.zip  # 可选：自动生成像素级铜皮 Diff + ECO 评论
+permissions:
+  contents: read
+  pull-requests: write   # 启用自动 PR 评论时必需
+
+steps:
+  - uses: actions/checkout@v7
+  - uses: xuxiaojiu0701-collab/jlc-fab-verify@v0.7.2
+    with:
+      project: ./hardware/project
+      package: ./hardware/fab.zip
+      before-package: ./hardware/prev_fab.zip  # 可选：自动生成像素级铜皮 Diff + ECO 评论
 ```
 
 <details>
@@ -162,7 +175,7 @@ flowchart LR
     FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
     ENG --> CLI["CLI / Doctor / 无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html + 手焊助手 iBOM"]
-    ENG --> EDA["EasyEDA Pro .eext v0.7.1（静默自连 + iBOM 直达 + 极速体检）"]
+    ENG --> EDA["EasyEDA Pro .eext v0.7.2（静默自连 + iBOM 直达 + 极速体检）"]
     ENG --> MCP["AI 遥控闭环 (POST /mcp Streamable HTTP + Stdio 9 工具 + SKILL.md)"]
 ```
 
@@ -194,28 +207,29 @@ flowchart LR
 <summary><b>🧪 展开查看：一键复现命令、打包脚本与完整验收用例（AC-01 ~ AC-06）</b></summary>
 
 ```bash
-# Schema v1.0 契约校验 + 全量自动化测试 + G6 多板变异回归 + 5 场景演示中心
+# 先执行 pip install -e . 后，以下命令跨 Linux / macOS / Windows PowerShell 通用
+# （若未 pip install -e .，Windows PowerShell 先执行 $env:PYTHONPATH="src"，bash 前置 PYTHONPATH=src）
 python validate_contracts.py
 python -m unittest discover -s tests -v
-PYTHONPATH=src python tests/mutation_suite.py --board all --out ./tmp_out/mutation_all
-PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase
+python tests/mutation_suite.py --board all --out ./tmp_out/mutation_all
+python scripts/run_demo_showcase.py --out ./demo_showcase
 
 # 离线多模型生态兼容性评测（支持 17 项厂商/模型模板）
-PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./tmp_out/eval_mcp
+python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./tmp_out/eval_mcp
 
 # 构建 .eext 扩展包 & 免 Python 单文件 .exe + 7/7 步隔离冒烟验证（含 9 工具 POST /mcp）
 python scripts/build_eext.py
 python scripts/build_bridge_exe.py --smoke-test
 ```
 
-| 用例 | 场景 | 一键复现命令 | 预期结果 |
+| 用例 | 场景 | 一键复现命令（`pip install -e .` 后） | 预期结果 |
 | :---: | :--- | :--- | :--- |
-| **AC-01** | 4L Board-B 干净基线 | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_b_4layer/project --package examples/board_b_4layer/fab_clean.zip --out ./tmp_out/ac01` | 退出码 `0`，`0` 偏差 |
-| **AC-02** | 2L Board-A 天然断路 | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_a_2layer/project --package examples/board_a_2layer/fab_clean.zip --out ./tmp_out/ac02` | 退出码 `1`，捕获 `GND`/`VCC` 断路与万用表测点 |
-| **AC-03** | `.evar` `lite` 变体漏网 | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_c_variant/project --package examples/board_c_variant/fab_default_clean.zip --variant lite --out ./tmp_out/ac03` | 退出码 `1`，拦截 `C1, R1, R2` |
-| **AC-04** | 5 场景演示总控台 | `PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase` | 退出码 `0`，源输入 SHA-256 100% 不变 |
-| **AC-05** | 只读环境自检与 MCP | `PYTHONPATH=src python -m jlc_fab_verify doctor --json` | 退出码 `0`，输出端口/后端与 MCP JSON |
-| **AC-06** | 安全隔离防线拦截 | `PYTHONPATH=src python -m jlc_fab_verify --project examples/board_b_4layer/project --package examples/board_b_4layer/fab_clean.zip --out examples/board_b_4layer/project/forbidden_out` | 退出码 `2`，拒绝写入源目录 |
+| **AC-01** | 4L Board-B 干净基线 | `jlc-verify --project examples/board_b_4layer/project --package examples/board_b_4layer/fab_clean.zip --out ./tmp_out/ac01` | 退出码 `0`，`0` 偏差 |
+| **AC-02** | 2L Board-A 天然断路 | `jlc-verify --project examples/board_a_2layer/project --package examples/board_a_2layer/fab_clean.zip --out ./tmp_out/ac02` | 退出码 `1`，捕获 `GND`/`VCC` 断路与万用表测点 |
+| **AC-03** | `.evar` `lite` 变体漏网 | `jlc-verify --project examples/board_c_variant/project --package examples/board_c_variant/fab_default_clean.zip --variant lite --out ./tmp_out/ac03` | 退出码 `1`，拦截 `C1, R1, R2` |
+| **AC-04** | 5 场景演示总控台 | `python scripts/run_demo_showcase.py --out ./demo_showcase` | 退出码 `0`，源输入 SHA-256 100% 不变 |
+| **AC-05** | 只读环境自检与 MCP | `jlc-verify doctor --json` | 退出码 `0`，输出端口/后端与 MCP JSON |
+| **AC-06** | 安全隔离防线拦截 | `jlc-verify --project examples/board_b_4layer/project --package examples/board_b_4layer/fab_clean.zip --out examples/board_b_4layer/project/forbidden_out` | 退出码 `2`，拒绝写入源目录 |
 
 </details>
 
