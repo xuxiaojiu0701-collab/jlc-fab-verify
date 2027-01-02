@@ -542,6 +542,7 @@ globalThis.eda = {{
                         "images/logo.png",
                         "images/demo.gif",
                         "images/demo-copper-overlay.png",
+                        "images/demo-ibom-workbench.png",
                         "images/demo-live-pass.png",
                         "images/demo-variant-fail.png",
                         "README.md",

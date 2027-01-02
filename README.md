@@ -11,14 +11,16 @@
 >
 > **[🌐 在线交互展台（免安装直接玩）](https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/)** ｜ **[🎬 实机演示视频](https://v.douyin.com/kDv4iKpdVT0/)** ｜ **[🧩 嘉立创扩展广场一键装](https://jlc-ext.com/item/luciferc/fab-verify-inspector)** ｜ **[📦 下载免 Python 本地引擎](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest)** ｜ **[🏆 评委 3 分钟验收指南](docs/JUDGES_GUIDE.md)** ｜ **[✅ 大赛目标验收表](docs/JUDGES_GUIDE.md#4-大赛目标验收表)** ｜ **[📊 量化评测报告](docs/EVALUATION_REPORT.md)**
 
-### 🔥 3 秒看懂 4 大王牌亮点（与嘉立创 DRC 零冲突 · 100% 本地只读）
+### 🔥 3 秒看懂 6 大王牌亮点（与嘉立创 DRC 零冲突 · 100% 本地只读）
 
 | 核心亮点 | 一句话价值 |
 | :--- | :--- |
 | **🛡️ 与嘉立创 DRC 零冲突 · 专拦 DRC 查不到的 7 大交付硬伤** | 严格**双栏分治**：主栏只拦 **漏层/空层、1–16+L 铜皮光栅断短路（附万用表最佳测点）、PTH/NPTH & `G85` 槽孔错配、阻焊/钢网漏开窗、DNP 变体漏网、CPL 旋偏/翻面、同一立创 C 码填错规格**；焊环/孔边距等与 DRC 重叠的经验项统一收拢至可折叠「参考提示」，**只要 DRC 过了绝不打架** |
-| **🤖 一行 URL 让任意 AI 直接遥控嘉立创 EDA（免 Python）** | 双击伴侣自带 `http://127.0.0.1:49635/mcp`（**Streamable HTTP**），插件**静默自动连接**；对 Cursor / Antigravity / Claude Code / Codex 说人话即可**遥控导出体检、画布标红缩放任意器件/网络、一键弹出 iBOM** |
-| **💰 常驻「嘉立创免费打样 & 省钱体检」** | **绿/黄/灰透明核查条**：一眼区分本地已核验项（`1–6L 10×10~100×100mm` 参考尺寸、过孔孔径、`<0.50mm` 细间距 BGA 风险）与**待结算页人工确认灰项**（1.6mm/绿油/单片/沉金面积≤20%/领券档位），并揪出**同值多料号换料费**（严格区分无空格电容耐压与电阻精度） |
-| **🔧 标杆级「手焊助手 (iBOM)」** | 面板直达 **`手焊助手 (iBOM)`**：**立创料袋扫码 / `Cxxxx` 秒搜全板高亮**、**画布反向点选（Reverse Lookup）**、**SMT `Pin-1` 极性箭头叠层**、**`1:1` 真实比例打印封装核对（带 `50mm` 标尺）**与中英文切换 |
+| **🤖 一行 URL 让任意 AI 直接遥控嘉立创 EDA（免 Python）** | 双击伴侣自带 `http://127.0.0.1:49635/mcp`（**Streamable HTTP · 9 工具**），插件**静默自动连接**；对 Cursor / Antigravity / Claude Code / Codex 说人话即可**遥控导出体检、画布标红缩放任意器件/网络、一键弹出 iBOM** |
+| **🔍 1-bit 像素级铜皮版本 Diff & 结构化 ECO** | `jlc-verify diff` / AI 工具 `diff_fab_revisions` **智能锚点对齐**（单边扩板零误报），逐层生成红（删铜）/ 绿（增铜）/ 灰（未变）差异图（支持 **50%–2000% 滚轮缩放拖拽**）+ BOM/CPL/PTH/NPTH/`G85` 槽孔 ECO 变更单 |
+| **♻️ 6 行 YAML 接入 GitHub Actions PR 自动审板** | 内置 Node 24 可复用 **`action.yml`**（全量 `env:` 防注入 + 前置只读隔离校验），每次 PR 自动评论核验结论与可选像素级铜皮 Diff，团队级硬件 CI/CD 开箱即用 |
+| **💰 常驻「嘉立创免费打样 & 省钱体检」** | **绿/黄/灰透明核查条**：一眼区分本地已核验项（`1–6L 10×10~100×100mm` 参考尺寸、过孔孔径、`<0.50mm` 细间距 BGA）与**待结算页人工确认灰项**（1.6mm/绿油/单片/沉金面积≤20%/领券档位），并揪出**同值多料号换料费**（区分无空格耐压/精度）与丝印压焊盘/Mark 点零误报提示 |
+| **🔧 标杆级「手焊助手 (iBOM)」** | 面板直达 **`手焊助手 (iBOM)`**：**立创料袋扫码 / `Cxxxx` 秒搜全板高亮**、**`getScreenCTM` 精确画布反查**、**SMT `Pin-1` 极性箭头叠层**、**`1:1` 真实焊盘/孔打印核对（带 `50mm` 标尺与底面镜像）**及中英文切换 |
 
 <p align="center">
   <a href="https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/">
@@ -55,6 +57,7 @@
    - `帮我检查当前嘉立创 EDA 打开的这块 PCB，看看有没有打板/贴片翻车风险或能省钱的地方` → AI 自动调用 `verify_open_pcb_in_easyeda` 遥控插件导出 Gerber/BOM/CPL 并返回《出厂签收体检单》与省钱建议。
    - `把有问题的 U1、R3 或 GND 网络直接在嘉立创 EDA 画布高亮缩放给我看` → AI 自动调用 `control_easyeda_view(action="highlight")` 瞬间在 PCB 画布拉红框并居中聚焦。
    - `打开手焊助手（iBOM）界面，方便我照着板子手焊` → AI 自动调用 `control_easyeda_view(action="open_report", view="ibom")` 直接弹出可打勾记进度的离线手焊图。
+   - `对比旧版 rev1.zip 和新版 rev2.zip，告诉我到底改了哪些铜皮、BOM、CPL 和槽孔` → AI 自动调用 `diff_fab_revisions` 输出红/绿/灰像素级差异图与结构化 ECO 报告。
 
 > **9 个精炼正交只读 MCP 工具**：`verify_open_pcb_in_easyeda`、`control_easyeda_view`、`verify_fab_package`、`diff_fab_revisions`（**1-bit 像素级铜皮 Diff + 结构化 ECO**）、`inspect_project_variants`、`explain_finding`、`compare_verification_runs`（含防作弊 `BASELINE_DRIFT` 基线漂移拦截）、`locate_finding_in_easyeda`、`get_verification_capabilities`。
 
@@ -104,7 +107,8 @@
 | **铜皮物理断短路（1–16+L 正/负片）**：忘重建铺铜、内层 Anti-pad / 热焊盘断开 + **万用表最佳表笔测点推荐** | 查不到导出态 | 无网表 | **1-bit 光栅反推** |
 | **BOM / 变体 / 料号排雷**：`.evar` DNP 漏贴、**同一立创 C 码填错不同值/封装**、Quantity 错配 | 查不到 | 查不到 | **三向对账拦截** |
 | **CPL 旋偏 / 偏移 / 正反面误翻** & **`G85` 槽孔 / 叠孔 / 孔距板边 `<0.25mm`** | 查不到 | 按文件照做 | **逐项对齐拦截** |
-| **打样省钱排雷 & 交互手焊助手 (iBOM)**：同值多料号换料费、免费券卡线、双面少量贴片、盘中孔工艺提示 | 无 | 下单才发现 | **离线即时提醒 + 手焊打勾** |
+| **打样省钱排雷 & 交互手焊助手 (iBOM)**：同值多料号换料费、免费券卡线、双面少量贴片、盘中孔 / 丝印压焊盘 / SMT Mark 点零误报提示 | 无 | 下单才发现 | **离线即时提醒 + 手焊打勾** |
+| **改版回归对比（像素级铜皮 Diff + ECO）& GitHub Actions PR 自动审板** | 需人工比对 | 无 | **`jlc-verify diff` + `action.yml`** |
 | **AI 防作弊复验门禁**：防止 AI 删器件、切变体或删 BOM 文件“假装修好” | 无 | 无 | **`BASELINE_DRIFT` 阻断** |
 
 ---
@@ -113,7 +117,7 @@
 
 | 干净基线叠图（`exit=0`, `0` 误报） | 核心指标汇总（实测可一键复现） |
 | :---: | :--- |
-| ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | • **4L Board-B（294 器件 / 380 过孔 / 4 `G85` 槽孔）**：干净包 `exit=0`、`0` 误报，配准残差 `0.000008 mm`<br>• **G6 多板缺陷注入套件（Board-A/B/C 共 37 项注入 + 3 门禁）**：召回率 **`100.00%`**、`FP = 0`<br>• **1–16+L 正/负片内电层**：`20 um/px` 粗扫 + `5 um/px` 瓦片精扫，`OpenCV` + `Pillow` 双后端一致，峰值内存 `< 285 MB`<br>• **明确诚实展示状态**：缺少生产文件或极速离线模式明确标记灰色 **`未测`**，绝不把未检查项伪装成绿灯通过<br>• **3-Vendor MCP Schema & 隐私守卫**：自动化校验 OpenAI / Anthropic / Gemini 兼容、零 `innerHTML`、零本地路径泄露 |
+| ![Board-B Clean Overlay](docs/assets/board_b_clean_overlay.png) | • **4L Board-B（294 器件 / 380 过孔 / 4 `G85` 槽孔）**：干净包 `exit=0`、`0` 误报，配准残差 `0.000008 mm`<br>• **Schema 契约与全量单测**：`8/8` Schema v1.0 契约 PASS + **`150/150` 单元测试 PASS**<br>• **G6 多板缺陷注入套件（Board-A/B/C 共 37 项注入 + 3 门禁）**：召回率 **`100.00%`**、`FP = 0`<br>• **1–16+L 正/负片内电层**：`20 um/px` 粗扫 + `5 um/px` 瓦片精扫，`OpenCV` + `Pillow` 双后端一致，峰值内存 **`214.94 MB`**（远低于 500 MB 门禁）<br>• **明确诚实展示状态**：缺少生产文件或极速离线模式明确标记灰色 **`未测`**，绝不把未检查项伪装成绿灯通过<br>• **3-Vendor MCP Schema & 隐私守卫**：自动化校验 OpenAI / Anthropic / Gemini 兼容、**6 个 UI 文件全量零 `innerHTML`**、零本地路径泄露 |
 
 ---
 
@@ -159,7 +163,7 @@ flowchart LR
     ENG --> CLI["CLI / Doctor / 无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html + 手焊助手 iBOM"]
     ENG --> EDA["EasyEDA Pro .eext v0.7.0（静默自连 + iBOM 直达 + 极速体检）"]
-    ENG --> MCP["AI 遥控闭环 (POST /mcp Streamable HTTP + Stdio 8 工具 + SKILL.md)"]
+    ENG --> MCP["AI 遥控闭环 (POST /mcp Streamable HTTP + Stdio 9 工具 + SKILL.md)"]
 ```
 
 ### 必达与拓展验收表（G1–G6 & S1–S2）
@@ -199,7 +203,7 @@ PYTHONPATH=src python scripts/run_demo_showcase.py --out ./demo_showcase
 # 离线多模型生态兼容性评测（支持 17 项厂商/模型模板）
 PYTHONPATH=src python benchmarks/multi_model_eval.py --mode mock --eval-protocol mcp-closed-loop --out ./tmp_out/eval_mcp
 
-# 构建 .eext 扩展包 & 免 Python 单文件 .exe + 8 项隔离冒烟验证
+# 构建 .eext 扩展包 & 免 Python 单文件 .exe + 7/7 步隔离冒烟验证（含 9 工具 POST /mcp）
 python scripts/build_eext.py
 python scripts/build_bridge_exe.py --smoke-test
 ```

@@ -365,8 +365,9 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
       <div class="eyebrow">✦ #嘉立创EDA AI生态热身赛 · 工具生态赛道 · MIT 开源 · 100% 本地只读</div>
       <h1>DRC 之后、下单之前的<br /><span class="grad">最后一道生产包验真门禁</span></h1>
       <p class="lead">
-        <strong>与嘉立创 DRC 零冲突</strong> · <strong>一行 URL <code>/mcp</code> 让 AI 遥控插件</strong> ·
-        <strong>常驻 1–6L 100×100mm 免费尺寸 &amp; 省钱体检</strong> · <strong>手焊助手 iBOM 一键直达</strong>。
+        <strong>6 大王牌 · 与嘉立创 DRC 零冲突</strong> · <strong>9 工具一行 URL <code>/mcp</code> 让 AI 遥控插件</strong> ·
+        <strong>像素级铜皮版本 Diff &amp; ECO</strong> · <strong>可复用 GitHub Action</strong> ·
+        <strong>绿黄灰免费打样核查条</strong> · <strong>料袋扫码 / 画布反查 / 1:1 打印 iBOM</strong>。
         无需安装软件、无需下载 <code>.exe</code>，下方直接点开由真实 2 层 / 4 层开源工程生成的
         <strong>多层 1-bit 光栅铜皮叠图报告</strong>（Gerber / <code>G85</code> 槽孔 / 阻焊钢网 / <code>.evar</code> 变体 / BOM·CPL 三向一致性）。
       </p>
