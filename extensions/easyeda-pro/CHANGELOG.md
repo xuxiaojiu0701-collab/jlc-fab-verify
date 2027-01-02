@@ -2,6 +2,13 @@
 
 本文件记录 **FabVerify 制造验证助手**（`fab-verify-inspector`）嘉立创 EDA 专业版扩展的主要版本更新。
 
+## [0.7.1] - 2027-01-02
+
+### 文档与扩展广场详情升级（6 大王牌亮点 + 实机图同步）
+- **GitHub 首页与扩展广场详情全面升级为 6 大王牌亮点**：置顶展示 7 大交付硬伤检查（与嘉立创 DRC 零冲突）、一行 URL 9 工具 AI 遥控、1-bit 像素级铜皮 Diff & ECO、可复用 GitHub Action、绿/黄/灰免费打样核查条与标杆级交互手焊助手 iBOM（料袋扫码 / 画布反查 / `Pin-1` / `1:1` 真实焊盘打印）。
+- **同步实机配图与文档指标**：扩展包新增 `images/demo-ibom-workbench.png` 实机图，修正 `demo-variant-fail.png` 图注说明，更新 `README.md`、`AGENTS.md` 与评审文档指标（`150/150` 单元测试、`9` 个 MCP 工具）。
+- **版本对齐打包**：同步刷新 `jlc-fab-verify-inspector.eext` 与 `jlc-verify-bridge.exe` 版本号至 `v0.7.1`。
+
 ## [0.7.0] - 2027-01-02
 
 ### 冲冠大版本：像素级铜皮 Diff + 可复用 GitHub Action + 标杆级 iBOM + 工厂提示

@@ -246,7 +246,7 @@ class TestV065IbomCostAndMask(unittest.TestCase):
         self.assertGreaterEqual(js_src.count("catch (_ackErr)"), 5)
 
         iframe_txt = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
-        self.assertIn('EXT_VERSION = "0.7.0"', iframe_txt)
+        self.assertIn('EXT_VERSION = "0.7.1"', iframe_txt)
         self.assertIn("符合 1–6L 10×10~100×100mm 免费打样参考尺寸", iframe_txt)
 
         for rel in (

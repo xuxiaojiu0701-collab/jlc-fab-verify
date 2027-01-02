@@ -1,6 +1,6 @@
 # `jlc-fab-verify` (`FabVerify`) — 评委 3 分钟体验与验收指南
 
-> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 版本：**`v0.7.0`** ｜ 开源协议：MIT License
+> 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 赛道：工具生态赛道 ｜ 版本：**`v0.7.1`** ｜ 开源协议：MIT License
 
 本指南帮助评委在 **3 分钟内** 完整验证本项目的核心差异化壁垒、AI 遥控体验、只读安全边界与量化零误报指标。
 
@@ -65,7 +65,7 @@ PYTHONPATH=src python scripts/run_demo_showcase.py --out ./tmp_out/demo_showcase
 
 | 赛事要求 | 本项目对应交付与可复现验证方式 | 状态 |
 | :--- | :--- | :---: |
-| **公开仓库与连续 Commit** | 公开 GitHub 仓库保留完整从 MVP 到 `v0.7.0` 的连续迭代提交历史、可复用 `action.yml` 与 GitHub Actions 绿灯记录 | ✅ |
+| **公开仓库与连续 Commit** | 公开 GitHub 仓库保留完整从 MVP 到 `v0.7.1` 的连续迭代提交历史、可复用 `action.yml` 与 GitHub Actions 绿灯记录 | ✅ |
 | **清晰中文 README 与一键复现** | [README.md](../README.md) 置顶 4 大亮点、30 秒免 Python 上手、CLI `jlc-verify doctor` 与 [AGENTS.md](../AGENTS.md) | ✅ |
 | **≥3 个可运行真实测试案例** | `examples/board_a_2layer`（2L 断路）、`examples/board_b_4layer`（4L 干净 + 变异缺陷）、`examples/board_c_variant`（`.evar` 精简变体 DNP 漏网）+ `run_demo_showcase.py` 5 场景自动验收 | ✅ |
 | **量化精度与零误报证明** | `validate_contracts.py`（`8/8`）、`unittest discover`（**`150/150`** PASS）、`mutation_suite.py --board all`（`37/37` 召回 `100%`, `FP=0`, 峰值 `214.94 MB`），详见 [EVALUATION_REPORT.md](EVALUATION_REPORT.md) | ✅ |

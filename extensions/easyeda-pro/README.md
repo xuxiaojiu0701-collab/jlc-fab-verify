@@ -1,6 +1,6 @@
 # FabVerify 制造验证助手（嘉立创 EDA 专业版扩展）
 
-> **🛡️ 与嘉立创 DRC 零冲突 · 100% 本地只读**：专拦软件内 DRC 查不到的「导出→打板」交付硬伤，现已升级 **`v0.7.0`** — **6 大王牌能力**：一行 URL 9 工具 AI 遥控、像素级铜皮版本 Diff & ECO、可复用 GitHub Action、绿/黄/灰免费打样核查条、标杆级 iBOM（料袋扫码 / 画布反查 / `Pin-1` / `1:1` 真实焊盘打印）。
+> **🛡️ 与嘉立创 DRC 零冲突 · 100% 本地只读**：专拦软件内 DRC 查不到的「导出→打板」交付硬伤，现已升级 **`v0.7.1`** — **6 大王牌能力**：一行 URL 9 工具 AI 遥控、像素级铜皮版本 Diff & ECO、可复用 GitHub Action、绿/黄/灰免费打样核查条、标杆级 iBOM（料袋扫码 / 画布反查 / `Pin-1` / `1:1` 真实焊盘打印）。
 
 ### 🔥 6 大王牌亮点（装完 1 秒看懂为什么好用）
 
@@ -123,12 +123,12 @@
 
 ## English Overview
 
-**FabVerify Inspector** (`v0.7.0`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector designed for **zero conflict with built-in DRC**, with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**, **1-bit pixel-level copper revision diff (`jlc-verify diff` / `diff_fab_revisions`)**, **reusable GitHub Action (`action.yml`)**, **always-visible JLCPCB free-prototype & cost-saving checks (green/amber/grey checklist + fine-pitch BGA / silkscreen / fiducial advisories)**, and **direct Interactive Hand-Solder iBOM launch (LCSC bag QR scan, reverse lookup, Pin-1 arrows & 1:1 print)**:
+**FabVerify Inspector** (`v0.7.1`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector designed for **zero conflict with built-in DRC**, with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**, **1-bit pixel-level copper revision diff (`jlc-verify diff` / `diff_fab_revisions`)**, **reusable GitHub Action (`action.yml`)**, **always-visible JLCPCB free-prototype & cost-saving checks (green/amber/grey checklist + fine-pitch BGA / silkscreen / fiducial advisories)**, and **direct Interactive Hand-Solder iBOM launch (LCSC bag QR scan, reverse lookup, Pin-1 arrows & 1:1 print)**:
 - **30-Second Setup (Two Local Components, 100% Offline)**:
   1. Install the extension and check both **显示在顶部菜单** (Show in Top Menu) and **允许外部交互** (Allow External Interaction) in Extension Manager → Configure.
   2. Download and double-click **`jlc-verify-bridge.exe`** from [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) — keep it running in the Windows system tray while verifying (auto-falls back across `49635 → 39635 / 29635 / 19635 / 49636 / 49637` if Windows reserves `49635`).
   3. Open any PCB → top menu **FabVerify → 一键导出并校验当前 PCB**.
-- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.7.0`)**: Every run (even `PASS`) displays board size & domestic JLC static reference tier hints (`1–6L 10×10~100×100mm`), SMT side/BOM/DNP breakdown with double-sided minor-side SMT cost-saving hint, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 1–16+L copper overlay (`report.html` with dynamic `Inner1..InnerN` views and live ENIG theme sync).
+- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.7.1`)**: Every run (even `PASS`) displays board size & domestic JLC static reference tier hints (`1–6L 10×10~100×100mm`), SMT side/BOM/DNP breakdown with double-sided minor-side SMT cost-saving hint, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 1–16+L copper overlay (`report.html` with dynamic `Inner1..InnerN` views and live ENIG theme sync).
 - **Pre-Order Practical Checks (`v0.4.0`)**: Stacked/overlapping drill hits, hole-to-board-edge `< 0.25mm` clearance (castellated half-holes exempted), `Cxxxx` LCSC format, BOM Quantity vs. designator count, and silent empty mask/paste Gerber layers.
 - **ENIG-1K Genesis Badge & Theme (`v0.3.1`)**: Optional matte-black + 24K ENIG gold genesis badge & synced theme for the first 1,000 GitHub stargazers (PNG plaque export included).
 - **Marketplace & Issues**: [EDA Extension Marketplace](https://jlc-ext.com/item/luciferc/fab-verify-inspector) | [GitHub Issues](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues).
