@@ -359,10 +359,12 @@ def write_interactive_html_report(
     ibom_groups = build_interactive_bom_groups(design_truth, bom_rows)
     if effective_out_dir.is_dir():
         try:
-            (effective_out_dir / "order_cost_tips.json").write_text(
-                json.dumps(cost_tips, ensure_ascii=False, indent=2),
-                encoding="utf-8",
-            )
+            tips_out_path = effective_out_dir / "order_cost_tips.json"
+            if not tips_out_path.is_file():
+                tips_out_path.write_text(
+                    json.dumps(cost_tips, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
         except OSError:
             pass
 
@@ -378,7 +380,7 @@ def write_interactive_html_report(
     )
     disclaimer = str(
         cost_tips.get("sizing_basis_note_zh")
-        or "尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。"
+        or "按本地静态参考规则（2026-12）与板框外接矩形估算；实际免费资格（领券档位/1.6mm绿油/单片不拼板/沉金面积≤20%等）以嘉立创结算页为准。"
     )
     if raw_tips:
         tip_items = "".join(

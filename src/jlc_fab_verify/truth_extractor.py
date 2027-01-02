@@ -1074,8 +1074,13 @@ def extract_design_truth_with_aux(
             f"truth_mode='{truth_mode}' is not implemented yet; only 'direct' is supported."
         )
 
-    project_root, meta_json, _eprj3_file, explicit_epcb2 = _resolve_project_and_meta(project_path)
-    sha_before = compute_path_sha256(project_root)
+    project_root, meta_json, eprj3_file, explicit_epcb2 = _resolve_project_and_meta(project_path)
+    hash_target = (
+        explicit_epcb2
+        if (explicit_epcb2 is not None and eprj3_file is None)
+        else project_root
+    )
+    sha_before = compute_path_sha256(hash_target)
 
     epcb2_path = explicit_epcb2 or _find_epcb2_file(project_root, meta_json)
     docs, client_version = _parse_epcb2_stream(epcb2_path)
@@ -1592,7 +1597,7 @@ def extract_design_truth_with_aux(
         for net_name in sorted(net_buckets.keys())
     ]
 
-    sha_after = compute_path_sha256(project_root)
+    sha_after = compute_path_sha256(hash_target)
     if sha_before != sha_after:
         raise TruthExtractionError("Read-only invariant violated: project SHA-256 changed during extraction.")
 

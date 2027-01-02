@@ -2,7 +2,7 @@
   "FabVerify": "FabVerify",
   "FabVerify 制造验证助手": "FabVerify Inspector",
   "FabVerify Inspector": "FabVerify Inspector",
-  "面向嘉立创 EDA 专业版的只读生产包验证助手：一键导出并校验当前 PCB（Gerber/钻孔/BOM/坐标），每次生成《出厂签收体检单》与 7 维核验灯条，支持一键打开双面交互叠图、外部 .evar 变体核对与 AI MCP 实时联动。": "Read-only EasyEDA Pro PCB sign-off inspector: one-click live Gerber/BOM/CPL export verification, rich sign-off summary card with 7-check status bar, one-click dual-side interactive copper overlay (report.html), external .evar variant checks, and live AI MCP <-> EDA canvas sync.",
+  "【与嘉立创 DRC 零冲突】补齐 DRC 查不到的 7 大交付验真（漏层空层/1-16L 铜皮断短路/G85 槽孔/DNP 变体漏网/CPL 旋偏/同料号冲突）｜【一行 URL AI 遥控】免 Python 接入 Cursor/Claude/Codex 直接高亮定位｜【常驻免费打样检查】1-6L 100×100 参考尺寸与省换料费提醒｜【手焊助手 iBOM 一键直达】": "Zero conflict with built-in DRC: catches 7 delivery defects DRC misses (missing/empty layers, 1-16L copper open/short, G85 slots, DNP leaks, CPL rotation/flip, LCSC spec conflicts) | One-line URL AI remote control (/mcp) | Always-visible 1-6L 100x100 free-proto size & cost tips | Direct hand-solder iBOM launch.",
   "一键导出并校验当前 PCB": "One-Click Export & Verify Current PCB",
   "打开制造验证面板...": "Open Verification Inspector...",
   "导入校验报告 JSON...": "Load Findings JSON...",

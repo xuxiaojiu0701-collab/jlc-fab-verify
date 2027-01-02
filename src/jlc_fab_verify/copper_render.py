@@ -127,6 +127,11 @@ def _filter_ops_for_view(
                 and min(ys) - pad_mm <= vy1
             ):
                 kept.append(op)
+        elif kind == "composite":
+            cx, cy = transform_point(op.x0_mm, op.y0_mm, alignment)
+            r = max(op.width_mm, op.height_mm) * 0.5 + pad_mm
+            if cx + r >= vx0 and cx - r <= vx1 and cy + r >= vy0 and cy - r <= vy1:
+                kept.append(op)
     return kept
 
 

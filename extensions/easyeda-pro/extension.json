@@ -2,8 +2,8 @@
   "name": "fab-verify-inspector",
   "uuid": "6a6c63666162766572696679696e7370",
   "displayName": "FabVerify 制造验证助手",
-  "description": "【与嘉立创 DRC 零冲突】补齐 DRC 查不到的 7 大交付验真（漏层空层/1-16L 铜皮断短路/G85 槽孔/DNP 变体漏网/CPL 旋偏/同料号冲突）｜【一行 URL AI 遥控】免 Python 接入 Cursor/Claude/Codex 直接高亮定位｜【常驻免费打样检查】1-4L 100×100 / 6L 50×50 卡线与省换料费提醒｜【手焊助手 iBOM 一键直达】",
-  "version": "0.6.3",
+  "description": "【与嘉立创 DRC 零冲突】补齐 DRC 查不到的 7 大交付验真（漏层空层/1-16L 铜皮断短路/G85 槽孔/DNP 变体漏网/CPL 旋偏/同料号冲突）｜【一行 URL AI 遥控】免 Python 接入 Cursor/Claude/Codex 直接高亮定位｜【常驻免费打样检查】1-6L 100×100 参考尺寸与省换料费提醒｜【手焊助手 iBOM 一键直达】",
+  "version": "0.6.4",
   "publisher": "xuxiaojiu0701",
   "homepage": "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify",
   "repository": {

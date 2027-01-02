@@ -1,7 +1,7 @@
 # jlc-fab-verify (`FabVerify`) — 给嘉立创 EDA 装上 AI 遥控器 + 打样前最后一道防翻车门禁
 
 [![Fab Verify CI](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml/badge.svg)](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml)
-![Version](https://img.shields.io/badge/version-v0.6.3-0ea5e9)
+![Version](https://img.shields.io/badge/version-v0.6.4-0ea5e9)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro-.eprj3%201--16%2BL-orange)
 [![JLCEDA Marketplace](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%E6%89%A9%E5%B1%95%E5%B9%BF%E5%9C%BA-FabVerify%20%E5%B7%B2%E4%B8%8A%E6%9E%B6-00b894)](https://jlc-ext.com/item/luciferc/fab-verify-inspector)
@@ -17,7 +17,7 @@
 | :--- | :--- |
 | **🛡️ 与嘉立创 DRC 零冲突 · 专拦 DRC 查不到的 7 大交付硬伤** | 严格**双栏分治**：主栏只拦 **漏层/空层、1–16+L 铜皮光栅断短路（附万用表最佳测点）、PTH/NPTH & `G85` 槽孔错配、阻焊/钢网漏开窗、DNP 变体漏网、CPL 旋偏/翻面、同一立创 C 码填错规格**；焊环/孔边距等与 DRC 重叠的经验项统一收拢至可折叠「参考提示」，**只要 DRC 过了绝不打架** |
 | **🤖 一行 URL 让任意 AI 直接遥控嘉立创 EDA（免 Python）** | 双击伴侣自带 `http://127.0.0.1:49635/mcp`（**Streamable HTTP**），插件**静默自动连接**；对 Cursor / Antigravity / Claude Code / Codex 说人话即可**遥控导出体检、画布标红缩放任意器件/网络、一键弹出 iBOM** |
-| **💰 常驻「嘉立创免费打样 & 省钱体检」** | **合格也显示绿标 ✓**！一眼看清 `1–4L ≤100×100mm` / `6L沉金 ≤50×50mm` 是否达标或差几毫米卡线（按外接矩形估算，以结算页为准），自动揪出**同值多料号换料费**（`0.1uF`=`100nF`）与**双面少量贴片** |
+| **💰 常驻「嘉立创免费打样 & 省钱体检」** | **合格也显示绿标 ✓**！一眼看清 `1–6L 10×10~100×100mm` 参考尺寸是否达标或差几毫米卡线（静态参考规则，不联网抓政策；实际以结算页为准），自动揪出**同值多料号换料费**（区分电容耐压/电阻精度）与**双面少量贴片** |
 | **🔧 一键直达交互式「手焊助手 (iBOM)」** | 面板《出厂签收体检单》内置 **`手焊助手 (iBOM)`** 直达按钮，按规格值归类、点一行全板高亮并本地打勾记焊接进度，离线单文件随身带 |
 
 | 嘉立创 EDA 实机一键体检 & AI 画布标红 | 4 层板复合致命缺陷整板红框 | `U1:32-33` 1-bit 铜皮桥接局部放大 |
@@ -137,7 +137,7 @@ flowchart LR
     FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
     ENG --> CLI["CLI / Doctor / 无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html + 手焊助手 iBOM"]
-    ENG --> EDA["EasyEDA Pro .eext v0.6.3（静默自连 + iBOM 直达 + 极速体检）"]
+    ENG --> EDA["EasyEDA Pro .eext v0.6.4（静默自连 + iBOM 直达 + 极速体检）"]
     ENG --> MCP["AI 遥控闭环 (POST /mcp Streamable HTTP + Stdio 8 工具 + SKILL.md)"]
 ```
 

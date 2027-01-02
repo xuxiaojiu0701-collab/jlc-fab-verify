@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import contextlib
 import contextvars
-import io
 import json
 import os
+import shutil
 import sys
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -42,6 +44,9 @@ SUPPORTED_PROTOCOL_VERSIONS = ("2025-03-26", "2024-11-05")
 LEGACY_PROJECT_SUFFIXES = {".eprj", ".eprj2"}
 SKILL_URI = "jlc-fab-verify://skill/SKILL.md"
 MAX_MCP_MESSAGE_BYTES = 16 * 1024 * 1024
+_MAX_AUTO_MCP_TEMP_DIRS = 8
+_AUTO_MCP_TEMP_DIRS: deque[Path] = deque()
+_AUTO_MCP_TEMP_LOCK = threading.Lock()
 _BRIDGE_URL_OVERRIDE: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "jlc_fab_verify_mcp_bridge_url_override",
     default=None,
@@ -169,7 +174,8 @@ TOOLS_SPEC: list[dict[str, Any]] = [
         "name": "compare_verification_runs",
         "description": (
             "Compare before/after agent_report.json directories to prove defect resolution, remaining issues, "
-            "or new regressions (closed_loop_status: RESOLVED, STILL_PASSING, IMPROVED, REGRESSED, UNCHANGED)."
+            "or new regressions (closed_loop_status: RESOLVED, STILL_PASSING, IMPROVED, REGRESSED, UNCHANGED, "
+            "or BASELINE_DRIFT when project/variant/layer/check coverage or component count changed)."
         ),
         "inputSchema": {
             "type": "object",
@@ -528,27 +534,33 @@ def _tool_verify_fab_package(args: dict[str, Any]) -> dict[str, Any]:
         out_path = Path(raw_out.strip())
     else:
         out_path = Path(tempfile.mkdtemp(prefix="jlc_fab_verify_"))
+        with _AUTO_MCP_TEMP_LOCK:
+            _AUTO_MCP_TEMP_DIRS.append(out_path)
+            while len(_AUTO_MCP_TEMP_DIRS) > _MAX_AUTO_MCP_TEMP_DIRS:
+                old_dir = _AUTO_MCP_TEMP_DIRS.popleft()
+                if old_dir != out_path and old_dir.exists():
+                    shutil.rmtree(old_dir, ignore_errors=True)
 
     try:
         assert_output_dir_isolated(out_path, [proj_path, pkg_path])
     except OutputPathConflictError as exc:
         return _tool_err(str(exc))
 
-    err_capture = io.StringIO()
-    with contextlib.redirect_stdout(sys.stderr), contextlib.redirect_stderr(err_capture):
-        exit_code, verify_findings, _written = run_verification(
-            project_path=proj_path,
-            truth_path=None,
-            package_path=pkg_path,
-            out_dir=out_path,
-            variant=variant,
-            strict=strict,
-            report_format="all" if include_raw else "agent",
-            overlay_format=overlay_format,
-        )
+    err_lines: list[str] = []
+    exit_code, verify_findings, _written = run_verification(
+        project_path=proj_path,
+        truth_path=None,
+        package_path=pkg_path,
+        out_dir=out_path,
+        variant=variant,
+        strict=strict,
+        report_format="all" if include_raw else "agent",
+        overlay_format=overlay_format,
+        error_sink=err_lines,
+    )
 
     if verify_findings is None:
-        detail = err_capture.getvalue().strip() or f"Verification exited with code {exit_code}."
+        detail = "\n".join(err_lines).strip() or f"Verification exited with code {exit_code}."
         return _tool_err(detail)
 
     agent_json_path = out_path / "agent_report.json"
@@ -690,12 +702,25 @@ def _tool_compare_verification_runs(args: dict[str, Any]) -> dict[str, Any]:
         except (OSError, json.JSONDecodeError):
             before_truth = None
             after_truth = None
+    before_tips = None
+    after_tips = None
+    before_tips_path = Path(raw_before.strip()) / "order_cost_tips.json"
+    after_tips_path = Path(raw_after.strip()) / "order_cost_tips.json"
+    if before_tips_path.is_file() and after_tips_path.is_file():
+        try:
+            before_tips = json.loads(before_tips_path.read_text(encoding="utf-8"))
+            after_tips = json.loads(after_tips_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            before_tips = None
+            after_tips = None
     return _tool_ok(
         compare_agent_reports(
             before_data,
             after_data,
             before_truth=before_truth,
             after_truth=after_truth,
+            before_cost_tips=before_tips,
+            after_cost_tips=after_tips,
         )
     )
 
@@ -747,22 +772,25 @@ def _tool_locate_finding_in_easyeda(args: dict[str, Any]) -> dict[str, Any]:
 
     raw_gw = args.get("gateway_url")
     gw_url = str(raw_gw).strip() if isinstance(raw_gw, str) and raw_gw.strip() else None
-    raw_br = args.get("bridge_url")
-    bridge_url = _resolve_bridge_url(str(raw_br).strip() if isinstance(raw_br, str) and raw_br.strip() else None)
     dry_run = bool(args.get("dry_run", False))
 
     res: dict[str, Any] | None = None
-    if not dry_run and bridge_url:
-        health = _bridge_http_json(f"{bridge_url}/health?probe_gateway=0", method="GET", timeout=0.3)
-        if health and health.get("ok") and health.get("extension_connected"):
-            bridge_res = _bridge_http_json(
-                f"{bridge_url}/locate",
-                method="POST",
-                payload={"finding": finding, "zoom": True, "dry_run": False, "ack_timeout": 2.0},
-                timeout=2.5,
-            )
-            if bridge_res and bridge_res.get("ok"):
-                res = bridge_res
+    if not dry_run:
+        raw_br = args.get("bridge_url")
+        bridge_url = _resolve_bridge_url(
+            str(raw_br).strip() if isinstance(raw_br, str) and raw_br.strip() else None
+        )
+        if bridge_url:
+            health = _bridge_http_json(f"{bridge_url}/health?probe_gateway=0", method="GET", timeout=0.3)
+            if health and health.get("ok") and health.get("extension_connected"):
+                bridge_res = _bridge_http_json(
+                    f"{bridge_url}/locate",
+                    method="POST",
+                    payload={"finding": finding, "zoom": True, "dry_run": False, "ack_timeout": 2.0},
+                    timeout=2.5,
+                )
+                if bridge_res and bridge_res.get("ok"):
+                    res = bridge_res
 
     if res is None:
         client = EasyEDABridgeClient(gateway_url=gw_url)
@@ -959,8 +987,8 @@ def _handle_jsonrpc_message_inner(msg: dict[str, Any]) -> dict[str, Any] | None:
         return _jsonrpc_error(req_id, -32602, "Invalid params: must be an object")
 
     if method == "initialize":
-        client_ver = str(params.get("protocolVersion") or "2024-11-05")
-        negotiated = client_ver if client_ver in SUPPORTED_PROTOCOL_VERSIONS else "2024-11-05"
+        client_ver = str(params.get("protocolVersion") or SUPPORTED_PROTOCOL_VERSIONS[0])
+        negotiated = client_ver if client_ver in SUPPORTED_PROTOCOL_VERSIONS else SUPPORTED_PROTOCOL_VERSIONS[0]
         return _jsonrpc_result(
             req_id,
             {
@@ -995,8 +1023,7 @@ def _handle_jsonrpc_message_inner(msg: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(arguments, dict):
             return _jsonrpc_error(req_id, -32602, "Tool arguments must be an object.")
         try:
-            with contextlib.redirect_stdout(sys.stderr):
-                res = _TOOL_DISPATCH[name](arguments)
+            res = _TOOL_DISPATCH[name](arguments)
             return _jsonrpc_result(req_id, res)
         except ValueError as exc:
             return _jsonrpc_result(req_id, _tool_err(str(exc)))
@@ -1175,7 +1202,8 @@ def serve_stdio(
         if msg is None:
             continue
 
-        response = handle_jsonrpc_message(msg)
+        with contextlib.redirect_stdout(sys.stderr):
+            response = handle_jsonrpc_message(msg)
         if response is not None:
             _write_message(dst, response, content_length=used_cl)
 

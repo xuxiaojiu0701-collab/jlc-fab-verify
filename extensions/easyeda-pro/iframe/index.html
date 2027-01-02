@@ -276,7 +276,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.6.3</span></div>
+      <div class="title">FabVerify <span class="ver">v0.6.4</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -470,7 +470,7 @@
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
-    const EXT_VERSION = "0.6.3";
+    const EXT_VERSION = "0.6.4";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -1164,14 +1164,20 @@
         costTipsEl.textContent = "";
         const ct = bs && bs.cost_tips && typeof bs.cost_tips === "object" ? bs.cost_tips : null;
         const tipsArr = ct && Array.isArray(ct.tips) ? ct.tips : [];
+        const hasCostData = Boolean(bs && (ct || bs.board_size_mm || bs.jlc_free_proto_hint_zh));
         const fpOk = bs && bs.jlc_free_proto_eligible !== undefined ? bs.jlc_free_proto_eligible : (ct ? ct.jlc_free_proto_eligible : null);
         const fpHint = (bs && bs.jlc_free_proto_hint_zh) || (ct && ct.jlc_free_proto_hint_zh) || "";
         const fpSz = (bs && bs.board_size_mm) || (ct && ct.board_size_mm) || null;
         const szTxt = fpSz && fpSz.width !== undefined && fpSz.height !== undefined
           ? (Number(fpSz.width).toFixed(1) + "×" + Number(fpSz.height).toFixed(1) + "mm · ")
           : "";
-        const noteTxt = (ct && ct.sizing_basis_note_zh) || "尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。";
-        if (tipsArr.length > 0) {
+        const noteTxt = (ct && ct.sizing_basis_note_zh) || "按本地静态参考规则（2026-12）与板框外接矩形估算；实际免费资格（领券档位/1.6mm绿油/单片不拼板/沉金面积≤20%等）以嘉立创结算页为准。";
+        if (!hasCostData) {
+          costTipsEl.className = "signoff-cost-tips visible";
+          const head = document.createElement("strong");
+          head.textContent = "💰 免费打样 & 省钱体检：未含尺寸/省钱数据（仅离线 JSON）";
+          costTipsEl.appendChild(head);
+        } else if (tipsArr.length > 0) {
           costTipsEl.className = "signoff-cost-tips visible";
           const head = document.createElement("strong");
           head.textContent = "💰 免费打样 & 省钱排雷（" + tipsArr.length + " 项建议" + (fpHint ? (" · " + szTxt + fpHint) : "") + "）";
@@ -1343,7 +1349,7 @@
         " | " + summaryTail;
 
       if (items.length === 0) {
-        if (isPass && !checkFilter) {
+        if (isPass && !checkFilter && !searchFilter.trim() && sevFilter === "all") {
           const box = document.createElement("div");
           box.className = "pass-banner";
           const stTitle = document.createElement("strong");
@@ -1707,7 +1713,7 @@
                 lastAppliedRev !== null &&
                 revNum < lastAppliedRev
               );
-              if (!isStaleHost) {
+              if (!isStaleHost && !localQuickSnapshotActive) {
                 const hasNewerUid = Boolean(uidStr && uidStr !== lastAppliedUid);
                 const hasNewerSeq = Number.isFinite(seqNum) && seqNum > lastAppliedSeq;
                 const hasNewerRev =
@@ -1984,7 +1990,10 @@
           projectPath: projectPath || undefined,
           variant,
           overlayFormat: "png",
+          precheckBridge: true,
+          silentOffline: true,
         }, 120000);
+        localQuickSnapshotActive = false;
         applyReport(res);
       } catch (err) {
         if (isBridgeOfflineError(err)) {
@@ -2074,7 +2083,9 @@
       const f = ev.target.files && ev.target.files[0];
       if (!f) return;
       try {
-        applyReport(JSON.parse(await f.text()));
+        const parsed = JSON.parse(await f.text());
+        localQuickSnapshotActive = true;
+        applyReport(parsed);
       } catch (err) {
         setStatus("JSON 文件格式无效: " + String(err));
       }
@@ -2292,14 +2303,33 @@
         .catch(() => {});
     }
     render();
-    syncLastReportFromHost();
-    window.addEventListener("focus", () => { syncLastReportFromHost(); });
-    document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) syncLastReportFromHost();
+    let offlinePollDelayMs = 2500;
+    let pollTimerId = null;
+    const scheduleNextSync = (wasOnline) => {
+      if (pollTimerId) clearTimeout(pollTimerId);
+      if (wasOnline) {
+        offlinePollDelayMs = 2500;
+      } else {
+        offlinePollDelayMs = Math.min(15000, Math.round(offlinePollDelayMs * 1.6));
+      }
+      pollTimerId = setTimeout(async () => {
+        if (!document.hidden) {
+          await syncLastReportFromHost();
+        }
+        scheduleNextSync(bridgeOnline);
+      }, offlinePollDelayMs);
+    };
+    syncLastReportFromHost().finally(() => { scheduleNextSync(bridgeOnline); });
+    window.addEventListener("focus", () => {
+      offlinePollDelayMs = 2500;
+      syncLastReportFromHost();
     });
-    setInterval(() => {
-      if (!document.hidden) syncLastReportFromHost();
-    }, 2500);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        offlinePollDelayMs = 2500;
+        syncLastReportFromHost();
+      }
+    });
   })();
   </script>
 </body>

@@ -40,20 +40,33 @@ EXCELLON_G85_RE = re.compile(
 )
 EXCELLON_HIT_RE = re.compile(r"^(?:X([-+]?\d+(?:\.\d+)?))?(?:Y([-+]?\d+(?:\.\d+)?))?$", re.IGNORECASE)
 
-DESIGNATOR_SPLIT_RE = re.compile(r"[,;\s]+")
+DESIGNATOR_SPLIT_RE = re.compile(r"[,;，、\s]+")
 COORD_VALUE_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*(mm|mil|in|inch)?\s*$", re.IGNORECASE)
+_HEADER_UNIT_SUFFIX_RE = re.compile(r"\s*[\(（]\s*(?:mm|mil|in|inch|deg|°)\s*[\)）]\s*$", re.IGNORECASE)
+_ROT_VALUE_RE = re.compile(r"^\s*([-+]?\d+(?:\.\d+)?)\s*(?:deg|°|度)?\s*$", re.IGNORECASE)
 
 HEADER_KEYWORDS = {
     "designator",
     "designators",
     "位号",
     "mid x",
+    "center-x",
+    "pos x",
+    "中心x",
+    "中心点x",
     "footprint",
+    "封装",
     "comment",
     "quantity",
+    "数量",
     "rotation",
+    "旋转",
+    "旋转角度",
+    "角度",
     "layer",
+    "层",
     "supplier part",
+    "立创编号",
 }
 
 
@@ -89,7 +102,7 @@ class GerberFlash:
 class GerberDrawOp:
     """Ordered rasterization primitive decoded from a Gerber layer."""
 
-    kind: str  # "flash" | "line" | "arc" | "region"
+    kind: str  # "flash" | "line" | "arc" | "region" | "composite"
     polarity: str = "DARK"  # "DARK" | "CLEAR"
     x0_mm: float = 0.0
     y0_mm: float = 0.0
@@ -100,6 +113,7 @@ class GerberDrawOp:
     shape: str = "circle"
     points_mm: tuple[tuple[float, float], ...] = ()
     contours_mm: tuple[tuple[tuple[float, float], ...], ...] = ()
+    sub_ops: tuple[GerberDrawOp, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1135,6 +1149,45 @@ def parse_gerber_full(
             return
         local_ops = aperture_local_ops.get(cur_dcode)
         if local_ops:
+            if not polarity_dark and any(lop.polarity == "CLEAR" for lop in local_ops):
+                shifted_ops: list[GerberDrawOp] = []
+                for lop in local_ops:
+                    if lop.kind == "region":
+                        shifted_ops.append(
+                            GerberDrawOp(
+                                kind="region",
+                                polarity=lop.polarity,
+                                contours_mm=tuple(
+                                    tuple((_r_mm(cx + px), _r_mm(cy + py)) for px, py in contour)
+                                    for contour in lop.contours_mm
+                                ),
+                            )
+                        )
+                    else:
+                        shifted_ops.append(
+                            GerberDrawOp(
+                                kind=lop.kind,
+                                polarity=lop.polarity,
+                                x0_mm=_r_mm(cx + lop.x0_mm),
+                                y0_mm=_r_mm(cy + lop.y0_mm),
+                                width_mm=lop.width_mm,
+                                height_mm=lop.height_mm,
+                                shape=lop.shape,
+                            )
+                        )
+                draw_ops.append(
+                    GerberDrawOp(
+                        kind="composite",
+                        polarity="CLEAR",
+                        x0_mm=_r_mm(cx),
+                        y0_mm=_r_mm(cy),
+                        width_mm=w_mm,
+                        height_mm=h_mm,
+                        shape="macro",
+                        sub_ops=tuple(shifted_ops),
+                    )
+                )
+                return
             for lop in local_ops:
                 if not polarity_dark:
                     if lop.polarity == "CLEAR":
@@ -1719,9 +1772,14 @@ def _find_header_row_idx(preview_rows: list[tuple[Any, ...]]) -> int:
 
 def _read_table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     if path.suffix.lower() == ".xlsx":
-        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        try:
+            wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        except Exception as exc:
+            raise FabParseError(f"Failed to open XLSX table '{path.name}': {exc}") from exc
         try:
             ws = wb.active
+            if ws is None:
+                return [], []
             all_rows = list(ws.iter_rows(values_only=True))
             if not all_rows:
                 return [], []
@@ -1741,15 +1799,30 @@ def _read_table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
                     continue
                 records.append(rec)
             return headers, records
+        except Exception as exc:
+            raise FabParseError(f"Failed to read XLSX table '{path.name}': {exc}") from exc
         finally:
             wb.close()
 
     raw_bytes = path.read_bytes()
-    encodings = (
-        ("utf-16", "utf-8-sig", "utf-8", "gbk", "gb18030")
-        if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff"))
-        else ("utf-8-sig", "utf-8", "gbk", "gb18030", "utf-16")
+    sample = raw_bytes[:256]
+    looks_utf16_no_bom = (
+        not raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff"))
+        and len(sample) >= 4
+        and sample.count(b"\x00") > len(sample) * 0.2
     )
+    if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encodings: tuple[str, ...] = ("utf-16", "utf-8-sig", "utf-8", "gbk", "gb18030")
+    elif looks_utf16_no_bom:
+        even_nuls = sample[0::2].count(0)
+        odd_nuls = sample[1::2].count(0)
+        encodings = (
+            ("utf-16-le", "utf-16-be", "utf-8-sig", "gbk", "gb18030")
+            if odd_nuls >= even_nuls
+            else ("utf-16-be", "utf-16-le", "utf-8-sig", "gbk", "gb18030")
+        )
+    else:
+        encodings = ("utf-8-sig", "utf-8", "gbk", "gb18030", "utf-16")
     text = ""
     for enc in encodings:
         try:
@@ -1759,6 +1832,8 @@ def _read_table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
             continue
     if not text:
         text = raw_bytes.decode("utf-8", errors="replace")
+    if "\x00" in text:
+        text = text.replace("\x00", "")
 
     lines = text.splitlines()
     non_empty_lines = [ln for ln in lines if ln.strip()]
@@ -1766,7 +1841,10 @@ def _read_table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     best_kw_score = 1
     for ln in non_empty_lines[:20]:
         for cand_delim in ("\t", ",", ";"):
-            cells = [c.strip().lower() for c in next(csv.reader([ln], delimiter=cand_delim), []) if c.strip()]
+            try:
+                cells = [c.strip().lower() for c in next(csv.reader([ln], delimiter=cand_delim), []) if c.strip()]
+            except csv.Error:
+                continue
             score = sum(1 for cell in cells if cell in HEADER_KEYWORDS)
             if score > best_kw_score:
                 best_kw_score = score
@@ -1779,7 +1857,10 @@ def _read_table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
         elif first_non_empty.count(";") > first_non_empty.count(",") and "," not in first_non_empty:
             delimiter = ";"
 
-    all_rows = [tuple(r) for r in csv.reader(lines, delimiter=delimiter)]
+    try:
+        all_rows = [tuple(r) for r in csv.reader(lines, delimiter=delimiter)]
+    except csv.Error as exc:
+        raise FabParseError(f"Failed to parse table '{path.name}': {exc}") from exc
     if not all_rows:
         return [], []
     header_idx = _find_header_row_idx(all_rows)
@@ -1800,10 +1881,17 @@ def _read_table_rows(path: Path) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def _pick_col(headers: list[str], candidates: tuple[str, ...]) -> str | None:
-    lower_map = {h.lower(): h for h in headers}
+    lower_map = {h.strip().lower(): h for h in headers}
     for cand in candidates:
         if cand in lower_map:
             return lower_map[cand]
+    stripped_map: dict[str, str] = {}
+    for h in headers:
+        norm = _HEADER_UNIT_SUFFIX_RE.sub("", h.strip()).strip().lower()
+        stripped_map.setdefault(norm, h)
+    for cand in candidates:
+        if cand in stripped_map:
+            return stripped_map[cand]
     return None
 
 
@@ -1881,14 +1969,14 @@ def _parse_cpl_file(path: Path) -> list[CplRow]:
     if not des_col:
         return []
     fp_col = _pick_col(headers, ("footprint", "package", "封装"))
-    mid_x_col = _pick_col(headers, ("mid x", "center-x", "pos x", "x"))
-    mid_y_col = _pick_col(headers, ("mid y", "center-y", "pos y", "y"))
+    mid_x_col = _pick_col(headers, ("mid x", "center-x", "pos x", "x", "中心x", "中心点x", "x坐标"))
+    mid_y_col = _pick_col(headers, ("mid y", "center-y", "pos y", "y", "中心y", "中心点y", "y坐标"))
     ref_x_col = _pick_col(headers, ("ref x",))
     ref_y_col = _pick_col(headers, ("ref y",))
     pad_x_col = _pick_col(headers, ("pad x",))
     pad_y_col = _pick_col(headers, ("pad y",))
-    side_col = _pick_col(headers, ("layer", "side", "tb", "层", "正反面"))
-    rot_col = _pick_col(headers, ("rotation", "rot", "angle", "角度", "旋转"))
+    side_col = _pick_col(headers, ("layer", "side", "tb", "层", "面", "正反面"))
+    rot_col = _pick_col(headers, ("rotation", "rot", "angle", "旋转", "角度", "旋转角度"))
     smd_col = _pick_col(headers, ("smd",))
 
     out: list[CplRow] = []
@@ -1902,9 +1990,10 @@ def _parse_cpl_file(path: Path) -> list[CplRow]:
             continue
         rot = 0.0
         if rot_col and row.get(rot_col):
-            try:
-                rot = _normalize_deg(float(row[rot_col]))
-            except ValueError:
+            rot_m = _ROT_VALUE_RE.match(row[rot_col])
+            if rot_m:
+                rot = _normalize_deg(float(rot_m.group(1)))
+            else:
                 rot = 0.0
         is_smd: bool | None = None
         if smd_col and row.get(smd_col):

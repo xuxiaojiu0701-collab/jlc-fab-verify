@@ -342,6 +342,9 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
                 findings.append(_enrich_finding(fallback_item, variant=variant))
         agent_counts = dict(data.get("counts") or {"fatal": 0, "error": 0, "warn": 0, "total": len(findings)})
         adv_cnt = sum(1 for f in findings if f.get("finding_tier") == "advisory")
+        agent_degraded = [dict(dc) for dc in (data.get("degraded_checks") or []) if isinstance(dc, dict)]
+        rt_raw = data.get("runtime_ms")
+        pm_raw = data.get("peak_memory_mb")
         return {
             "source_type": "agent_report",
             "tool_version": str(data.get("tool_version") or __version__),
@@ -350,10 +353,10 @@ def normalize_findings_payload(data: dict[str, Any]) -> dict[str, Any]:
             "status": "pass" if str(data.get("verdict") or "").upper() == "PASS" else "fail",
             "counts": agent_counts,
             "advisory_count": adv_cnt,
-            "degraded_checks": [],
-            "runtime_ms": None,
-            "peak_memory_mb": None,
-            "zh_summary": build_zh_summary(agent_counts, degraded_checks=[], advisory_count=adv_cnt),
+            "degraded_checks": agent_degraded,
+            "runtime_ms": float(rt_raw) if isinstance(rt_raw, (int, float)) else None,
+            "peak_memory_mb": float(pm_raw) if isinstance(pm_raw, (int, float)) else None,
+            "zh_summary": build_zh_summary(agent_counts, degraded_checks=agent_degraded, advisory_count=adv_cnt),
             "findings": findings,
         }
 
@@ -602,6 +605,16 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                 loaded_tips = json.loads(tips_path.read_text(encoding="utf-8"))
                 if isinstance(loaded_tips, dict):
                     cost_tips = loaded_tips
+                    if isinstance(loaded_tips.get("layer_count"), int):
+                        layer_count = int(loaded_tips["layer_count"])
+                    if isinstance(loaded_tips.get("board_size_mm"), dict):
+                        board_size_mm = dict(loaded_tips["board_size_mm"])
+                    if "jlc_free_proto_eligible" in loaded_tips:
+                        jlc_free_proto_eligible = loaded_tips.get("jlc_free_proto_eligible")
+                    if loaded_tips.get("jlc_free_proto_tier") is not None:
+                        jlc_free_proto_tier = loaded_tips.get("jlc_free_proto_tier")
+                    if loaded_tips.get("jlc_free_proto_hint_zh") is not None:
+                        jlc_free_proto_hint_zh = loaded_tips.get("jlc_free_proto_hint_zh")
             except (OSError, json.JSONDecodeError, TypeError, ValueError):
                 pass
         dt_path = Path(report_dir) / "design_truth.json"
@@ -750,7 +763,7 @@ def _extract_board_summary(report_dir: Path | None, payload: dict[str, Any]) -> 
                     min_annular_ring_mm = round(min(annular_rings), 3) if annular_rings else None
                     drill_below_jlc_std = bool(
                         min_drill_mm is not None
-                        and ((layer_count <= 2 and min_drill_mm < 0.20) or (layer_count >= 4 and min_drill_mm < 0.15))
+                        and ((layer_count <= 2 and min_drill_mm < 0.30) or (layer_count >= 3 and min_drill_mm < 0.20))
                     )
                     pads_and_drills = {
                         "pad_count": len(pads),
@@ -3131,13 +3144,42 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             return None
         return parsed
 
+    def _check_loopback_host(self) -> bool:
+        raw_host = self.headers.get("Host")
+        if not raw_host:
+            return True
+        host = raw_host.strip().lower()
+        if host.startswith("["):
+            hostname = host.split("]", 1)[0].lstrip("[")
+        else:
+            hostname = host.rsplit(":", 1)[0] if host.count(":") == 1 else host
+        if hostname in {"127.0.0.1", "localhost", "::1"}:
+            return True
+        self._send_json(
+            HTTPStatus.FORBIDDEN,
+            {"ok": False, "error": f"Forbidden Host header {raw_host!r}: loopback only."},
+        )
+        return False
+
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(HTTPStatus.NO_CONTENT)
         self._send_cors_headers()
         self.send_header("Content-Length", "0")
         self.end_headers()
 
+    def do_DELETE(self) -> None:  # noqa: N802
+        if not self._check_loopback_host():
+            return
+        self._send_bytes(
+            HTTPStatus.METHOD_NOT_ALLOWED,
+            json.dumps({"ok": False, "error": "Method Not Allowed"}).encode("utf-8"),
+            content_type="application/json; charset=utf-8",
+            extra_headers={"Allow": "POST, OPTIONS"},
+        )
+
     def do_GET(self) -> None:  # noqa: N802
+        if not self._check_loopback_host():
+            return
         parsed_url = urllib.parse.urlparse(self.path)
         route = parsed_url.path
         origin = self.headers.get("Origin")
@@ -3370,6 +3412,8 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
         self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Unknown route: {route}"})
 
     def do_POST(self) -> None:  # noqa: N802
+        if not self._check_loopback_host():
+            return
         route = urllib.parse.urlparse(self.path).path
         origin = self.headers.get("Origin")
         if origin is not None and _allowed_cors_origin(origin, route=route) is None:
@@ -3561,6 +3605,8 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
             raw_proj = str(body.get("project_path") or "").strip()
             if raw_proj:
                 ev_payload["project_path"] = raw_proj
+            with self.bridge_state["cond"]:
+                pre_rev = int(self.bridge_state.get("report_rev") or 0)
             seq = _publish_event(self.bridge_state, "verify_live", ev_payload)
             ack = _wait_for_ack(
                 self.bridge_state,
@@ -3603,6 +3649,25 @@ class _BridgeHTTPHandler(BaseHTTPRequestHandler):
                 cur_agent = self.bridge_state.get("agent_report")
                 cur_rep_dir = self.bridge_state.get("report_dir")
                 cur_rev = int(self.bridge_state.get("report_rev") or 0)
+            ack_rep_dir = ack.get("report_dir")
+            if cur_payload is None or (
+                cur_rev <= pre_rev
+                and "report_dir" in ack
+                and (not ack_rep_dir or str(ack_rep_dir) != str(cur_rep_dir or ""))
+            ):
+                self._send_json(
+                    HTTPStatus.OK,
+                    {
+                        "ok": False,
+                        "code": "REMOTE_VERIFY_STALE_REPORT",
+                        "extension_connected": True,
+                        "event_seq": seq,
+                        "bridge_url": base_url,
+                        "error": "Extension acknowledged verify_live without publishing a newer report to the bridge.",
+                        "extension_ack": ack,
+                    },
+                )
+                return
             rep_html_avail = bool(cur_rep_dir and (Path(cur_rep_dir) / "report.html").is_file())
             rep_html_url = (
                 f"{base_url}/report.html" + (f"?v={cur_rev}" if cur_rev > 0 else "")
@@ -4457,6 +4522,12 @@ def _write_zip_entry(zf: zipfile.ZipFile, arcname: str, data: bytes) -> None:
     zf.writestr(zi, data)
 
 
+def _read_normalized_lf_bytes(file_path: Path) -> bytes:
+    """Normalize CRLF/CR to LF so .eext archives are byte-identical across Windows and Linux."""
+    raw = file_path.read_bytes()
+    return raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+
+
 def build_eext_package(extension_dir: Path, out_path: Path) -> Path:
     """Validate extension sources and package a deterministic EasyEDA Pro .eext archive."""
     ext_dir = Path(extension_dir).resolve()
@@ -4504,9 +4575,9 @@ def build_eext_package(extension_dir: Path, out_path: Path) -> Path:
     out_file = Path(out_path)
     out_file.parent.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(out_file, "w") as zf:
-        _write_zip_entry(zf, "extension.json", manifest_path.read_bytes())
-        _write_zip_entry(zf, "dist/index.js", entry_src_path.read_bytes())
-        _write_zip_entry(zf, "iframe/index.html", iframe_path.read_bytes())
+        _write_zip_entry(zf, "extension.json", _read_normalized_lf_bytes(manifest_path))
+        _write_zip_entry(zf, "dist/index.js", _read_normalized_lf_bytes(entry_src_path))
+        _write_zip_entry(zf, "iframe/index.html", _read_normalized_lf_bytes(iframe_path))
         _write_zip_entry(zf, "images/logo.png", logo_path.read_bytes())
         images_dir = ext_dir / "images"
         if images_dir.is_dir():
@@ -4520,12 +4591,12 @@ def build_eext_package(extension_dir: Path, out_path: Path) -> Path:
         for doc_name in ("README.md", "CHANGELOG.md", "LICENSE"):
             doc_path = ext_dir / doc_name
             if doc_path.is_file():
-                _write_zip_entry(zf, doc_name, doc_path.read_bytes())
+                _write_zip_entry(zf, doc_name, _read_normalized_lf_bytes(doc_path))
         locales_dir = ext_dir / "locales"
         if locales_dir.is_dir():
             for locale_file in sorted(locales_dir.glob("*.json")):
                 if locale_file.is_file():
-                    _write_zip_entry(zf, f"locales/{locale_file.name}", locale_file.read_bytes())
+                    _write_zip_entry(zf, f"locales/{locale_file.name}", _read_normalized_lf_bytes(locale_file))
     return out_file
 
 

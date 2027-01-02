@@ -38,11 +38,11 @@ class TestV061DrcTiersAndFreeProto(unittest.TestCase):
         self.assertTrue(r4_near["near_miss"])
         self.assertEqual(r4_near["free_proto_excess_mm"]["dx_mm"], 2.0)
 
-        r6_ok = evaluate_jlc_free_proto(6, 48.0, 48.0)
+        r6_ok = evaluate_jlc_free_proto(6, 80.0, 80.0)
         self.assertTrue(r6_ok["jlc_free_proto_eligible"])
-        self.assertEqual(r6_ok["jlc_free_proto_tier"], "free_6l_enig_50x50")
+        self.assertEqual(r6_ok["jlc_free_proto_tier"], "free_6l_100x100")
 
-        r6_near = evaluate_jlc_free_proto(6, 52.5, 48.0)
+        r6_near = evaluate_jlc_free_proto(6, 102.5, 80.0)
         self.assertFalse(r6_near["jlc_free_proto_eligible"])
         self.assertTrue(r6_near["near_miss"])
 
@@ -214,12 +214,12 @@ class TestV061DrcTiersAndFreeProto(unittest.TestCase):
             html_txt = (out_html / "report.html").read_text(encoding="utf-8")
             # Even with 0 tips on clean Board-B, always show free-proto & cost-check strip
             self.assertIn("免费打样 &amp; 省钱体检", html_txt)
-            self.assertIn("符合 1–4L ≤100×100mm 免费打样尺寸", html_txt)
+            self.assertIn("符合 1–4L 10×10~100×100mm 免费打样参考尺寸", html_txt)
             self.assertNotIn("innerHTML", html_txt)
 
     def test_extension_ui_ibom_button_and_zero_innerhtml(self) -> None:
         iframe_html = (EXT_DIR / "iframe" / "index.html").read_text(encoding="utf-8")
-        self.assertIn("v0.6.3", iframe_html)
+        self.assertIn("v0.6.4", iframe_html)
         self.assertIn("btn-open-ibom", iframe_html)
         self.assertIn("手焊助手 (iBOM)", iframe_html)
         self.assertIn("advisory-section", iframe_html)

@@ -25,12 +25,16 @@ _IGNORED_VALUES = {
 
 _LCSC_RE = re.compile(r"^C\d{4,}$", re.IGNORECASE)
 _CAP_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(pf|nf|uf|µf|μf|mf|f)$", re.IGNORECASE)
-_RES_SUFFIX_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*(mΩ|mohm|Ω|ohm|r|k|kΩ|kohm|m|mΩ|meg|g)?$", re.IGNORECASE)
+_RES_SUFFIX_RE = re.compile(
+    r"^(\d+(?:\.\d+)?)\s*(mΩ|mohm|mOhm|mR|m|MΩ|Mohm|MOhm|MEG|Meg|meg|M|kΩ|KΩ|kohm|Kohm|kOhm|KOhm|k|K|Ω|ohm|Ohm|OHM|r|R|GΩ|Gohm|G|g)?$"
+)
 _RES_INLINE_RE = re.compile(r"^(\d+)([rRkKmM])(\d+)$")
 _FP_PREFIX_RE = re.compile(r"^(?:R|C|L|RES|CAP|IND)[-_]", re.IGNORECASE)
 _STD_PKG_RE = re.compile(r"(?:^|[^0-9])(0201|0402|0603|0805|1206|1210|2010|2512)(?:[^0-9]|$)")
 _TOL_RE = re.compile(r"\s*[±+\-]?\s*\d+(?:\.\d+)?%\s*")
 _VOLT_RE = re.compile(r"\s*\d+(?:\.\d+)?v\s*$", re.IGNORECASE)
+_TOL_EXTRACT_RE = re.compile(r"[±+\-]?\s*(\d+(?:\.\d+)?)\s*%")
+_VOLT_EXTRACT_RE = re.compile(r"(?:^|[\s/_,])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)")
 
 
 def _format_num(val: float) -> str:
@@ -88,27 +92,27 @@ def normalize_component_value(raw_val: str, designator: str = "") -> str:
         base = _TOL_RE.sub("", cleaned_no_ws)
         m_inline = _RES_INLINE_RE.match(base)
         if m_inline:
-            whole, unit, frac = m_inline.group(1), m_inline.group(2).upper(), m_inline.group(3)
+            whole, unit, frac = m_inline.group(1), m_inline.group(2), m_inline.group(3)
             num = float(f"{whole}.{frac}")
-            ohm = num * {"R": 1.0, "K": 1e3, "M": 1e6}[unit]
+            ohm = num * {"r": 1.0, "R": 1.0, "k": 1e3, "K": 1e3, "m": 1e-3, "M": 1e6}[unit]
         else:
             m_suf = _RES_SUFFIX_RE.match(base)
             if m_suf:
                 num = float(m_suf.group(1))
-                u = (m_suf.group(2) or "").lower()
-                if u in {"mω", "mohm"}:
+                u = m_suf.group(2) or ""
+                if u in {"m", "mΩ", "mohm", "mOhm", "mR"}:
                     ohm = num * 1e-3
-                elif u in {"k", "kω", "kohm"}:
+                elif u in {"k", "K", "kΩ", "KΩ", "kohm", "Kohm", "kOhm", "KOhm"}:
                     ohm = num * 1e3
-                elif u in {"m", "meg"}:
+                elif u in {"M", "MΩ", "Mohm", "MOhm", "MEG", "Meg", "meg"}:
                     ohm = num * 1e6
-                elif u == "g":
+                elif u in {"G", "GΩ", "Gohm", "g"}:
                     ohm = num * 1e9
                 else:
                     ohm = num
             else:
                 ohm = -1.0
-        if ohm > 0:
+        if ohm >= 0:
             if ohm >= 1e6:
                 return f"{_format_num(ohm / 1e6)}M"
             if ohm >= 1e3:
@@ -116,6 +120,21 @@ def normalize_component_value(raw_val: str, designator: str = "") -> str:
             return f"{_format_num(ohm)}R"
 
     return re.sub(r"\s+", " ", cleaned).strip().lower()
+
+
+def _extract_passive_rating_key(raw_val: str, prefix: str) -> tuple[str, str]:
+    """Extract normalized (voltage, tolerance) tags so distinct ratings never merge."""
+    txt = str(raw_val or "").strip().replace("μ", "u").replace("µ", "u")
+    volt_tag = ""
+    tol_tag = ""
+    if prefix in {"C", "EC", "TC"}:
+        mv = _VOLT_EXTRACT_RE.search(txt)
+        if mv:
+            volt_tag = f"{_format_num(float(mv.group(1)))}V"
+    mt = _TOL_EXTRACT_RE.search(txt)
+    if mt:
+        tol_tag = f"{_format_num(float(mt.group(1)))}%"
+    return (volt_tag, tol_tag)
 
 
 def _extract_bom_value_map(bom_rows: list[Any] | None) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
@@ -156,7 +175,10 @@ def _board_dims_from_truth(design_truth: dict[str, Any]) -> tuple[float, float] 
     return (max(xs) - min(xs), max(ys) - min(ys))
 
 
-FREE_PROTO_DISCLAIMER_ZH = "尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。"
+FREE_PROTO_DISCLAIMER_ZH = (
+    "按本地静态参考规则（2026-12）与板框外接矩形估算；"
+    "实际免费资格（领券档位/1.6mm绿油/单片不拼板/沉金面积≤20%等）以嘉立创结算页为准。"
+)
 
 
 def evaluate_jlc_free_proto(
@@ -164,7 +186,7 @@ def evaluate_jlc_free_proto(
     width_mm: float | None,
     height_mm: float | None,
 ) -> dict[str, Any]:
-    """Single source of truth for JLCPCB free-prototype board-size eligibility."""
+    """Single source of truth for domestic JLC free-prototype board-size eligibility."""
     layers = int(layer_count or 2)
     if width_mm is None or height_mm is None or width_mm <= 0.0 or height_mm <= 0.0:
         return {
@@ -179,49 +201,61 @@ def evaluate_jlc_free_proto(
 
     w = float(width_mm)
     h = float(height_mm)
-    area_cm2 = (w * h) / 100.0
+    rw = round(w, 2)
+    rh = round(h, 2)
+    area_cm2 = (rw * rh) / 100.0
     board_size_mm = {
-        "width": round(w, 2),
-        "height": round(h, 2),
+        "width": rw,
+        "height": rh,
         "area_cm2": round(area_cm2, 2),
     }
 
     near_miss = False
     excess_mm: dict[str, float] | None = None
-    if layers <= 4 and w <= 100.0 and h <= 100.0:
-        eligible: bool | None = True
-        tier = "free_1_4l_100x100"
-        hint_zh = "符合 1–4L ≤100×100mm 免费打样尺寸"
-    elif layers == 6 and w <= 50.0 and h <= 50.0:
-        eligible = True
-        tier = "free_6l_enig_50x50"
-        hint_zh = "符合 6L 沉金 ≤50×50mm 免费打样尺寸"
-    elif layers <= 4:
-        eligible = False
-        tier = "paid_1_4l_over_100x100"
-        hint_zh = "超出 100×100mm 免费尺寸"
-        if w <= 105.0 and h <= 105.0:
-            near_miss = True
-            excess_mm = {
-                "limit_mm": 100.0,
-                "dx_mm": round(max(0.0, w - 100.0), 2),
-                "dy_mm": round(max(0.0, h - 100.0), 2),
-            }
+    if layers in {1, 2, 3, 4}:
+        if rw < 10.0 or rh < 10.0:
+            eligible: bool | None = False
+            tier = "paid_under_10x10"
+            hint_zh = "板框边长小于 10mm（嘉立创免费打样要求长宽均 ≥10mm）"
+        elif rw <= 100.0 and rh <= 100.0:
+            eligible = True
+            tier = "free_1_4l_100x100"
+            hint_zh = "符合 1–4L 10×10~100×100mm 免费打样参考尺寸"
+        else:
+            eligible = False
+            tier = "paid_1_4l_over_100x100"
+            hint_zh = "超出 100×100mm 免费尺寸"
+            if rw <= 105.0 and rh <= 105.0 and (rw > 100.0 or rh > 100.0):
+                near_miss = True
+                excess_mm = {
+                    "limit_mm": 100.0,
+                    "dx_mm": round(max(0.0, rw - 100.0), 2),
+                    "dy_mm": round(max(0.0, rh - 100.0), 2),
+                }
     elif layers == 6:
-        eligible = False
-        tier = "paid_6l_over_50x50"
-        hint_zh = "6 层板超出 50×50mm 免费尺寸"
-        if w <= 55.0 and h <= 55.0:
-            near_miss = True
-            excess_mm = {
-                "limit_mm": 50.0,
-                "dx_mm": round(max(0.0, w - 50.0), 2),
-                "dy_mm": round(max(0.0, h - 50.0), 2),
-            }
+        if rw < 10.0 or rh < 10.0:
+            eligible = False
+            tier = "paid_under_10x10"
+            hint_zh = "板框边长小于 10mm（嘉立创免费打样要求长宽均 ≥10mm）"
+        elif rw <= 100.0 and rh <= 100.0:
+            eligible = True
+            tier = "free_6l_100x100"
+            hint_zh = "符合 6L 10×10~100×100mm 免费打样参考尺寸（限 1.6mm 绿油单片，沉金面积≤20%）"
+        else:
+            eligible = False
+            tier = "paid_6l_over_100x100"
+            hint_zh = "6 层板超出 100×100mm 免费尺寸"
+            if rw <= 105.0 and rh <= 105.0 and (rw > 100.0 or rh > 100.0):
+                near_miss = True
+                excess_mm = {
+                    "limit_mm": 100.0,
+                    "dx_mm": round(max(0.0, rw - 100.0), 2),
+                    "dy_mm": round(max(0.0, rh - 100.0), 2),
+                }
     else:
         eligible = False
         tier = "paid_multilayer"
-        hint_zh = f"{layers} 层高端多层工艺（通常不适用基础免费券）"
+        hint_zh = f"{layers} 层工艺（通常不适用常规 1–4/6 层免费券）"
 
     return {
         "board_size_mm": board_size_mm,
@@ -267,7 +301,7 @@ def analyze_order_cost_tips(
             excess_parts.append(f"宽超 {dx:g}mm")
         if dy > 0:
             excess_parts.append(f"高超 {dy:g}mm")
-        if free_proto["jlc_free_proto_tier"] == "paid_1_4l_over_100x100":
+        if excess_parts and free_proto["jlc_free_proto_tier"] == "paid_1_4l_over_100x100":
             tips.append(
                 {
                     "code": "FREE_PROTO_NEAR_MISS",
@@ -275,25 +309,25 @@ def analyze_order_cost_tips(
                     "title": "免费打样券卡线（1–4L 100×100mm）",
                     "detail": (
                         f"当前外接矩形 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），"
-                        "略微收窄即可享受 1–4 层免费打样尺寸（以结算页为准）。"
+                        "略微收窄即可享受 1–4 层免费打样参考尺寸（以结算页为准）。"
                     ),
                 }
             )
-        elif free_proto["jlc_free_proto_tier"] == "paid_6l_over_50x50":
+        elif excess_parts and free_proto["jlc_free_proto_tier"] == "paid_6l_over_100x100":
             tips.append(
                 {
                     "code": "FREE_PROTO_NEAR_MISS_6L",
                     "severity": "warn",
-                    "title": "6 层沉金免费券卡线（50×50mm）",
+                    "title": "6 层免费券卡线（100×100mm）",
                     "detail": (
                         f"当前外接矩形 {w:.1f}×{h:.1f}mm（{'、'.join(excess_parts)}），"
-                        "略微收窄至 ≤50×50mm 可免 6 层沉金打样费（以结算页为准）。"
+                        "略微收窄至 ≤100×100mm 可符合 6 层免费打样参考尺寸（以结算页为准）。"
                     ),
                 }
             )
 
-    # 2. Same value + same package with multiple distinct LCSC codes (extra feeder swap fees)
-    spec_buckets: dict[tuple[str, str, str], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
+    # 2. Same value + same package (+ matching rating/tolerance) with multiple distinct LCSC codes
+    spec_buckets: dict[tuple[str, str, str, str, str], dict[str, list[str]]] = defaultdict(lambda: defaultdict(list))
     missing_lcsc_des: list[str] = []
     for comp in in_bom:
         des = str(comp.get("designator") or "").strip()
@@ -308,18 +342,19 @@ def analyze_order_cost_tips(
         raw_fp = fp_map.get(des) or str(comp.get("footprint_norm") or "")
         des_pref_m = re.match(r"^[A-Za-z]+", des)
         des_pref = des_pref_m.group(0).upper() if des_pref_m else ""
-        # Group passives (R/C/L) by normalized spec + package to avoid false positives on ICs/connectors
+        # Group passives (R/C/L) by normalized spec + package + rating to avoid dangerous merges
         if des_pref not in {"R", "C", "L"}:
             continue
         val_norm = normalize_component_value(raw_val, des)
         pkg_norm = normalize_package_key(raw_fp)
+        volt_tag, tol_tag = _extract_passive_rating_key(raw_val, des_pref)
         if not val_norm or not pkg_norm or not lcsc:
             continue
-        spec_buckets[(des_pref, pkg_norm, val_norm)][lcsc].append(des)
+        spec_buckets[(des_pref, pkg_norm, val_norm, volt_tag, tol_tag)][lcsc].append(des)
 
     duplicate_spec_groups: list[dict[str, Any]] = []
     total_extra_feeders = 0
-    for (des_pref, pkg_norm, val_norm), by_lcsc in sorted(spec_buckets.items()):
+    for (des_pref, pkg_norm, val_norm, volt_tag, tol_tag), by_lcsc in sorted(spec_buckets.items()):
         if len(by_lcsc) < 2:
             continue
         extra_cnt = len(by_lcsc) - 1
@@ -328,11 +363,12 @@ def analyze_order_cost_tips(
             {"lcsc_code": code, "designators": sorted(dess), "count": len(dess)}
             for code, dess in sorted(by_lcsc.items())
         ]
+        val_display = " ".join(p for p in (val_norm, volt_tag, tol_tag) if p)
         duplicate_spec_groups.append(
             {
                 "prefix": des_pref,
                 "package": pkg_norm,
-                "value": val_norm,
+                "value": val_display,
                 "distinct_lcsc_count": len(by_lcsc),
                 "extra_feeder_count": extra_cnt,
                 "codes": codes_summary,
@@ -393,7 +429,7 @@ def analyze_order_cost_tips(
                     "detail": "嘉立创 1–2 层板 ≤0.20mm 或特定小孔可能触发工艺加价，常规过孔建议 ≥0.30mm。",
                 }
             )
-        elif layer_count >= 4 and min_d < 0.20:
+        elif layer_count >= 3 and min_d < 0.20:
             tips.append(
                 {
                     "code": "SMALL_DRILL_TIER_ML",
@@ -459,6 +495,8 @@ def analyze_order_cost_tips(
 
     return {
         "layer_count": layer_count,
+        "component_count": len(comps),
+        "fitted_component_count": len(in_bom),
         "board_size_mm": free_proto["board_size_mm"],
         "jlc_free_proto_eligible": free_proto["jlc_free_proto_eligible"],
         "jlc_free_proto_tier": free_proto["jlc_free_proto_tier"],

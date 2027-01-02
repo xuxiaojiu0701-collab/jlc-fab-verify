@@ -326,6 +326,29 @@ def _render_copper_layer_1bit(
                     polys.append(pts_px)
                 if polys:
                     cv2.fillPoly(canvas, polys, color, lineType=cv2.LINE_8)
+            elif kind == "composite" and op.sub_ops:
+                bx0, by0, bx1, by1 = _op_bbox_mm(op, alignment)
+                px0, py0 = _mm_to_px(bx0, by0, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+                px1, py1 = _mm_to_px(bx1, by1, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+                sx0 = max(0, min(px0, px1) - 2)
+                sy0 = max(0, min(py0, py1) - 2)
+                sx1 = min(width_px - 1, max(px0, px1) + 2)
+                sy1 = min(height_px - 1, max(py0, py1) + 2)
+                if sx1 >= sx0 and sy1 >= sy0:
+                    sub_mask = _render_copper_layer_1bit(
+                        sx1 - sx0 + 1,
+                        sy1 - sy0 + 1,
+                        origin_x_mm,
+                        origin_y_mm,
+                        um_per_px,
+                        list(op.sub_ops),
+                        alignment,
+                        px_offset_x=px_offset_x + sx0,
+                        px_offset_y=px_offset_y + sy0,
+                        image_polarity="POS",
+                    )
+                    roi = canvas[sy0 : sy1 + 1, sx0 : sx1 + 1]
+                    roi[sub_mask > 0] = color
         return canvas
 
     # Fallback: Pillow 1-bit canvas with exact stadium ovals, capsule strokes, and even-odd regions
@@ -446,6 +469,29 @@ def _render_copper_layer_1bit(
                 draw.polygon(contours_px[0], fill=fill)
             elif len(contours_px) > 1:
                 _pil_draw_even_odd_region(img, contours_px, width_px, height_px, fill)
+        elif kind == "composite" and op.sub_ops:
+            bx0, by0, bx1, by1 = _op_bbox_mm(op, alignment)
+            px0, py0 = _mm_to_px(bx0, by0, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+            px1, py1 = _mm_to_px(bx1, by1, origin_x_mm, origin_y_mm, um_per_px, px_offset_x, px_offset_y)
+            sx0 = max(0, min(px0, px1) - 2)
+            sy0 = max(0, min(py0, py1) - 2)
+            sx1 = min(width_px - 1, max(px0, px1) + 2)
+            sy1 = min(height_px - 1, max(py0, py1) + 2)
+            if sx1 >= sx0 and sy1 >= sy0:
+                sub_mask = _render_copper_layer_1bit(
+                    sx1 - sx0 + 1,
+                    sy1 - sy0 + 1,
+                    origin_x_mm,
+                    origin_y_mm,
+                    um_per_px,
+                    list(op.sub_ops),
+                    alignment,
+                    px_offset_x=px_offset_x + sx0,
+                    px_offset_y=px_offset_y + sy0,
+                    image_polarity="POS",
+                )
+                if np.any(sub_mask > 0):
+                    img.paste(fill, (sx0, sy0), Image.fromarray((sub_mask > 0).astype(np.uint8) * 255))
     return np.asarray(img, dtype=np.uint8)
 
 
@@ -730,6 +776,18 @@ def _op_bbox_mm(op: GerberDrawOp, alignment: dict[str, Any]) -> tuple[float, flo
             xs = [p[0] for p in pts]
             ys = [p[1] for p in pts]
             return (min(xs), min(ys), max(xs), max(ys))
+    if kind == "composite":
+        if op.sub_ops:
+            bbs = [_op_bbox_mm(sub, alignment) for sub in op.sub_ops]
+            return (
+                min(b[0] for b in bbs),
+                min(b[1] for b in bbs),
+                max(b[2] for b in bbs),
+                max(b[3] for b in bbs),
+            )
+        cx, cy = transform_point(op.x0_mm, op.y0_mm, alignment)
+        half = math.hypot(max(0.0, op.width_mm) * 0.5, max(0.0, op.height_mm) * 0.5)
+        return (cx - half, cy - half, cx + half, cy + half)
     return (0.0, 0.0, 0.0, 0.0)
 
 
@@ -906,24 +964,57 @@ def _verify_shorts_tiled_fine(
                 break
             px_y0 = px_y1
 
+        # Pre-bucket ops, candidate pads, and drills into tiles once per layer to avoid O(tiles * N) scans
+        op_tile_buckets: dict[tuple[int, int], list[GerberDrawOp]] = {}
+        tile_span_px = FINE_TILE_STEP_PX
+        for op, (ox0, oy0, ox1, oy1) in zip(ops, op_bboxes):
+            gx0 = (ox0 - 0.2 - roi_x0) * fine_px_per_mm
+            gx1 = (ox1 + 0.2 - roi_x0) * fine_px_per_mm
+            gy0 = (oy0 - 0.2 - roi_y0) * fine_px_per_mm
+            gy1 = (oy1 + 0.2 - roi_y0) * fine_px_per_mm
+            tx_start = max(0, int(math.floor(gx0 / tile_span_px)))
+            tx_end = min(len(x_ranges) - 1, int(math.floor(max(gx0, gx1) / tile_span_px)))
+            ty_start = max(0, int(math.floor(gy0 / tile_span_px)))
+            ty_end = min(len(y_ranges) - 1, int(math.floor(max(gy0, gy1) / tile_span_px)))
+            for ty_i in range(ty_start, ty_end + 1):
+                for tx_i in range(tx_start, tx_end + 1):
+                    op_tile_buckets.setdefault((ty_i, tx_i), []).append(op)
+
+        pad_tile_buckets: dict[tuple[int, int], list[tuple[str, list[tuple[int, int]]]]] = {}
+        for pid, pts in pad_pts_by_pid:
+            seen_tiles: set[tuple[int, int]] = set()
+            for gx, gy in pts:
+                tx_i = min(len(x_ranges) - 1, max(0, gx // tile_span_px))
+                ty_i = min(len(y_ranges) - 1, max(0, gy // tile_span_px))
+                for cy_i in (ty_i, max(0, ty_i - 1)):
+                    for cx_i in (tx_i, max(0, tx_i - 1)):
+                        tkey = (cy_i, cx_i)
+                        if tkey not in seen_tiles:
+                            seen_tiles.add(tkey)
+                            pad_tile_buckets.setdefault(tkey, []).append((pid, pts))
+
+        drill_tile_buckets: dict[tuple[int, int], list[tuple[int, list[tuple[int, int]]]]] = {}
+        for h_idx, pts in drill_pts_in_roi:
+            seen_tiles_d: set[tuple[int, int]] = set()
+            for gx, gy in pts:
+                tx_i = min(len(x_ranges) - 1, max(0, gx // tile_span_px))
+                ty_i = min(len(y_ranges) - 1, max(0, gy // tile_span_px))
+                for cy_i in (ty_i, max(0, ty_i - 1)):
+                    for cx_i in (tx_i, max(0, tx_i - 1)):
+                        tkey = (cy_i, cx_i)
+                        if tkey not in seen_tiles_d:
+                            seen_tiles_d.add(tkey)
+                            drill_tile_buckets.setdefault(tkey, []).append((h_idx, pts))
+
         prev_row_bottom: list[np.ndarray | None] = [None] * len(x_ranges)
 
         for ty, (ty0, ty1) in enumerate(y_ranges):
             tile_h = ty1 - ty0 + 1
-            mm_y0 = roi_y0 + ty0 / fine_px_per_mm - 0.2
-            mm_y1 = roi_y0 + (ty1 + 1) / fine_px_per_mm + 0.2
             left_edge: np.ndarray | None = None
 
             for tx, (tx0, tx1) in enumerate(x_ranges):
                 tile_w = tx1 - tx0 + 1
-                mm_x0 = roi_x0 + tx0 / fine_px_per_mm - 0.2
-                mm_x1 = roi_x0 + (tx1 + 1) / fine_px_per_mm + 0.2
-
-                tile_ops = [
-                    op
-                    for op, (ox0, oy0, ox1, oy1) in zip(ops, op_bboxes)
-                    if not (ox1 < mm_x0 or ox0 > mm_x1 or oy1 < mm_y0 or oy0 > mm_y1)
-                ]
+                tile_ops = op_tile_buckets.get((ty, tx), [])
                 if not tile_ops and img_pol != "NEG":
                     left_edge = None
                     prev_row_bottom[tx] = None
@@ -987,7 +1078,7 @@ def _verify_shorts_tiled_fine(
                             fine_uf.union(int(g_cur), int(g_nbr))
 
                 # Sample candidate pads falling inside this tile
-                for pid, pts in pad_pts_by_pid:
+                for pid, pts in pad_tile_buckets.get((ty, tx), ()):
                     for gx, gy in pts:
                         lx, ly = gx - tx0, gy - ty0
                         if 0 <= lx < tile_w and 0 <= ly < tile_h:
@@ -997,7 +1088,7 @@ def _verify_shorts_tiled_fine(
                                 break
 
                 # Sample PTH drills falling inside this tile (all hit labels)
-                for h_idx, pts in drill_pts_in_roi:
+                for h_idx, pts in drill_tile_buckets.get((ty, tx), ()):
                     seen_gids: set[int] = set()
                     for gx, gy in pts:
                         lx, ly = gx - tx0, gy - ty0

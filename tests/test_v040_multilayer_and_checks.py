@@ -513,16 +513,16 @@ class TestV040MultilayerAndChecks(unittest.TestCase):
 
             s6_free = _make_summary(6, 50.0, 50.0, 12, 2)
             self.assertTrue(s6_free["jlc_free_proto_eligible"])
-            self.assertEqual(s6_free["jlc_free_proto_tier"], "free_6l_enig_50x50")
+            self.assertEqual(s6_free["jlc_free_proto_tier"], "free_6l_100x100")
             self.assertTrue(s6_free["components"]["double_side_smt_cost_alert"])
             self.assertEqual(s6_free["components"]["minor_smt_side"], "bottom")
             self.assertEqual(s6_free["components"]["minor_smt_count"], 2)
             self.assertEqual(s6_free["components"]["minor_smt_designators"], ["C1", "C2"])
             self.assertIn("省钱提示", s6_free["components"]["smt_cost_hint_zh"])
 
-            s6_paid = _make_summary(6, 80.0, 80.0, 12, 8)
+            s6_paid = _make_summary(6, 120.0, 80.0, 12, 8)
             self.assertFalse(s6_paid["jlc_free_proto_eligible"])
-            self.assertEqual(s6_paid["jlc_free_proto_tier"], "paid_6l_over_50x50")
+            self.assertEqual(s6_paid["jlc_free_proto_tier"], "paid_6l_over_100x100")
             self.assertFalse(s6_paid["components"]["double_side_smt_cost_alert"])
 
             s8 = _make_summary(8, 40.0, 40.0, 5, 0)

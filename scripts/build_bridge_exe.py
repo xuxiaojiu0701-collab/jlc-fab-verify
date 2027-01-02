@@ -365,7 +365,7 @@ def smoke_test_bridge_exe(exe_path: Path, root_dir: Path) -> dict[str, Any]:
                 raise RuntimeError(f"Timed out waiting for {base_url}/health?probe_gateway=0")
 
             # 4. GET / status dashboard + POST /mcp Streamable HTTP
-            print("[smoke] 4/8 checking GET / status dashboard & POST /mcp...", file=sys.stderr, flush=True)
+            print("[smoke] 4/7 checking GET / status dashboard & POST /mcp...", file=sys.stderr, flush=True)
             with urllib.request.urlopen(f"{base_url}/", timeout=5.0) as root_resp:
                 ctype = root_resp.headers.get("Content-Type", "")
                 html_text = root_resp.read().decode("utf-8")

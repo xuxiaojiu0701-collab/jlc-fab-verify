@@ -971,6 +971,8 @@ def compare_agent_reports(
     *,
     before_truth: dict[str, Any] | None = None,
     after_truth: dict[str, Any] | None = None,
+    before_cost_tips: dict[str, Any] | None = None,
+    after_cost_tips: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compare before/after agent_report.json payloads with anti-cheat baseline drift checks."""
     before_fp = _group_fingerprints(before_report)
@@ -1026,6 +1028,15 @@ def compare_agent_reports(
             drift_reasons.append(f"component_count decreased: {len(b_comps)} -> {len(a_comps)}")
         elif b_fitted and a_fitted < b_fitted:
             drift_reasons.append(f"fitted component count decreased: {b_fitted} -> {a_fitted}")
+    elif isinstance(before_cost_tips, dict) and isinstance(after_cost_tips, dict):
+        b_cnt = before_cost_tips.get("component_count")
+        a_cnt = after_cost_tips.get("component_count")
+        b_fit = before_cost_tips.get("fitted_component_count")
+        a_fit = after_cost_tips.get("fitted_component_count")
+        if isinstance(b_cnt, int) and isinstance(a_cnt, int) and b_cnt > 0 and a_cnt < b_cnt:
+            drift_reasons.append(f"component_count decreased: {b_cnt} -> {a_cnt}")
+        elif isinstance(b_fit, int) and isinstance(a_fit, int) and b_fit > 0 and a_fit < b_fit:
+            drift_reasons.append(f"fitted component count decreased: {b_fit} -> {a_fit}")
 
     baseline_drift_detected = bool(drift_reasons)
 

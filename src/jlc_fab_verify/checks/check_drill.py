@@ -83,11 +83,28 @@ def _greedy_match(
     max_dist_mm: float = 0.5,
 ) -> tuple[list[tuple[int, int, float]], set[int], set[int]]:
     candidates: list[tuple[float, int, int]] = []
-    for t_idx, t in enumerate(truth_items):
+    if len(truth_items) * len(fab_items) > 2500 and max_dist_mm > 0.0:
+        cell = max(max_dist_mm, 0.5)
+        grid: dict[tuple[int, int], list[int]] = {}
         for f_idx, f in enumerate(fab_items):
-            d = math.hypot(t.x_mm - f.x_mm, t.y_mm - f.y_mm)
-            if d <= max_dist_mm:
-                candidates.append((d, t_idx, f_idx))
+            key = (int(math.floor(f.x_mm / cell)), int(math.floor(f.y_mm / cell)))
+            grid.setdefault(key, []).append(f_idx)
+        for t_idx, t in enumerate(truth_items):
+            gx = int(math.floor(t.x_mm / cell))
+            gy = int(math.floor(t.y_mm / cell))
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    for f_idx in grid.get((gx + dx, gy + dy), ()):
+                        f = fab_items[f_idx]
+                        d = math.hypot(t.x_mm - f.x_mm, t.y_mm - f.y_mm)
+                        if d <= max_dist_mm:
+                            candidates.append((d, t_idx, f_idx))
+    else:
+        for t_idx, t in enumerate(truth_items):
+            for f_idx, f in enumerate(fab_items):
+                d = math.hypot(t.x_mm - f.x_mm, t.y_mm - f.y_mm)
+                if d <= max_dist_mm:
+                    candidates.append((d, t_idx, f_idx))
     candidates.sort(key=lambda item: item[0])
 
     matched: list[tuple[int, int, float]] = []

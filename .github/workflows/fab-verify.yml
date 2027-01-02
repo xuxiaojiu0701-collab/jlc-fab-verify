@@ -8,6 +8,13 @@ on:
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   contracts-and-unit-tests:
     name: Contracts, Packaging, Safety & Spike Smoke Tests
@@ -15,10 +22,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -93,10 +100,10 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: "pip"
@@ -110,8 +117,13 @@ jobs:
         run: |
           python scripts/build_bridge_exe.py --smoke-test
 
+      - name: Verify cross-platform .eext LF parity
+        shell: bash
+        run: |
+          git diff --exit-code -- extensions/easyeda-pro/jlc-fab-verify-inspector.eext || (echo "Windows .eext diverged from committed LF archive!" && exit 1)
+
       - name: Upload Windows standalone release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: jlc-fab-verify-windows-release
           path: |

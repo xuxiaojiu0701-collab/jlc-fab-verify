@@ -154,6 +154,7 @@ var edaEsbuildExportName = (() => {
             check_type: String(grp.check_type || 'outline_layers'),
             root_cause_code: String(grp.root_cause_code || grp.check_type || 'UNKNOWN'),
             severity: String(grp.severity || 'error'),
+            finding_tier: loc.finding_tier || grp.finding_tier || undefined,
             layer: loc.layer || null,
             designators: Array.isArray(loc.designators) ? loc.designators : (grp.designators || []),
             net_names: Array.isArray(loc.net_names) ? loc.net_names : (grp.net_names || []),
@@ -182,7 +183,14 @@ var edaEsbuildExportName = (() => {
         status: String(rawJson.verdict || 'FAIL').toUpperCase() === 'PASS' ? 'pass' : 'fail',
         variant: String(board.variant || 'default'),
         layer_count: Number(board.layer_count || 2),
+        alignment: rawJson.alignment || (board.max_residual_mm !== undefined ? {
+          passed: board.alignment_passed !== false,
+          max_residual_mm: Number(board.max_residual_mm || 0),
+          scale_factor: Number(board.scale_factor || 1),
+        } : null),
         degraded_checks: Array.isArray(rawJson.degraded_checks) ? rawJson.degraded_checks : [],
+        advisory_count: Number.isFinite(Number(rawJson.advisory_count)) ? Number(rawJson.advisory_count) : undefined,
+        run_diff: rawJson.run_diff && typeof rawJson.run_diff === 'object' ? rawJson.run_diff : null,
         zh_summary: typeof rawJson.zh_summary === 'string' ? rawJson.zh_summary : '',
         board_summary: rawJson.board_summary && typeof rawJson.board_summary === 'object' ? rawJson.board_summary : null,
         report_html_available: Boolean(rawJson.report_html_available),
@@ -221,6 +229,8 @@ var edaEsbuildExportName = (() => {
           ? rawJson.degraded_checks
           : (Array.isArray(summary.degraded_checks) ? summary.degraded_checks : []),
         zh_summary: typeof rawJson.zh_summary === 'string' ? rawJson.zh_summary : '',
+        advisory_count: Number.isFinite(Number(rawJson.advisory_count)) ? Number(rawJson.advisory_count) : undefined,
+        run_diff: rawJson.run_diff && typeof rawJson.run_diff === 'object' ? rawJson.run_diff : null,
         live_truth_diagnostics: rawJson.live_truth_diagnostics || null,
         board_summary: rawJson.board_summary && typeof rawJson.board_summary === 'object' ? rawJson.board_summary : null,
         report_html_available: Boolean(rawJson.report_html_available),
@@ -1266,26 +1276,39 @@ var edaEsbuildExportName = (() => {
       const mIn = /^(\d+)([rRkKmM])(\d+)$/.exec(noTol);
       let ohm = -1;
       if (mIn) {
-        const mul = { R: 1, K: 1e3, M: 1e6 }[mIn[2].toUpperCase()];
+        const mul = { r: 1, R: 1, k: 1e3, K: 1e3, m: 1e-3, M: 1e6 }[mIn[2]];
         ohm = Number(mIn[1] + '.' + mIn[3]) * mul;
       } else {
-        const mS = /^(\d+(?:\.\d+)?)(mΩ|mohm|Ω|ohm|r|k|kΩ|kohm|m|meg|g)?$/i.exec(noTol);
+        const mS = /^(\d+(?:\.\d+)?)(mΩ|mohm|mOhm|mR|m|MΩ|Mohm|MOhm|MEG|Meg|meg|M|kΩ|KΩ|kohm|Kohm|kOhm|KOhm|k|K|Ω|ohm|Ohm|OHM|r|R|GΩ|Gohm|G|g)?$/.exec(noTol);
         if (mS) {
-          const u = (mS[2] || '').toLowerCase();
-          const mul = (u === 'mω' || u === 'mohm') ? 1e-3
-            : (u === 'k' || u === 'kω' || u === 'kohm') ? 1e3
-            : (u === 'm' || u === 'meg') ? 1e6
-            : (u === 'g') ? 1e9 : 1;
+          const u = mS[2] || '';
+          const mul = (u === 'm' || u === 'mΩ' || u === 'mohm' || u === 'mOhm' || u === 'mR') ? 1e-3
+            : (u === 'k' || u === 'K' || u === 'kΩ' || u === 'KΩ' || u === 'kohm' || u === 'Kohm' || u === 'kOhm' || u === 'KOhm') ? 1e3
+            : (u === 'M' || u === 'MΩ' || u === 'Mohm' || u === 'MOhm' || u === 'MEG' || u === 'Meg' || u === 'meg') ? 1e6
+            : (u === 'G' || u === 'GΩ' || u === 'Gohm' || u === 'g') ? 1e9 : 1;
           ohm = Number(mS[1]) * mul;
         }
       }
-      if (ohm > 0) {
+      if (ohm >= 0) {
         if (ohm >= 1e6) return _fmtQuickNum(ohm / 1e6) + 'M';
         if (ohm >= 1e3) return _fmtQuickNum(ohm / 1e3) + 'k';
         return _fmtQuickNum(ohm) + 'R';
       }
     }
     return cleaned.toLowerCase();
+  }
+
+  function _extractQuickRatingKey(rawVal, pref) {
+    const txt = String(rawVal || '').replace(/[μµ]/g, 'u').trim();
+    let volt = '';
+    let tol = '';
+    if (pref === 'C' || pref === 'EC' || pref === 'TC') {
+      const mv = /(?:^|[\s/_,])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)/.exec(txt);
+      if (mv) volt = _fmtQuickNum(Number(mv[1])) + 'V';
+    }
+    const mt = /[±+\-]?\s*(\d+(?:\.\d+)?)\s*%/.exec(txt);
+    if (mt) tol = _fmtQuickNum(Number(mt[1])) + '%';
+    return volt + '|' + tol;
   }
 
   function _readCompSide(comp) {
@@ -1384,11 +1407,12 @@ var edaEsbuildExportName = (() => {
         _readCompAttr(c, 'LCSC Part') ||
         ''
       ).trim().toUpperCase();
+      const isIgnoredVendorText = /^(lcsc|立创|立创商城|-|n\/a|none)$/i.test(explicitSupplierPart);
+      const effectiveExplicit = isIgnoredVendorText ? '' : explicitSupplierPart;
       const rawSupplierId = String(
         _getVal(c, 'getState_SupplierId', ['supplierId', 'lcsc']) || ''
       ).trim().toUpperCase();
-      const lcsc = explicitSupplierPart || (lcscRe.test(rawSupplierId) ? rawSupplierId : '');
-      const isIgnoredVendorText = /^(lcsc|立创|立创商城|-|n\/a|none)$/i.test(explicitSupplierPart);
+      const lcsc = effectiveExplicit || (lcscRe.test(rawSupplierId) ? rawSupplierId : '');
       const addIntoBomRaw = _readCompAttr(c, 'Add into BOM');
       const isDnp = /^(no|false|0|否)$/i.test(addIntoBomRaw);
 
@@ -1402,9 +1426,9 @@ var edaEsbuildExportName = (() => {
       seenDes.get(des).push({ pid, xMm, yMm, side });
 
       if (!isDnp) {
-        if (!lcsc || isIgnoredVendorText) {
+        if (!lcsc) {
           missingLcscDes.push(des);
-        } else if (explicitSupplierPart && !lcscRe.test(explicitSupplierPart)) {
+        } else if (effectiveExplicit && !lcscRe.test(effectiveExplicit)) {
           pushFinding(
             'warn', 'bom_cpl', 'BOM_LCSC_FORMAT_INVALID', side, [des], pid ? [pid] : [], xMm, yMm,
             'Valid LCSC code matching Cxxxx',
@@ -1432,7 +1456,8 @@ var edaEsbuildExportName = (() => {
           const vn = _normalizeQuickVal(val, des);
           const pn = _normalizeQuickPkg(fpName);
           if (vn && pn) {
-            const key = pref + '|' + pn + '|' + vn;
+            const ratingKey = _extractQuickRatingKey(val, pref);
+            const key = pref + '|' + pn + '|' + vn + '|' + ratingKey;
             if (!specBuckets.has(key)) specBuckets.set(key, new Map());
             const byCode = specBuckets.get(key);
             if (!byCode.has(lcsc)) byCode.set(lcsc, []);
@@ -1601,8 +1626,13 @@ var edaEsbuildExportName = (() => {
         const head = typeof src[0] === 'string' ? src[0].toUpperCase() : '';
         if (head === 'R' && src.length >= 5) {
           const rx = Number(src[1]), ry = Number(src[2]), rw = Number(src[3]), rh = Number(src[4]);
-          extendBbox(rx, ry);
-          extendBbox(rx + rw, ry + rh);
+          const angDeg = src.length >= 6 ? Number(src[5] || 0) : 0;
+          const localCorners = [[0, 0], [rw, 0], [rw, -rh], [0, -rh]];
+          const rad = angDeg * Math.PI / 180;
+          const cosA = Math.cos(rad), sinA = Math.sin(rad);
+          for (const lc of localCorners) {
+            extendBbox(rx + lc[0] * cosA - lc[1] * sinA, ry + lc[0] * sinA + lc[1] * cosA);
+          }
           return;
         }
         if (head === 'CIRCLE' && src.length >= 4) {
@@ -1611,6 +1641,33 @@ var edaEsbuildExportName = (() => {
           extendBbox(cx + cr, cy + cr);
           return;
         }
+        const extendArcExtrema = (sx, sy, sweepDeg, ex, ey) => {
+          extendBbox(sx, sy);
+          extendBbox(ex, ey);
+          const sweep = Number(sweepDeg);
+          if (!Number.isFinite(sweep) || Math.abs(sweep) < 1e-3 || Math.abs(sweep) >= 359.99) return;
+          const dx = ex - sx, dy = ey - sy;
+          const chord = Math.hypot(dx, dy);
+          if (chord < 1e-6) return;
+          const halfRad = (Math.abs(sweep) * Math.PI / 180) * 0.5;
+          const sinH = Math.sin(halfRad);
+          if (Math.abs(sinH) < 1e-6) return;
+          const radius = chord / (2 * Math.abs(sinH));
+          const mx = (sx + ex) * 0.5, my = (sy + ey) * 0.5;
+          const distToCenter = Math.sqrt(Math.max(0, radius * radius - (chord * 0.5) * (chord * 0.5)));
+          const sgn = sweep > 0 ? 1 : -1;
+          const nx = -dy / chord, ny = dx / chord;
+          const sideSign = Math.abs(sweep) <= 180 ? sgn : -sgn;
+          const cx = mx + sideSign * nx * distToCenter;
+          const cy = my + sideSign * ny * distToCenter;
+          const a0 = Math.atan2(sy - cy, sx - cx);
+          const sweepRad = sweep * Math.PI / 180;
+          const steps = Math.max(4, Math.ceil(Math.abs(sweep) / 15));
+          for (let i = 1; i < steps; i += 1) {
+            const ang = a0 + sweepRad * (i / steps);
+            extendBbox(cx + radius * Math.cos(ang), cy + radius * Math.sin(ang));
+          }
+        };
         let idx = 0;
         let lastX = null, lastY = null;
         while (idx < src.length) {
@@ -1625,9 +1682,16 @@ var edaEsbuildExportName = (() => {
               continue;
             }
             if ((cmd === 'ARC' || cmd === 'CARC') && idx + 3 < src.length) {
-              lastX = Number(src[idx + 2]);
-              lastY = Number(src[idx + 3]);
-              extendBbox(lastX, lastY);
+              const sw = Number(src[idx + 1]);
+              const ex = Number(src[idx + 2]);
+              const ey = Number(src[idx + 3]);
+              if (lastX !== null && lastY !== null) {
+                extendArcExtrema(lastX, lastY, sw, ex, ey);
+              } else {
+                extendBbox(ex, ey);
+              }
+              lastX = ex;
+              lastY = ey;
               idx += 4;
               continue;
             }
@@ -1670,8 +1734,43 @@ var edaEsbuildExportName = (() => {
         if (Array.isArray(allArcs)) {
           for (const ar of allArcs) {
             if (isOutlineLayer(_getVal(ar, 'getState_Layer', ['layer']))) {
-              extendBbox(_getVal(ar, 'getState_StartX', ['startX']), _getVal(ar, 'getState_StartY', ['startY']));
-              extendBbox(_getVal(ar, 'getState_EndX', ['endX']), _getVal(ar, 'getState_EndY', ['endY']));
+              const sx = Number(_getVal(ar, 'getState_StartX', ['startX']));
+              const sy = Number(_getVal(ar, 'getState_StartY', ['startY']));
+              const ex = Number(_getVal(ar, 'getState_EndX', ['endX']));
+              const ey = Number(_getVal(ar, 'getState_EndY', ['endY']));
+              const sweep = Number(_getVal(ar, 'getState_ArcAngle', ['arcAngle', 'sweepAngle', 'angle']));
+              const cx = Number(_getVal(ar, 'getState_CenterX', ['centerX']));
+              const cy = Number(_getVal(ar, 'getState_CenterY', ['centerY']));
+              const rad = Math.abs(Number(_getVal(ar, 'getState_Radius', ['radius'])));
+              extendBbox(sx, sy);
+              extendBbox(ex, ey);
+              if (Number.isFinite(sweep) && Math.abs(sweep) > 1e-3 && Number.isFinite(sx) && Number.isFinite(sy) && Number.isFinite(ex) && Number.isFinite(ey)) {
+                const dx = ex - sx, dy = ey - sy;
+                const chord = Math.hypot(dx, dy);
+                if (chord > 1e-6) {
+                  const halfRad = (Math.abs(sweep) * Math.PI / 180) * 0.5;
+                  const sinH = Math.sin(halfRad);
+                  if (Math.abs(sinH) > 1e-6) {
+                    const rCalc = Number.isFinite(rad) && rad > 0 ? rad : chord / (2 * Math.abs(sinH));
+                    const mx = (sx + ex) * 0.5, my = (sy + ey) * 0.5;
+                    const distC = Math.sqrt(Math.max(0, rCalc * rCalc - (chord * 0.5) * (chord * 0.5)));
+                    const nx = -dy / chord, ny = dx / chord;
+                    const sideSign = (sweep > 0 ? 1 : -1) * (Math.abs(sweep) <= 180 ? 1 : -1);
+                    const cX = Number.isFinite(cx) ? cx : (mx + sideSign * nx * distC);
+                    const cY = Number.isFinite(cy) ? cy : (my + sideSign * ny * distC);
+                    const a0 = Math.atan2(sy - cY, sx - cX);
+                    const swRad = sweep * Math.PI / 180;
+                    const steps = Math.max(4, Math.ceil(Math.abs(sweep) / 15));
+                    for (let i = 1; i < steps; i += 1) {
+                      const ang = a0 + swRad * (i / steps);
+                      extendBbox(cX + rCalc * Math.cos(ang), cY + rCalc * Math.sin(ang));
+                    }
+                  }
+                }
+              } else if (Number.isFinite(cx) && Number.isFinite(cy) && Number.isFinite(rad) && rad > 0) {
+                extendBbox(cx - rad, cy - rad);
+                extendBbox(cx + rad, cy + rad);
+              }
             }
           }
         }
@@ -1681,26 +1780,38 @@ var edaEsbuildExportName = (() => {
         const wMm = Math.round((maxX - minX) * 0.0254 * 100) / 100;
         const hMm = Math.round((maxY - minY) * 0.0254 * 100) / 100;
         quickBoardSize = { width: wMm, height: hMm, area_cm2: Math.round((wMm * hMm) / 100 * 100) / 100 };
-        if (effectiveLayerCount <= 4 && wMm <= 100 && hMm <= 100) {
-          quickFreeOk = true;
-          quickFreeTier = 'free_1_4l_100x100';
-          quickFreeHintZh = '符合 1–4L ≤100×100mm 免费打样尺寸';
-        } else if (effectiveLayerCount === 6 && wMm <= 50 && hMm <= 50) {
-          quickFreeOk = true;
-          quickFreeTier = 'free_6l_enig_50x50';
-          quickFreeHintZh = '符合 6L 沉金 ≤50×50mm 免费打样尺寸';
-        } else if (effectiveLayerCount <= 4) {
-          quickFreeOk = false;
-          quickFreeTier = 'paid_1_4l_over_100x100';
-          quickFreeHintZh = '超出 100×100mm 免费尺寸';
+        if (effectiveLayerCount >= 1 && effectiveLayerCount <= 4) {
+          if (wMm < 10 || hMm < 10) {
+            quickFreeOk = false;
+            quickFreeTier = 'paid_under_10x10';
+            quickFreeHintZh = '板框边长小于 10mm（嘉立创免费打样要求长宽均 ≥10mm）';
+          } else if (wMm <= 100 && hMm <= 100) {
+            quickFreeOk = true;
+            quickFreeTier = 'free_1_4l_100x100';
+            quickFreeHintZh = '符合 1–4L 10×10~100×100mm 免费打样参考尺寸';
+          } else {
+            quickFreeOk = false;
+            quickFreeTier = 'paid_1_4l_over_100x100';
+            quickFreeHintZh = '超出 100×100mm 免费尺寸';
+          }
         } else if (effectiveLayerCount === 6) {
-          quickFreeOk = false;
-          quickFreeTier = 'paid_6l_over_50x50';
-          quickFreeHintZh = '6 层板超出 50×50mm 免费尺寸';
+          if (wMm < 10 || hMm < 10) {
+            quickFreeOk = false;
+            quickFreeTier = 'paid_under_10x10';
+            quickFreeHintZh = '板框边长小于 10mm（嘉立创免费打样要求长宽均 ≥10mm）';
+          } else if (wMm <= 100 && hMm <= 100) {
+            quickFreeOk = true;
+            quickFreeTier = 'free_6l_100x100';
+            quickFreeHintZh = '符合 6L 10×10~100×100mm 免费打样参考尺寸（限 1.6mm 绿油单片，沉金面积≤20%）';
+          } else {
+            quickFreeOk = false;
+            quickFreeTier = 'paid_6l_over_100x100';
+            quickFreeHintZh = '6 层板超出 100×100mm 免费尺寸';
+          }
         } else {
           quickFreeOk = false;
           quickFreeTier = 'paid_multilayer';
-          quickFreeHintZh = effectiveLayerCount + ' 层高端多层工艺';
+          quickFreeHintZh = effectiveLayerCount + ' 层工艺（通常不适用常规 1–4/6 层免费券）';
         }
       }
     } catch (_err) {
@@ -1708,20 +1819,21 @@ var edaEsbuildExportName = (() => {
     }
 
     const costTipsList = [];
-    if (quickBoardSize && quickFreeOk === false && effectiveLayerCount <= 4 && quickBoardSize.width <= 105 && quickBoardSize.height <= 105) {
-      costTipsList.push({
-        code: 'FREE_PROTO_NEAR_MISS',
-        severity: 'warn',
-        title: '免费打样券卡线（1–4L 100×100mm）',
-        detail: '当前外接矩形 ' + quickBoardSize.width.toFixed(1) + '×' + quickBoardSize.height.toFixed(1) + 'mm，略微收窄即可享受免费尺寸（以结算页为准）。',
-      });
-    } else if (quickBoardSize && quickFreeOk === false && effectiveLayerCount === 6 && quickBoardSize.width <= 55 && quickBoardSize.height <= 55) {
-      costTipsList.push({
-        code: 'FREE_PROTO_NEAR_MISS_6L',
-        severity: 'warn',
-        title: '6 层沉金免费券卡线（50×50mm）',
-        detail: '当前外接矩形 ' + quickBoardSize.width.toFixed(1) + '×' + quickBoardSize.height.toFixed(1) + 'mm，略微收窄至 ≤50×50mm 可免 6 层沉金打样费（以结算页为准）。',
-      });
+    if (quickBoardSize && quickFreeOk === false && (quickFreeTier === 'paid_1_4l_over_100x100' || quickFreeTier === 'paid_6l_over_100x100')) {
+      const dx = Math.round(Math.max(0, quickBoardSize.width - 100) * 100) / 100;
+      const dy = Math.round(Math.max(0, quickBoardSize.height - 100) * 100) / 100;
+      if (quickBoardSize.width <= 105 && quickBoardSize.height <= 105 && (dx > 0 || dy > 0)) {
+        const excessParts = [];
+        if (dx > 0) excessParts.push('宽超 ' + dx + 'mm');
+        if (dy > 0) excessParts.push('高超 ' + dy + 'mm');
+        const is6 = quickFreeTier === 'paid_6l_over_100x100';
+        costTipsList.push({
+          code: is6 ? 'FREE_PROTO_NEAR_MISS_6L' : 'FREE_PROTO_NEAR_MISS',
+          severity: 'warn',
+          title: is6 ? '6 层免费券卡线（100×100mm）' : '免费打样券卡线（1–4L 100×100mm）',
+          detail: '当前外接矩形 ' + quickBoardSize.width.toFixed(1) + '×' + quickBoardSize.height.toFixed(1) + 'mm（' + excessParts.join('、') + '），略微收窄即可符合免费打样参考尺寸（以结算页为准）。',
+        });
+      }
     }
     if (dupGroups.length > 0) {
       costTipsList.push({
@@ -1793,7 +1905,7 @@ var edaEsbuildExportName = (() => {
           jlc_free_proto_eligible: quickFreeOk,
           jlc_free_proto_tier: quickFreeTier,
           jlc_free_proto_hint_zh: quickFreeHintZh,
-          sizing_basis_note_zh: '尺寸按板框外接矩形估算；实际免费打样资格以嘉立创结算页当期规则为准。',
+          sizing_basis_note_zh: '按本地静态参考规则（2026-12）与板框外接矩形估算；实际免费资格（领券档位/1.6mm绿油/单片不拼板/沉金面积≤20%等）以嘉立创结算页为准。',
           duplicate_spec_groups: dupGroups,
           extra_feeder_count: extraFeeders,
           missing_lcsc_count: missingLcscDes.length,
@@ -1838,13 +1950,18 @@ var edaEsbuildExportName = (() => {
       typeof options === 'object' &&
       (options._fromRpc || options.bridgeUrl || options.bridge_url || options.autoOpenPanel === false || options.projectPath || options.project_path)
     );
+    const shouldPrecheck = !isProgrammatic || Boolean(opts.precheckBridge);
+    const silentOffline = Boolean(opts.silentOffline);
     let bridgeUrl = _normalizeBridgeUrl(opts.bridgeUrl || opts.bridge_url);
-    if (!isProgrammatic) {
+    if (shouldPrecheck) {
       try {
         const found = await discoverBridgeUrl(opts.bridgeUrl || opts.bridge_url);
         bridgeUrl = found.bridgeUrl;
       } catch (probeErr) {
         const probeMsg = String(probeErr && probeErr.message ? probeErr.message : probeErr);
+        if (silentOffline) {
+          throw new Error('Bridge offline: ' + probeMsg);
+        }
         try {
           const quickRes = await runQuickOfflineCheck({ autoOpenPanel: opts.autoOpenPanel });
           return quickRes;
@@ -2018,21 +2135,45 @@ var edaEsbuildExportName = (() => {
         }
         handledCount += 1;
       } else if (evType === 'locate' && evPayload.finding) {
-        const locRes = await locateFindingOnCanvas(evPayload.finding);
-        await _bridgeFetchJson(baseUrl + '/events/ack', {
-          method: 'POST',
-          body: { seq: evSeq, result: locRes },
-        });
-        if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
+        let locRes;
+        try {
+          locRes = await locateFindingOnCanvas(evPayload.finding);
+        } catch (locErr) {
+          locRes = {
+            ok: false,
+            error: String(locErr && locErr.message ? locErr.message : locErr),
+          };
+        }
+        try {
+          await _bridgeFetchJson(baseUrl + '/events/ack', {
+            method: 'POST',
+            body: { seq: evSeq, result: locRes },
+          });
+        } catch (_ackErr) {
+          // Ignore transient ack failure so remaining events still execute
+        }
+        if (locRes && locRes.ok !== false && typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
           eda.sys_MessageBus.publish(TOPIC_BRIDGE_EVENT, { type: 'locate', seq: evSeq, finding_id: locRes.findingId });
         }
         handledCount += 1;
       } else if (evType === 'clear') {
-        const clrRes = await clearHighlights(true);
-        await _bridgeFetchJson(baseUrl + '/events/ack', {
-          method: 'POST',
-          body: { seq: evSeq, result: clrRes },
-        });
+        let clrRes;
+        try {
+          clrRes = await clearHighlights(true);
+        } catch (clrErr) {
+          clrRes = {
+            ok: false,
+            error: String(clrErr && clrErr.message ? clrErr.message : clrErr),
+          };
+        }
+        try {
+          await _bridgeFetchJson(baseUrl + '/events/ack', {
+            method: 'POST',
+            body: { seq: evSeq, result: clrRes },
+          });
+        } catch (_ackErr) {
+          // Ignore transient ack failure so remaining events still execute
+        }
         handledCount += 1;
       } else if (evType === 'verify_live') {
         _toast('🤖 AI 正在遥控 FabVerify 导出并校验当前 PCB...', 'info', 4);

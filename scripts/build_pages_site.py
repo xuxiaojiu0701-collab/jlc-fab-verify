@@ -84,7 +84,7 @@ def _copy_assets(out_dir: Path) -> None:
 
 
 def _render_index_html(manifest: dict[str, Any]) -> str:
-    version = html.escape(str(manifest.get("tool_version") or "0.6.0"))
+    version = html.escape(str(manifest.get("tool_version") or "0.6.4"))
     scenarios = list(manifest.get("scenarios") or [])
     tabs_html: list[str] = []
     default_report_url = "showcase/index.html"
@@ -365,9 +365,10 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
       <div class="eyebrow">✦ #嘉立创EDA AI生态热身赛 · 工具生态赛道 · MIT 开源 · 100% 本地只读</div>
       <h1>DRC 之后、下单之前的<br /><span class="grad">最后一道生产包验真门禁</span></h1>
       <p class="lead">
+        <strong>与嘉立创 DRC 零冲突</strong> · <strong>一行 URL <code>/mcp</code> 让 AI 遥控插件</strong> ·
+        <strong>常驻 1–6L 100×100mm 免费尺寸 &amp; 省钱体检</strong> · <strong>手焊助手 iBOM 一键直达</strong>。
         无需安装软件、无需下载 <code>.exe</code>，下方直接点开由真实 2 层 / 4 层开源工程生成的
-        <strong>多层 1-bit 光栅铜皮叠图报告</strong>。核对 Gerber、<code>G85</code> 槽孔、阻焊钢网开窗、
-        <code>.evar</code> 装配变体与 BOM/CPL 三向一致性，专治“软件 DRC 全绿、板子寄回来报废”。
+        <strong>多层 1-bit 光栅铜皮叠图报告</strong>（Gerber / <code>G85</code> 槽孔 / 阻焊钢网 / <code>.evar</code> 变体 / BOM·CPL 三向一致性）。
       </p>
       <div class="cta-row">
         <a class="btn btn-primary" href="#live-demo">直接交互体验 4 层板报告 ↓</a>
@@ -378,7 +379,7 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
       <div class="stats">
         <div class="stat">
           <div class="stat-num">100%</div>
-          <div class="stat-lbl">G6 缺陷注入召回率（27/27 · 0 误报）</div>
+          <div class="stat-lbl">G6 缺陷注入召回率（37/37 · 0 误报）</div>
         </div>
         <div class="stat">
           <div class="stat-num">1–16+L</div>
@@ -498,7 +499,7 @@ def _render_index_html(manifest: dict[str, Any]) -> str:
             <li>打开任意 PCB → 点击顶部菜单 <strong>FabVerify → 一键导出并校验当前 PCB</strong>，秒出《出厂签收体检单》与交互叠图。</li>
           </ol>
           <div class="note-box">
-            <strong>常见提醒：</strong>仅查看别人导出的 JSON 报告无需 <code>.exe</code>；点击「一键实检」报 <code>HTTP 500</code> 时，99% 是未打开 <code>jlc-verify-bridge.exe</code> 或未勾选「允许外部交互」。
+            <strong>常见提醒：</strong>没开 <code>.exe</code> 也可直接点面板「⚡ 免 .exe 极速体检」秒查层数/板框/位号/料号/省钱项，或离线查看 JSON 报告；点击「一键实检」报 <code>HTTP 500</code> 时，99% 是未打开 <code>jlc-verify-bridge.exe</code> 或未勾选「允许外部交互」。
           </div>
         </div>
       </div>

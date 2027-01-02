@@ -24,7 +24,7 @@ body:
     id: version
     attributes:
       label: 版本号（扩展与伴侣）
-      placeholder: 例如 v0.6.0（EasyEDA Pro V4.1.70+ / Windows 11）
+      placeholder: 例如 v0.6.4（EasyEDA Pro V4.1.70+ / Windows 11）
     validations:
       required: true
   - type: textarea

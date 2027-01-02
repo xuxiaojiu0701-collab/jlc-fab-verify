@@ -3,7 +3,7 @@
 `jlc-fab-verify` pairs the offline deterministic verification engine with bidirectional human, AI agent, and EasyEDA Pro workflows—while keeping every source project, exported package, and active PCB canvas **strictly read-only**:
 
 1. **Standalone Interactive `report.html` Workbench**: zero-CDN, single-file offline HTML/SVG workbench generated on every `--report-format html` / `all` run.
-2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.4.1`)**:
+2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.6.4`)**:
    - **Mode A — Offline Read-Only JSON Inspector**: Zero local server required; load `verify_findings.json` or `agent_report.json` directly inside EasyEDA Pro.
    - **Mode B — One-Click Live PCB & External Variant Verification (`POST /verify-live`, `POST /verify`, `POST /variants`)**: Export Gerber/BOM/CPL straight from the open PCB or verify an external manufacturing archive with `.evar` variant selection, inline Gerber copper evidence crops, and one-click **Copy AI Fix Prompt**.
    - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` Loop**: AI coding agents calling `jlc-verify-mcp` (`verify_fab_package` / `locate_finding_in_easyeda`) push updates and locate instructions straight to `jlc-verify-bridge` (`127.0.0.1:49635`), highlighting and zooming inside EasyEDA Pro without requiring third-party gateway plugins (while retaining `Run API Gateway` fallback on `127.0.0.1:49620–49629`).
@@ -72,14 +72,18 @@ python scripts/build_bridge_exe.py --smoke-test
 | `/health` | `GET` | Service status, `extension_connected`, `event_seq`, `gateway` |
 | `/report/findings` | `GET` | Current enriched report, alignment summary, crop URLs, and AI fix prompts |
 | `/report/crops/<name>.png` | `GET` | Safe single-segment PNG evidence crop serving |
-| `/events?since=0&wait=10&client=eext` | `GET` | Long-poll event stream for `.eext` (`report_updated`, `locate`, `clear`) |
-| `/events/ack` | `POST` | Canvas locate/clear execution acknowledgement from `.eext` |
+| `/events?since=0&wait=10&client=eext` | `GET` | Long-poll event stream for `.eext` (`report_updated`, `locate`, `clear`, `verify_live`, `highlight`, `open_panel`) |
+| `/events/ack` | `POST` | Canvas locate/clear/remote-action execution acknowledgement from `.eext` |
+| `/mcp` | `POST` | Zero-Python MCP Streamable HTTP (JSON-RPC 2.0) endpoint exposing all 8 read-only tools |
+| `/remote/verify-live` | `POST` | Trigger active PCB export + verification on connected `.eext` and return enriched findings |
+| `/remote/control` | `POST` | Read-only canvas view control (`status`, `highlight`, `open_panel`, `open_report`, `clear`) |
+| `/autostart` | `GET` / `POST` | Query or toggle silent Windows login autostart (tray-resident companion) |
 | `/variants` | `POST` | Read-only `.evar` assembly variant discovery |
 | `/verify` | `POST` | Full verification of local `.eprj3` + external package directory or `.zip` |
 | `/verify-live` | `POST` | Verification from live `.epcb2` / `.epro2` + `footprint_sources` + Base64 Gerber/BOM/CPL export bundle (`application/json` or `multipart/form-data` with `X-JLC-Fab-Verify: 1`) |
 | `/push-report` | `POST` | Push an external CLI/MCP report directory into the live bridge and `.eext` |
-| `/report.html` / `/report` | `GET` | Same-origin (`http://127.0.0.1:49635/report.html`) interactive report viewer (supports `?v=<rev>`) |
-| `/open-report` | `POST` | Open the active `report.html` in the default loopback browser |
+| `/report.html` / `/report` | `GET` | Same-origin (`http://127.0.0.1:49635/report.html`) interactive report viewer (supports `?v=<rev>&tab=ibom`) |
+| `/open-report` | `POST` | Open the active `report.html` (or hand-solder iBOM with `{"view":"ibom"}`) in the default loopback browser |
 | `/badge` | `GET` | Read local offline ENIG-1K genesis badge state (`%LOCALAPPDATA%\FabVerify\enig_badge.json`) |
 | `/badge/forge` | `POST` | User-triggered read-only GitHub public Star check & permanent single-machine seal |
 | `/badge/theme` | `POST` | Toggle synced Matte Black + 24K ENIG Gold theme across console, panel & `report.html` |
