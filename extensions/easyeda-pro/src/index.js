@@ -1303,7 +1303,7 @@ var edaEsbuildExportName = (() => {
     let volt = '';
     let tol = '';
     if (pref === 'C' || pref === 'EC' || pref === 'TC') {
-      const mv = /(?:^|[\s/_,])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)/.exec(txt);
+      const mv = /(?:^|[\s/_,]|[pnuµμm]?[fF])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)/.exec(txt);
       if (mv) volt = _fmtQuickNum(Number(mv[1])) + 'V';
     }
     const mt = /[±+\-]?\s*(\d+(?:\.\d+)?)\s*%/.exec(txt);
@@ -2203,10 +2203,14 @@ var edaEsbuildExportName = (() => {
             error: String(vErr && vErr.message ? vErr.message : vErr),
           };
         }
-        await _bridgeFetchJson(baseUrl + '/events/ack', {
-          method: 'POST',
-          body: { seq: evSeq, result: ackPayload },
-        });
+        try {
+          await _bridgeFetchJson(baseUrl + '/events/ack', {
+            method: 'POST',
+            body: { seq: evSeq, result: ackPayload },
+          });
+        } catch (_ackErr) {
+          // Ignore transient ack failure so remaining events still execute
+        }
         if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
           eda.sys_MessageBus.publish(TOPIC_BRIDGE_EVENT, { type: 'verify_live', seq: evSeq, ok: ackPayload.ok });
         }
@@ -2218,10 +2222,14 @@ var edaEsbuildExportName = (() => {
         } catch (hlErr) {
           hlRes = { ok: false, error: String(hlErr && hlErr.message ? hlErr.message : hlErr) };
         }
-        await _bridgeFetchJson(baseUrl + '/events/ack', {
-          method: 'POST',
-          body: { seq: evSeq, result: hlRes },
-        });
+        try {
+          await _bridgeFetchJson(baseUrl + '/events/ack', {
+            method: 'POST',
+            body: { seq: evSeq, result: hlRes },
+          });
+        } catch (_ackErr) {
+          // Ignore transient ack failure so remaining events still execute
+        }
         if (typeof eda !== 'undefined' && eda.sys_MessageBus && typeof eda.sys_MessageBus.publish === 'function') {
           eda.sys_MessageBus.publish(TOPIC_BRIDGE_EVENT, { type: 'highlight', seq: evSeq, ok: Boolean(hlRes && hlRes.ok) });
         }
@@ -2233,10 +2241,14 @@ var edaEsbuildExportName = (() => {
         } catch (_opErr) {
           panelOpened = false;
         }
-        await _bridgeFetchJson(baseUrl + '/events/ack', {
-          method: 'POST',
-          body: { seq: evSeq, result: { ok: true, opened: panelOpened } },
-        });
+        try {
+          await _bridgeFetchJson(baseUrl + '/events/ack', {
+            method: 'POST',
+            body: { seq: evSeq, result: { ok: true, opened: panelOpened } },
+          });
+        } catch (_ackErr) {
+          // Ignore transient ack failure so remaining events still execute
+        }
         handledCount += 1;
       }
     }

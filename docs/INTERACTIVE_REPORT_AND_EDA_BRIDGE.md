@@ -3,7 +3,7 @@
 `jlc-fab-verify` pairs the offline deterministic verification engine with bidirectional human, AI agent, and EasyEDA Pro workflows—while keeping every source project, exported package, and active PCB canvas **strictly read-only**:
 
 1. **Standalone Interactive `report.html` Workbench**: zero-CDN, single-file offline HTML/SVG workbench generated on every `--report-format html` / `all` run.
-2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.6.4`)**:
+2. **Native `.eext` Extension & Bidirectional `jlc-verify-bridge` (`v0.7.0`)**:
    - **Mode A — Offline Read-Only JSON Inspector**: Zero local server required; load `verify_findings.json` or `agent_report.json` directly inside EasyEDA Pro.
    - **Mode B — One-Click Live PCB & External Variant Verification (`POST /verify-live`, `POST /verify`, `POST /variants`)**: Export Gerber/BOM/CPL straight from the open PCB or verify an external manufacturing archive with `.evar` variant selection, inline Gerber copper evidence crops, and one-click **Copy AI Fix Prompt**.
    - **Mode C — Live AI MCP ↔ Bridge ↔ `.eext` Loop**: AI coding agents calling `jlc-verify-mcp` (`verify_fab_package` / `locate_finding_in_easyeda`) push updates and locate instructions straight to `jlc-verify-bridge` (`127.0.0.1:49635`), highlighting and zooming inside EasyEDA Pro without requiring third-party gateway plugins (while retaining `Run API Gateway` fallback on `127.0.0.1:49620–49629`).
@@ -22,6 +22,9 @@ jlc-verify --project ./examples/board_a_2layer/project --package ./examples/boar
 - Dual interactive Top / Bottom / Split (plus dynamic **`Inner1..InnerN`** for 4/6/8+ layer boards) SVG viewports with aligned 1-bit Gerber copper overlays, **Chinese / English toggle** (defaults to Chinese with plain-language `zh_*` cards), live ENIG theme sync over loopback, wheel zoom, drag pan, live `(mm | mil)` cursor readout, and layer visibility toggles (`Outline`, `Copper`, `Pads`, `Mask/Paste`, `Drills/Vias`, `Findings`).
 - Severity pills (`All`, `Fatal`, `Error`, `Warn`), check/layer dropdowns, instant search, and `List` / `Grouped by Root Cause` views.
 - Right-side Defect Inspector showing expected vs. actual deltas, EasyEDA Pro remediation steps, base64-inlined high-resolution PNG crop lightbox, **Copy Fix Plan (MD)**, **Copy Locate JS**, and **Locate in EasyEDA Pro**.
+- **Hand-Solder Interactive BOM (`iBOM`) tab**: groups fitted/DNP components by value, package, side, and LCSC part number; supports **LCSC bag QR / `Cxxxx` quick-scan & highlight** (auto-switching to split view for double-sided parts), **canvas reverse lookup** (click any part on the PCB to highlight its group), **SMT `Pin-1` / polarity arrows layer**, **`1:1` real-scale printable footprint check sheet** (`50.0 mm` ruler), `Print Map` (`@media print`), quick mark-soldered persistence in `localStorage`, keyboard navigation (`↑/↓/J/K`), and full ZH/EN toggle.
+- **Revision Copper Diff & Reusable GitHub Action (`v0.7.0`)**: `jlc-verify diff` / MCP `diff_fab_revisions` generate 1-bit Red/Green/Gray copper diff PNGs, `fab_diff.md`, and zero-CDN `diff_report.html`; repo-root `action.yml` enables 6-line PR automated verification & review comments.
+- **Always-Visible Free-Proto & Cost-Saving Checklist**: green/amber/grey chips clearly separate locally verified static rules (`board size`, `min drill`, `fine-pitch BGA <0.50mm`) from manual checkout items (`1.6mm thickness / 4–6L green mask / no panelization / ENIG area ≤20% / account coupon tier`).
 - Clean **PASS** runs display a green verification badge while keeping the Top/Bottom interactive PCB viewport active.
 
 ---

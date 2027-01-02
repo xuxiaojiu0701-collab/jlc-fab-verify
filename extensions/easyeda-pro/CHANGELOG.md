@@ -2,6 +2,21 @@
 
 本文件记录 **FabVerify 制造验证助手**（`fab-verify-inspector`）嘉立创 EDA 专业版扩展的主要版本更新。
 
+## [0.7.0] - 2027-01-02
+
+### 冲冠大版本：像素级铜皮 Diff + 可复用 GitHub Action + 标杆级 iBOM + 工厂提示
+- **王牌 1 · 两版生产包 1-bit 像素级铜皮 Diff + 结构化 ECO 审查（`jlc-verify diff` / MCP `diff_fab_revisions`）**：
+  - 自动对齐两版制造包并逐层输出 **红（删铜）/ 绿（增铜）/ 灰（未变）** 像素级差异 PNG、`fab_diff.json`、`fab_diff.md` 与零 CDN 交互式 `diff_report.html`（含风险标签 `LAYER_REMOVED` / `FREE_PROTO_LOST` / `CPL_SIDE_FLIPPED` / `DRILL_REMOVED` 等）。
+  - 同步输出结构化 ECO：BOM 增删改、CPL 移位/旋转/翻面、PTH/NPTH 钻孔增删与改径、板框与免费打样资格变化。
+- **王牌 2 · 标准可复用 GitHub Action（`action.yml`）**：
+  - 任意开源硬件仓库只需 6 行 YAML 即可在 push / PR 自动执行只读核验、可选版本 Diff，并在 PR 下自动创建/更新结构化审板评论。
+- **王牌 3 · 标杆级交互手焊助手（`report.html` iBOM）**：
+  - 新增 **立创料袋扫码 / `Cxxxx` 秒搜全板高亮**（双面自动分屏、一键「标为已焊」）、**画布反向点选（Reverse Lookup）**、**SMT 极性 / `Pin-1` 方向箭头图层开关**、**`1:1` 真实物理尺寸打印封装核对（带 `50.0 mm` 校验标尺）** 与普通位号图打印；补齐 EN 双语翻译。
+- **王牌 4 · 零误报工厂提示 & 透明免费打样核查条**：
+  - 新增 **丝印压焊盘/开窗提示**（`SILKSCREEN_ON_PAD_ADVISORY`）、**细间距 IC 缺 SMT 光学定位点 Mark 点提示**（`SMT_FIDUCIAL_MISSING_ADVISORY`）与 **`<0.50mm` 细间距 BGA 提示**（均为纯 `info`，零误报不阻断 `PASS`）。
+  - 新增绿/黄/灰透明核查条，明确区分本地已核验项与「待结算页人工确认灰项」。
+- **含原 `v0.6.5` 全部修复**：iBOM 点位号后缩放 `NaN`（P0）、`10uF25V` 无空格耐压误合并（P1）、iBOM 方向键串台（P1）、`/events/ack` 全覆盖异常兜底（P1）、分窗热焊盘多 flash 阻焊聚合（P2），以及全套 `2027-01-01` 真实实机截图 / `hero_demo.webp` / `demo.gif` 与大赛目标验收表。
+
 ## [0.6.4] - 2027-01-02
 
 ### 修复与加固（规则纠偏 + P0/P1 健壮性 + 跨平台可复现打包）

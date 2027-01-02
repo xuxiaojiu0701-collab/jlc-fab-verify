@@ -133,22 +133,16 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
             for cell in _grid_cells(*pb):
                 cand_indices.update(flash_grid.get(cell, ()))
 
-            best_f = None
-            best_dist = float("inf")
-            best_score = (-1.0, float("-inf"))
+            ov_flashes: list[tuple[float, float, tuple[float, float, float, float, float, float]]] = []
             for f_idx in cand_indices:
                 fcx, fcy, fx0, fy0, fx1, fy1 = xf_flashes[f_idx]
                 ox = min(px1, fx1) - max(px0, fx0)
                 oy = min(py1, fy1) - max(py0, fy0)
                 if ox > 1e-6 and oy > 1e-6:
                     d = math.hypot(fcx - px, fcy - py)
-                    score = (ox * oy, -d)
-                    if score > best_score:
-                        best_score = score
-                        best_dist = d
-                        best_f = xf_flashes[f_idx]
+                    ov_flashes.append((ox * oy, d, xf_flashes[f_idx]))
 
-            if best_f is None:
+            if not ov_flashes:
                 findings.append(
                     make_finding(
                         check_type="pad_mask",
@@ -168,67 +162,99 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                 )
                 continue
 
+            # Aggregate windowed/split solder-mask openings (e.g., thermal pads with multiple sub-windows)
+            ov_flashes.sort(key=lambda item: (item[0], -item[1]), reverse=True)
+            best_dist = ov_flashes[0][1]
+            best_f = ov_flashes[0][2]
+            is_windowed_opening = False
+            if len(ov_flashes) >= 2:
+                pad_w = max(0.0, px1 - px0)
+                pad_h = max(0.0, py1 - py0)
+                pad_area = pad_w * pad_h
+                covered_area = min(pad_area, sum(item[0] for item in ov_flashes)) if pad_area > 0.0 else 0.0
+                ux0 = min(item[2][2] for item in ov_flashes)
+                uy0 = min(item[2][3] for item in ov_flashes)
+                ux1 = max(item[2][4] for item in ov_flashes)
+                uy1 = max(item[2][5] for item in ov_flashes)
+                ucx = (ux0 + ux1) * 0.5
+                ucy = (uy0 + uy1) * 0.5
+                union_margin = min(px0 - ux0, ux1 - px1, py0 - uy0, uy1 - py1)
+                inset_tol = max(mask_tol * 2.5, 0.35 * min(pad_w, pad_h))
+                if (
+                    pad_area > 0.0
+                    and covered_area >= 0.45 * pad_area
+                    and math.hypot(ucx - px, ucy - py) <= max(mask_tol, 0.25 * max(pad_w, pad_h))
+                    and union_margin >= -inset_tol
+                ):
+                    is_windowed_opening = True
+                    best_f = (ucx, ucy, ux0, uy0, ux1, uy1)
+                    best_dist = math.hypot(ucx - px, ucy - py)
+
             fcx, fcy, fx0, fy0, fx1, fy1 = best_f
             neighbor_indices: set[int] = set()
             for cell in _grid_cells(fx0, fy0, fx1, fy1):
                 neighbor_indices.update(pad_grid.get(cell, ()))
 
-            min_exp = min(px0 - fx0, fx1 - px1, py0 - fy0, fy1 - py1)
-            p_net = pad.get("net_name")
-            is_same_net_gang = False
-            if min_exp >= -mask_tol and p_net:
-                for q_idx in neighbor_indices:
-                    if q_idx == p_idx:
-                        continue
-                    q = side_pads[q_idx]
-                    if q.get("net_name") == p_net:
-                        qb = pad_bboxes[q_idx]
-                        if (min(fx1, qb[2]) - max(fx0, qb[0]) > 1e-6) and (
-                            min(fy1, qb[3]) - max(fy0, qb[1]) > 1e-6
-                        ):
-                            is_same_net_gang = True
-                            break
+            if not is_windowed_opening:
+                min_exp = min(px0 - fx0, fx1 - px1, py0 - fy0, fy1 - py1)
+                p_net = pad.get("net_name")
+                is_same_net_gang = False
+                if min_exp >= -mask_tol and p_net:
+                    for q_idx in neighbor_indices:
+                        if q_idx == p_idx:
+                            continue
+                        q = side_pads[q_idx]
+                        if q.get("net_name") == p_net:
+                            qb = pad_bboxes[q_idx]
+                            if (min(fx1, qb[2]) - max(fx0, qb[0]) > 1e-6) and (
+                                min(fy1, qb[3]) - max(fy0, qb[1]) > 1e-6
+                            ):
+                                is_same_net_gang = True
+                                break
 
-            if best_dist > mask_tol and not is_same_net_gang:
-                findings.append(
-                    make_finding(
-                        check_type="pad_mask",
-                        severity="error",
-                        layer=side,
-                        net_names=nets,
-                        designators=des,
-                        pcb_primitive_ids=pids,
-                        x=px,
-                        y=py,
-                        bbox_mm=(min(px0, fx0), min(py0, fy0), max(px1, fx1), max(py1, fy1)),
-                        expected=f"Mask opening center ({px:.3f}, {py:.3f})",
-                        actual=f"Mask opening center ({fcx:.3f}, {fcy:.3f}) offset {best_dist:.3f} mm",
-                        delta=best_dist,
-                        delta_unit="mm",
+                if best_dist > mask_tol and not is_same_net_gang:
+                    findings.append(
+                        make_finding(
+                            check_type="pad_mask",
+                            severity="error",
+                            layer=side,
+                            net_names=nets,
+                            designators=des,
+                            pcb_primitive_ids=pids,
+                            x=px,
+                            y=py,
+                            bbox_mm=(min(px0, fx0), min(py0, fy0), max(px1, fx1), max(py1, fy1)),
+                            expected=f"Mask opening center ({px:.3f}, {py:.3f})",
+                            actual=f"Mask opening center ({fcx:.3f}, {fcy:.3f}) offset {best_dist:.3f} mm",
+                            delta=best_dist,
+                            delta_unit="mm",
+                        )
                     )
-                )
 
-            if min_exp < -mask_tol:
-                encroach = abs(min_exp)
-                findings.append(
-                    make_finding(
-                        check_type="pad_mask",
-                        severity="error",
-                        layer=side,
-                        net_names=nets,
-                        designators=des,
-                        pcb_primitive_ids=pids,
-                        x=px,
-                        y=py,
-                        bbox_mm=pb,
-                        expected=f"Mask opening covers pad (margin >= -{mask_tol:.3f} mm)",
-                        actual=f"Solder mask encroaches on copper pad by {encroach:.3f} mm",
-                        delta=encroach,
-                        delta_unit="mm",
+                if min_exp < -mask_tol:
+                    encroach = abs(min_exp)
+                    findings.append(
+                        make_finding(
+                            check_type="pad_mask",
+                            severity="error",
+                            layer=side,
+                            net_names=nets,
+                            designators=des,
+                            pcb_primitive_ids=pids,
+                            x=px,
+                            y=py,
+                            bbox_mm=pb,
+                            expected=f"Mask opening covers pad (margin >= -{mask_tol:.3f} mm)",
+                            actual=f"Solder mask encroaches on copper pad by {encroach:.3f} mm",
+                            delta=encroach,
+                            delta_unit="mm",
+                        )
                     )
-                )
+            else:
+                p_net = pad.get("net_name")
 
             # Over-opening bridging check against neighboring different-net pads
+            bridge_flashes = [item[2] for item in ov_flashes] if is_windowed_opening else [best_f]
             for q_idx in neighbor_indices:
                 if q_idx == p_idx:
                     continue
@@ -246,14 +272,26 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                 if _bboxes_overlap(pb, qb):
                     continue
 
-                ox = min(fx1, qb[2]) - max(fx0, qb[0])
-                oy = min(fy1, qb[3]) - max(fy0, qb[1])
-                if ox > 0.005 and oy > 0.005:
+                max_ov_mm = 0.0
+                bridge_bbox: tuple[float, float, float, float] | None = None
+                for _, _, bfx0, bfy0, bfx1, bfy1 in bridge_flashes:
+                    ox = min(bfx1, qb[2]) - max(bfx0, qb[0])
+                    oy = min(bfy1, qb[3]) - max(bfy0, qb[1])
+                    if ox > 0.005 and oy > 0.005:
+                        ov_mm = min(ox, oy)
+                        if ov_mm > max_ov_mm:
+                            max_ov_mm = ov_mm
+                            bridge_bbox = (
+                                min(bfx0, qb[0]),
+                                min(bfy0, qb[1]),
+                                max(bfx1, qb[2]),
+                                max(bfy1, qb[3]),
+                            )
+                if max_ov_mm > 0.0 and bridge_bbox is not None:
                     pair_key = tuple(sorted((str(pad["pad_id"]), str(q["pad_id"]))))
                     if pair_key in reported_bridges:
                         continue
                     reported_bridges.add(pair_key)
-                    overlap_mm = min(ox, oy)
                     bridge_nets = [n for n in (p_net, q_net) if n]
                     bridge_des = [d for d in (pad.get("designator"), q.get("designator")) if d]
                     findings.append(
@@ -266,15 +304,10 @@ def run_check(design_truth: dict[str, Any], fab_data: Any) -> list[dict[str, Any
                             pcb_primitive_ids=[str(pad["pad_id"]), str(q["pad_id"])],
                             x=px,
                             y=py,
-                            bbox_mm=(
-                                min(fx0, qb[0]),
-                                min(fy0, qb[1]),
-                                max(fx1, qb[2]),
-                                max(fy1, qb[3]),
-                            ),
+                            bbox_mm=bridge_bbox,
                             expected="Mask opening isolated from adjacent different-net pads",
-                            actual=f"Mask over-opening bridges to {q.get('designator')}:{q.get('pad_number')} by {overlap_mm:.3f} mm",
-                            delta=overlap_mm,
+                            actual=f"Mask over-opening bridges to {q.get('designator')}:{q.get('pad_number')} by {max_ov_mm:.3f} mm",
+                            delta=max_ov_mm,
                             delta_unit="mm",
                         )
                     )

@@ -36,6 +36,7 @@ from .exit_codes import (
     EXIT_PARSE_OR_ALIGN_ERROR,
     EXIT_PASS,
 )
+from .fab_diff import diff_fabrication_packages
 from .runner import DEFAULT_COVERAGE, DEFAULT_LIMITATIONS, run_verification
 from .safety import OutputPathConflictError, assert_output_dir_isolated
 from .truth_extractor import TruthExtractionError, extract_design_truth, list_project_variants
@@ -346,6 +347,38 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 },
             },
             "required": ["action"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "diff_fab_revisions",
+        "description": (
+            "Read-only 1-bit pixel-level copper diff and structured ECO review between two exported "
+            "fabrication packages (.zip or directory), generating diff_report.html, fab_diff.md, and "
+            "per-layer Red/Green/Gray diff PNGs without modifying either input."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "before_package": {
+                    "type": "string",
+                    "description": "Path to the previous fabrication package directory or .zip archive.",
+                },
+                "after_package": {
+                    "type": "string",
+                    "description": "Path to the new fabrication package directory or .zip archive.",
+                },
+                "out_dir": {
+                    "type": "string",
+                    "description": "Optional isolated output directory (auto-created in temp storage if omitted).",
+                },
+                "resolution_um": {
+                    "type": "number",
+                    "default": 25.0,
+                    "description": "Raster pixel resolution in microns for copper diff (default: 25.0).",
+                },
+            },
+            "required": ["before_package", "after_package"],
             "additionalProperties": False,
         },
     },
@@ -929,6 +962,37 @@ def _tool_control_easyeda_view(args: dict[str, Any]) -> dict[str, Any]:
     return _tool_ok(resp)
 
 
+def _tool_diff_fab_revisions(args: dict[str, Any]) -> dict[str, Any]:
+    raw_before = args.get("before_package")
+    raw_after = args.get("after_package")
+    if not isinstance(raw_before, str) or not raw_before.strip():
+        raise ValueError("before_package must be a non-empty string.")
+    if not isinstance(raw_after, str) or not raw_after.strip():
+        raise ValueError("after_package must be a non-empty string.")
+    before_p = Path(raw_before.strip())
+    after_p = Path(raw_after.strip())
+    if not before_p.exists():
+        return _tool_err(f"Before package not found: '{before_p}'")
+    if not after_p.exists():
+        return _tool_err(f"After package not found: '{after_p}'")
+
+    raw_out = args.get("out_dir")
+    if isinstance(raw_out, str) and raw_out.strip():
+        out_p = Path(raw_out.strip())
+    else:
+        out_p = _track_auto_temp_dir(Path(tempfile.mkdtemp(prefix="jlc_fab_diff_mcp_")))
+
+    res_um = float(args.get("resolution_um") or 25.0)
+    res_um = max(5.0, min(200.0, res_um))
+    try:
+        diff_res = diff_fabrication_packages(before_p, after_p, out_p, resolution_um=res_um)
+    except OutputPathConflictError as exc:
+        return _tool_err(str(exc))
+    except Exception as exc:
+        return _tool_err(f"Copper diff failed: {exc}")
+    return _tool_ok(diff_res)
+
+
 _TOOL_DISPATCH = {
     "verify_fab_package": _tool_verify_fab_package,
     "inspect_project_variants": _tool_inspect_project_variants,
@@ -938,6 +1002,7 @@ _TOOL_DISPATCH = {
     "locate_finding_in_easyeda": _tool_locate_finding_in_easyeda,
     "verify_open_pcb_in_easyeda": _tool_verify_open_pcb_in_easyeda,
     "control_easyeda_view": _tool_control_easyeda_view,
+    "diff_fab_revisions": _tool_diff_fab_revisions,
 }
 
 

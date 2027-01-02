@@ -276,7 +276,7 @@
 <body>
   <div class="head">
     <div>
-      <div class="title">FabVerify <span class="ver">v0.6.4</span></div>
+      <div class="title">FabVerify <span class="ver">v0.7.0</span></div>
       <div id="summary-line" class="meta">只读制造等价性校验 &amp; AI 实时联动工作台</div>
     </div>
     <div class="head-right">
@@ -470,7 +470,7 @@
     "use strict";
     const DEFAULT_BRIDGE = "http://127.0.0.1:49635";
     const BRIDGE_CANDIDATE_PORTS = [49635, 39635, 29635, 19635, 49636, 49637];
-    const EXT_VERSION = "0.6.4";
+    const EXT_VERSION = "0.7.0";
     const RELEASE_LATEST_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest";
     const GITHUB_REPO_URL = "https://github.com/xuxiaojiu0701-collab/jlc-fab-verify";
     const GITHUB_ISSUES_URL = GITHUB_REPO_URL + "/issues";
@@ -1060,7 +1060,7 @@
           const cutTxt = bs.cutout_count ? (" · 挖槽 " + bs.cutout_count) : "";
           const freeTxt = bs.jlc_free_proto_hint_zh
             ? String(bs.jlc_free_proto_hint_zh)
-            : (freeOk ? "≤100×100mm 免费打样尺寸" : "超出 100×100mm 尺寸");
+            : (freeOk ? "符合 1–6L 10×10~100×100mm 免费打样参考尺寸" : "未满足常规免费打样参考尺寸");
           addKpiBox(
             "板框与工艺",
             Number(sz.width).toFixed(1) + " × " + Number(sz.height).toFixed(1) + " mm",

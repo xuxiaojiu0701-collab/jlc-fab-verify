@@ -12,6 +12,8 @@ from typing import Any
 
 from . import __version__
 from .eda_bridge import BRIDGE_CANDIDATE_PORTS, DEFAULT_BRIDGE_PORT, probe_bridge_health
+from .fab_diff import diff_fabrication_packages
+from .fab_parser import FabParseError
 from .exit_codes import (
     EXIT_INPUT_ERROR,
     EXIT_PARSE_OR_ALIGN_ERROR,
@@ -238,11 +240,50 @@ def validate_cli_inputs(args: argparse.Namespace) -> int | None:
     return None
 
 
+def _main_diff(argv: list[str]) -> int:
+    p = argparse.ArgumentParser(
+        prog="jlc-verify diff",
+        description="Read-only 1-bit pixel copper diff and structured ECO review between two fabrication packages.",
+    )
+    p.add_argument("--before", type=Path, required=True, help="Previous fabrication package directory or .zip.")
+    p.add_argument("--after", type=Path, required=True, help="New fabrication package directory or .zip.")
+    p.add_argument("--out", type=Path, required=True, help="Isolated output directory for diff_report.html and JSON/MD.")
+    p.add_argument("--resolution-um", type=float, default=25.0, help="Raster pixel size in microns (default: 25.0).")
+    p.add_argument("--stdout", action="store_true", help="Print fab_diff.json to stdout.")
+    args = p.parse_args(argv)
+    if not args.before.exists() or not args.after.exists():
+        print("[ERROR] Both --before and --after package paths must exist.", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    try:
+        res = diff_fabrication_packages(
+            args.before,
+            args.after,
+            args.out,
+            resolution_um=args.resolution_um,
+        )
+    except OutputPathConflictError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return EXIT_INPUT_ERROR
+    except FabParseError as exc:
+        print(f"[ERROR] {exc}", file=sys.stderr)
+        return EXIT_PARSE_OR_ALIGN_ERROR
+    if args.stdout:
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+    else:
+        print(
+            f"[jlc-verify diff] layers={len(res['layer_diffs'])} risks={len(res['risk_flags'])} "
+            f"runtime={res['runtime_ms']}ms out='{args.out}'"
+        )
+    return EXIT_PASS
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI main entry."""
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "doctor":
         return _main_doctor(raw_argv[1:])
+    if raw_argv and raw_argv[0] == "diff":
+        return _main_diff(raw_argv[1:])
 
     parser = build_parser()
     args = parser.parse_args(raw_argv)

@@ -1,0 +1,99 @@
+name: "jlc-fab-verify — EasyEDA Pro Fabrication Verification"
+description: "Strictly read-only cross-source verification of EasyEDA Pro (.eprj3) vs Gerber/Excellon/BOM/CPL packages, with optional pixel-level copper diff and PR review comment."
+author: "jlc-fab-verify contributors"
+
+branding:
+  icon: "shield"
+  color: "orange"
+
+inputs:
+  project:
+    description: "Path to the .eprj3 project directory or .eprj3 index file."
+    required: true
+  package:
+    description: "Path to the exported manufacturing package directory or .zip archive."
+    required: true
+  variant:
+    description: "Assembly variant name for .evar DNP evaluation."
+    required: false
+    default: "default"
+  strict:
+    description: "Promote warning findings to blocking errors (true/false)."
+    required: false
+    default: "false"
+  before-package:
+    description: "Optional previous manufacturing package directory or .zip for pixel-level copper diff + ECO review."
+    required: false
+    default: ""
+  out-dir:
+    description: "Output directory for report.html, verify_findings.json, agent_report.json, and optional fab_diff."
+    required: false
+    default: "jlc_fab_verify_report"
+  post-pr-comment:
+    description: "Create or update a structured PR review comment when running on pull_request (requires pull-requests: write)."
+    required: false
+    default: "true"
+  python-version:
+    description: "Python version to use."
+    required: false
+    default: "3.12"
+
+outputs:
+  verdict:
+    description: "Verification verdict (PASS or FAIL)."
+    value: ${{ steps.verify.outputs.verdict }}
+  exit-code:
+    description: "Exit code (0 pass, 1 defect, 2 input error, 4 parse/alignment block)."
+    value: ${{ steps.verify.outputs.exit_code }}
+  fatal-count:
+    description: "Number of fatal findings."
+    value: ${{ steps.verify.outputs.fatal_count }}
+  error-count:
+    description: "Number of error findings."
+    value: ${{ steps.verify.outputs.error_count }}
+  warn-count:
+    description: "Number of warning findings."
+    value: ${{ steps.verify.outputs.warn_count }}
+  free-proto-eligible:
+    description: "Static domestic JLCPCB free-prototype size eligibility (True/False/None)."
+    value: ${{ steps.verify.outputs.free_proto_eligible }}
+  report-dir:
+    description: "Directory containing generated report.html and JSON reports."
+    value: ${{ steps.verify.outputs.report_dir }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Python
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ inputs.python-version }}
+
+    - name: Install jlc-fab-verify
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      run: python -m pip install --upgrade pip && pip install "$ACTION_PATH"
+
+    - name: Run read-only fabrication verification
+      id: verify
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_PROJECT: ${{ inputs.project }}
+        INPUT_PACKAGE: ${{ inputs.package }}
+        INPUT_VARIANT: ${{ inputs.variant }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_BEFORE_PACKAGE: ${{ inputs.before-package }}
+        INPUT_OUT_DIR: ${{ inputs.out-dir }}
+        INPUT_POST_PR_COMMENT: ${{ inputs.post-pr-comment }}
+      run: |
+        python "$ACTION_PATH/scripts/github_action_run.py" \
+          --project "$INPUT_PROJECT" \
+          --package "$INPUT_PACKAGE" \
+          --variant "$INPUT_VARIANT" \
+          --strict "$INPUT_STRICT" \
+          --before-package "$INPUT_BEFORE_PACKAGE" \
+          --out-dir "$INPUT_OUT_DIR" \
+          --post-pr-comment "$INPUT_POST_PR_COMMENT"

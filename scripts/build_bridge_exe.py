@@ -50,6 +50,7 @@ BRIDGE_HIDDEN_IMPORTS = (
     "jlc_fab_verify.enig_badge",
     "jlc_fab_verify.exit_codes",
     "jlc_fab_verify.explain_zh",
+    "jlc_fab_verify.fab_diff",
     "jlc_fab_verify.fab_parser",
     "jlc_fab_verify.html_report",
     "jlc_fab_verify.mcp_server",
@@ -392,7 +393,7 @@ def smoke_test_bridge_exe(exe_path: Path, root_dir: Path) -> dict[str, Any]:
                 body={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
             )
             tool_names = [t.get("name") for t in mcp_tools.get("result", {}).get("tools", [])]
-            if st_mcp_tools != 200 or len(tool_names) != 8 or "verify_open_pcb_in_easyeda" not in tool_names:
+            if st_mcp_tools != 200 or len(tool_names) != 9 or "verify_open_pcb_in_easyeda" not in tool_names or "diff_fab_revisions" not in tool_names:
                 raise RuntimeError(f"POST /mcp tools/list failed: status={st_mcp_tools} tools={tool_names}")
 
             # 5. POST /variants on Board-C

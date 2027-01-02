@@ -12,6 +12,7 @@
 | **🔧 一键直达交互式「手焊助手 (iBOM)」** | 面板《出厂签收体检单》内置 **`手焊助手 (iBOM)`** 直达按钮，按阻容规格分组、点一行全板高亮并本地打勾记进度 |
 
 - **在线交互展台（免安装先体验）**：https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/
+- **实机演示视频（抖音）**：https://v.douyin.com/kDv4iKpdVT0/
 - **官方扩展广场**：https://jlc-ext.com/item/luciferc/fab-verify-inspector
 - **GitHub 开源仓库**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify
 - **免 Python 本地引擎下载（必下 · Releases）**：https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest
@@ -114,12 +115,12 @@
 
 ## English Overview
 
-**FabVerify Inspector** (`v0.6.4`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector designed for **zero conflict with built-in DRC**, with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**, **always-visible JLCPCB free-prototype & cost-saving checks**, and **direct Interactive Hand-Solder iBOM launch**:
+**FabVerify Inspector** (`v0.7.0`) is a strictly read-only EasyEDA Pro (`>= V2.2.0` / `V4.1.70+`) fabrication equivalence inspector designed for **zero conflict with built-in DRC**, with **Zero-Python AI Remote Control (`POST http://127.0.0.1:49635/mcp`)**, **1-bit pixel-level copper revision diff (`jlc-verify diff` / `diff_fab_revisions`)**, **reusable GitHub Action (`action.yml`)**, **always-visible JLCPCB free-prototype & cost-saving checks (green/amber/grey checklist + fine-pitch BGA / silkscreen / fiducial advisories)**, and **direct Interactive Hand-Solder iBOM launch (LCSC bag QR scan, reverse lookup, Pin-1 arrows & 1:1 print)**:
 - **30-Second Setup (Two Local Components, 100% Offline)**:
   1. Install the extension and check both **显示在顶部菜单** (Show in Top Menu) and **允许外部交互** (Allow External Interaction) in Extension Manager → Configure.
   2. Download and double-click **`jlc-verify-bridge.exe`** from [GitHub Releases](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest) — keep it running in the Windows system tray while verifying (auto-falls back across `49635 → 39635 / 29635 / 19635 / 49636 / 49637` if Windows reserves `49635`).
   3. Open any PCB → top menu **FabVerify → 一键导出并校验当前 PCB**.
-- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.6.4`)**: Every run (even `PASS`) displays board size & domestic JLC static reference tier hints (`1–6L 10×10~100×100mm`), SMT side/BOM/DNP breakdown with double-sided minor-side SMT cost-saving hint, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 1–16+L copper overlay (`report.html` with dynamic `Inner1..InnerN` views and live ENIG theme sync).
+- **Sign-Off Health Card & Closed-Loop Diff (`v0.3.0`–`v0.7.0`)**: Every run (even `PASS`) displays board size & domestic JLC static reference tier hints (`1–6L 10×10~100×100mm`), SMT side/BOM/DNP breakdown with double-sided minor-side SMT cost-saving hint, missing LCSC Part # count, min drill / annular ring metrics, run-to-run closed-loop diff banner, 7-check status pill bar (including `net_open`/`net_short` connectivity), and one-click launch of the bilingual (ZH/EN) interactive 1–16+L copper overlay (`report.html` with dynamic `Inner1..InnerN` views and live ENIG theme sync).
 - **Pre-Order Practical Checks (`v0.4.0`)**: Stacked/overlapping drill hits, hole-to-board-edge `< 0.25mm` clearance (castellated half-holes exempted), `Cxxxx` LCSC format, BOM Quantity vs. designator count, and silent empty mask/paste Gerber layers.
 - **ENIG-1K Genesis Badge & Theme (`v0.3.1`)**: Optional matte-black + 24K ENIG gold genesis badge & synced theme for the first 1,000 GitHub stargazers (PNG plaque export included).
 - **Marketplace & Issues**: [EDA Extension Marketplace](https://jlc-ext.com/item/luciferc/fab-verify-inspector) | [GitHub Issues](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/issues).

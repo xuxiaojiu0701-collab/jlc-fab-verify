@@ -1,7 +1,7 @@
 # jlc-fab-verify (`FabVerify`) — 给嘉立创 EDA 装上 AI 遥控器 + 打样前最后一道防翻车门禁
 
 [![Fab Verify CI](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml/badge.svg)](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/actions/workflows/fab-verify.yml)
-![Version](https://img.shields.io/badge/version-v0.6.4-0ea5e9)
+![Version](https://img.shields.io/badge/version-v0.7.0-0ea5e9)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
 ![EasyEDA Pro](https://img.shields.io/badge/EasyEDA%20Pro-.eprj3%201--16%2BL-orange)
 [![JLCEDA Marketplace](https://img.shields.io/badge/%E5%98%89%E7%AB%8B%E5%88%9BEDA%E6%89%A9%E5%B1%95%E5%B9%BF%E5%9C%BA-FabVerify%20%E5%B7%B2%E4%B8%8A%E6%9E%B6-00b894)](https://jlc-ext.com/item/luciferc/fab-verify-inspector)
@@ -9,7 +9,7 @@
 
 > 参赛话题：**#嘉立创EDA AI生态热身赛** ｜ 参赛赛道：工具生态赛道 ｜ 开源协议：MIT License
 >
-> **[🌐 在线交互展台（免安装直接玩）](https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/)** ｜ **[🧩 嘉立创扩展广场一键装](https://jlc-ext.com/item/luciferc/fab-verify-inspector)** ｜ **[📦 下载免 Python 本地引擎](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest)** ｜ **[🏆 评委 3 分钟验收指南](docs/JUDGES_GUIDE.md)** ｜ **[📊 量化评测报告](docs/EVALUATION_REPORT.md)**
+> **[🌐 在线交互展台（免安装直接玩）](https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/)** ｜ **[🎬 实机演示视频](https://v.douyin.com/kDv4iKpdVT0/)** ｜ **[🧩 嘉立创扩展广场一键装](https://jlc-ext.com/item/luciferc/fab-verify-inspector)** ｜ **[📦 下载免 Python 本地引擎](https://github.com/xuxiaojiu0701-collab/jlc-fab-verify/releases/latest)** ｜ **[🏆 评委 3 分钟验收指南](docs/JUDGES_GUIDE.md)** ｜ **[✅ 大赛目标验收表](docs/JUDGES_GUIDE.md#4-大赛目标验收表)** ｜ **[📊 量化评测报告](docs/EVALUATION_REPORT.md)**
 
 ### 🔥 3 秒看懂 4 大王牌亮点（与嘉立创 DRC 零冲突 · 100% 本地只读）
 
@@ -17,12 +17,20 @@
 | :--- | :--- |
 | **🛡️ 与嘉立创 DRC 零冲突 · 专拦 DRC 查不到的 7 大交付硬伤** | 严格**双栏分治**：主栏只拦 **漏层/空层、1–16+L 铜皮光栅断短路（附万用表最佳测点）、PTH/NPTH & `G85` 槽孔错配、阻焊/钢网漏开窗、DNP 变体漏网、CPL 旋偏/翻面、同一立创 C 码填错规格**；焊环/孔边距等与 DRC 重叠的经验项统一收拢至可折叠「参考提示」，**只要 DRC 过了绝不打架** |
 | **🤖 一行 URL 让任意 AI 直接遥控嘉立创 EDA（免 Python）** | 双击伴侣自带 `http://127.0.0.1:49635/mcp`（**Streamable HTTP**），插件**静默自动连接**；对 Cursor / Antigravity / Claude Code / Codex 说人话即可**遥控导出体检、画布标红缩放任意器件/网络、一键弹出 iBOM** |
-| **💰 常驻「嘉立创免费打样 & 省钱体检」** | **合格也显示绿标 ✓**！一眼看清 `1–6L 10×10~100×100mm` 参考尺寸是否达标或差几毫米卡线（静态参考规则，不联网抓政策；实际以结算页为准），自动揪出**同值多料号换料费**（区分电容耐压/电阻精度）与**双面少量贴片** |
-| **🔧 一键直达交互式「手焊助手 (iBOM)」** | 面板《出厂签收体检单》内置 **`手焊助手 (iBOM)`** 直达按钮，按规格值归类、点一行全板高亮并本地打勾记焊接进度，离线单文件随身带 |
+| **💰 常驻「嘉立创免费打样 & 省钱体检」** | **绿/黄/灰透明核查条**：一眼区分本地已核验项（`1–6L 10×10~100×100mm` 参考尺寸、过孔孔径、`<0.50mm` 细间距 BGA 风险）与**待结算页人工确认灰项**（1.6mm/绿油/单片/沉金面积≤20%/领券档位），并揪出**同值多料号换料费**（严格区分无空格电容耐压与电阻精度） |
+| **🔧 标杆级「手焊助手 (iBOM)」** | 面板直达 **`手焊助手 (iBOM)`**：**立创料袋扫码 / `Cxxxx` 秒搜全板高亮**、**画布反向点选（Reverse Lookup）**、**SMT `Pin-1` 极性箭头叠层**、**`1:1` 真实比例打印封装核对（带 `50mm` 标尺）**与中英文切换 |
 
-| 嘉立创 EDA 实机一键体检 & AI 画布标红 | 4 层板复合致命缺陷整板红框 | `U1:32-33` 1-bit 铜皮桥接局部放大 |
+<p align="center">
+  <a href="https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/">
+    <img src="docs/assets/hero_demo.webp" width="900" alt="FabVerify 实机演示精华：4L 100×100mm PASS -> /mcp 伴侣拦截铜皮断路 + 万用表测点 -> 1-bit 微米级放大 -> 179 颗 iBOM 手焊助手">
+  </a>
+  <br>
+  <sub>实机录屏截帧精华：4L 100×100mm 体检 PASS → 伴侣 <code>/mcp</code> 拦截铜皮物理断路 + 万用表测点 → 1-bit 无抗锯齿光栅放大 → 179 颗交互式手焊助手 (iBOM)（<a href="https://xuxiaojiu0701-collab.github.io/jlc-fab-verify/">点此进入在线交互展台缩放体验</a> · <a href="https://v.douyin.com/kDv4iKpdVT0/">观看演示视频</a>）</sub>
+</p>
+
+| 4L 100×100mm 实检 PASS & 免费打样体检 | `/mcp` 伴侣 + 拦截铜皮断路（附表笔测点） | 179 颗交互式手焊助手 (iBOM) |
 | :---: | :---: | :---: |
-| ![FabVerify Demo GIF](extensions/easyeda-pro/images/demo.gif) | ![Board-B Defect Overlay](docs/assets/board_b_defect_overlay.png) | ![Board-B Defect Crop](docs/assets/board_b_defect_crop.png) |
+| ![FabVerify 实机 PASS 体检单](extensions/easyeda-pro/images/demo-live-pass.png) | ![FabVerify 伴侣与铜皮断路检出](extensions/easyeda-pro/images/demo-variant-fail.png) | ![FabVerify 179 颗交互式 iBOM 手焊助手](docs/assets/demo_ibom_workbench.png) |
 
 ---
 
@@ -48,7 +56,7 @@
    - `把有问题的 U1、R3 或 GND 网络直接在嘉立创 EDA 画布高亮缩放给我看` → AI 自动调用 `control_easyeda_view(action="highlight")` 瞬间在 PCB 画布拉红框并居中聚焦。
    - `打开手焊助手（iBOM）界面，方便我照着板子手焊` → AI 自动调用 `control_easyeda_view(action="open_report", view="ibom")` 直接弹出可打勾记进度的离线手焊图。
 
-> **8 个精炼正交只读 MCP 工具**：`verify_open_pcb_in_easyeda`、`control_easyeda_view`、`verify_fab_package`、`inspect_project_variants`、`explain_finding`、`compare_verification_runs`（含防作弊 `BASELINE_DRIFT` 基线漂移拦截）、`locate_finding_in_easyeda`、`get_verification_capabilities`。
+> **9 个精炼正交只读 MCP 工具**：`verify_open_pcb_in_easyeda`、`control_easyeda_view`、`verify_fab_package`、`diff_fab_revisions`（**1-bit 像素级铜皮 Diff + 结构化 ECO**）、`inspect_project_variants`、`explain_finding`、`compare_verification_runs`（含防作弊 `BASELINE_DRIFT` 基线漂移拦截）、`locate_finding_in_easyeda`、`get_verification_capabilities`。
 
 ---
 
@@ -124,8 +132,21 @@ jlc-verify --project ./examples/board_b_4layer/project \
            --out ./tmp_out/board_b \
            --variant default
 
-# 4. 启动本地伴侣（同时提供桌面小窗、/report.html 与免 Python Streamable HTTP POST /mcp）
+# 4. 两版生产包 1-bit 像素级铜皮 Diff + 结构化 ECO 审查（输出 diff_report.html / fab_diff.md）
+jlc-verify diff --before ./rev1/fab.zip --after ./rev2/fab.zip --out ./tmp_out/fab_diff
+
+# 5. 启动本地伴侣（同时提供桌面小窗、/report.html 与免 Python Streamable HTTP POST /mcp）
 jlc-verify-bridge serve --port 49635
+```
+
+### ♻️ 6 行 YAML 接入任意硬件仓库 GitHub Actions PR 自动审板（`action.yml`）
+
+```yaml
+- uses: xuxiaojiu0701-collab/jlc-fab-verify@v0.7.0
+  with:
+    project: ./hardware/project
+    package: ./hardware/fab.zip
+    before-package: ./hardware/prev_fab.zip  # 可选：自动生成像素级铜皮 Diff + ECO 评论
 ```
 
 <details>
@@ -137,7 +158,7 @@ flowchart LR
     FAB["制造压缩包 (Gerber + Excellon + BOM + CPL)"] --> ENG
     ENG --> CLI["CLI / Doctor / 无头 CI 门禁 (Exit 0/1/2/3/4)"]
     ENG --> HTML["单文件交互式 report.html + 手焊助手 iBOM"]
-    ENG --> EDA["EasyEDA Pro .eext v0.6.4（静默自连 + iBOM 直达 + 极速体检）"]
+    ENG --> EDA["EasyEDA Pro .eext v0.7.0（静默自连 + iBOM 直达 + 极速体检）"]
     ENG --> MCP["AI 遥控闭环 (POST /mcp Streamable HTTP + Stdio 8 工具 + SKILL.md)"]
 ```
 

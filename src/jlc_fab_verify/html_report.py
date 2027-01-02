@@ -238,7 +238,7 @@ def _build_interactive_svg(
             )
     parts.append("</g>")
 
-    parts.append('<g data-layer="findings">')
+    parts.append('<g data-layer="polarity"></g><g data-layer="findings">')
     for item in findings:
         if not _finding_matches_side(item, side):
             continue
@@ -354,8 +354,13 @@ def write_interactive_html_report(
         for s in inner_sides
     )
 
-    bom_rows = getattr(parsed_fab, "bom_rows", None)
-    cost_tips = analyze_order_cost_tips(design_truth, bom_rows)
+    bom_rows = getattr(parsed_fab, "bom_rows", None) if parsed_fab is not None else None
+    cost_tips = analyze_order_cost_tips(
+        design_truth,
+        bom_rows,
+        parsed_fab=parsed_fab,
+        alignment=align,
+    )
     ibom_groups = build_interactive_bom_groups(design_truth, bom_rows)
     if effective_out_dir.is_dir():
         try:
@@ -382,6 +387,18 @@ def write_interactive_html_report(
         cost_tips.get("sizing_basis_note_zh")
         or "按本地静态参考规则（2026-12）与板框外接矩形估算；实际免费资格（领券档位/1.6mm绿油/单片不拼板/沉金面积≤20%等）以嘉立创结算页为准。"
     )
+    fp_chk_items = list(cost_tips.get("free_proto_checklist") or [])
+    fp_chk_icon = {"pass": "✓ ", "warn": "⚠ ", "manual": "○ "}
+    fp_chk_html = ""
+    if fp_chk_items:
+        pills = "".join(
+            f'<span class="fp-chk-pill fp-chk-{html.escape(str(it.get("status") or "manual"))}" '
+            f'title="{html.escape(str(it.get("detail_zh") or ""))}">'
+            f'{html.escape(fp_chk_icon.get(str(it.get("status") or "manual"), "○ "))}'
+            f'{html.escape(str(it.get("label_zh") or ""))}</span>'
+            for it in fp_chk_items
+        )
+        fp_chk_html = f'<div class="fp-chk-row">{pills}</div>'
     if raw_tips:
         tip_items = "".join(
             f'<div class="cost-tip-chip cost-tip-{html.escape(str(tp.get("severity") or "info"))}">'
@@ -398,7 +415,8 @@ def write_interactive_html_report(
         )
         cost_tips_html = (
             '<div class="cost-tips-strip">'
-            f'<div class="cost-tips-head">💰 免费打样 &amp; 省钱排雷提示 {fp_badge}</div>'
+            f'<div class="cost-tips-head"><span id="cost-tips-title">💰 免费打样 &amp; 省钱体检</span> {fp_badge}</div>'
+            f'{fp_chk_html}'
             f'<div class="cost-tips-grid">{tip_items}</div>'
             f'<div class="cost-tips-note">{html.escape(disclaimer)}</div>'
             "</div>"
@@ -411,10 +429,47 @@ def write_interactive_html_report(
         )
         cost_tips_html = (
             f'<div class="cost-tips-strip {"cost-tips-ok" if fp_ok is not False else ""}">'
-            f'<div class="cost-tips-head">💰 免费打样 &amp; 省钱体检：<span class="cost-ok-txt">{html.escape(status_line)}</span></div>'
+            f'<div class="cost-tips-head"><span id="cost-tips-title">💰 免费打样 &amp; 省钱体检：</span><span class="cost-ok-txt">{html.escape(status_line)}</span></div>'
+            f'{fp_chk_html}'
             f'<div class="cost-tips-note">{html.escape(disclaimer)}</div>'
             "</div>"
         )
+
+    print_pads: list[list[Any]] = []
+    for p in design_truth.get("pads") or []:
+        if not isinstance(p, dict):
+            continue
+        pw = float(p.get("width_mm") or 0.0)
+        ph = float(p.get("height_mm") or 0.0)
+        if pw <= 0.0 or ph <= 0.0:
+            continue
+        p_layer = str(p.get("layer") or "top")
+        p_side = "multi" if p_layer == "multi" else ("bottom" if p_layer == "bottom" else "top")
+        print_pads.append(
+            [
+                p_side,
+                round(float(p.get("x_mm") or 0.0), 3),
+                round(float(p.get("y_mm") or 0.0), 3),
+                round(pw, 3),
+                round(ph, 3),
+                round(float(p.get("rotation_deg") or 0.0), 1),
+                str(p.get("shape") or "rect").lower(),
+                round(float(p.get("hole_diameter_mm") or 0.0), 3),
+            ]
+        )
+
+    print_cutouts: list[list[list[float]]] = []
+    for cut in design_truth.get("cutouts") or []:
+        raw_pts = cut.get("polygon_mm") if isinstance(cut, dict) else cut
+        if not isinstance(raw_pts, list) or len(raw_pts) < 3:
+            continue
+        pts_clean = [
+            [round(float(pt[0]), 3), round(float(pt[1]), 3)]
+            for pt in raw_pts
+            if isinstance(pt, (list, tuple)) and len(pt) >= 2
+        ]
+        if len(pts_clean) >= 3:
+            print_cutouts.append(pts_clean)
 
     embedded_data = {
         "schema_version": verify_findings.get("schema_version", "1.0"),
@@ -436,6 +491,9 @@ def write_interactive_html_report(
         "svg_meta": meta_by_side,
         "all_sides": all_sides,
         "inner_sides": inner_sides,
+        "board_outline_mm": design_truth.get("board_outline_mm") or [],
+        "print_pads": print_pads,
+        "print_cutouts": print_cutouts,
         "cost_tips": cost_tips,
         "ibom_groups": ibom_groups,
     }
@@ -625,6 +683,27 @@ def write_interactive_html_report(
   .ibom-detail-bar {{ margin-top: 8px; padding: 8px 10px; border-radius: 8px; background: rgba(15, 23, 42, 0.72); border: 1px solid var(--border); font-size: 12px; }}
   @keyframes ibomPulse {{ 0%, 100% {{ fill-opacity: 0.22; stroke-width: 2.6; }} 50% {{ fill-opacity: 0.42; stroke-width: 3.6; }} }}
   .ibom-hl-rect {{ animation: ibomPulse 1.6s ease-in-out infinite; }}
+  .fp-chk-row {{ display: flex; flex-wrap: wrap; gap: 6px; margin: 5px 0 6px; }}
+  .fp-chk-pill {{ font-size: 10.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid #475569; color: #cbd5e1; background: rgba(30, 41, 59, 0.72); }}
+  .fp-chk-pill.fp-chk-pass {{ border-color: rgba(16, 185, 129, 0.5); color: #a7f3d0; background: rgba(16, 185, 129, 0.14); }}
+  .fp-chk-pill.fp-chk-warn {{ border-color: rgba(245, 158, 11, 0.55); color: #fde68a; background: rgba(245, 158, 11, 0.14); }}
+  .fp-chk-pill.fp-chk-manual {{ border-color: rgba(148, 163, 184, 0.45); color: #cbd5e1; background: rgba(51, 65, 85, 0.45); }}
+  .ibom-scan-bar {{ display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px; border-bottom: 1px solid var(--border); background: #0f172a; align-items: center; }}
+  .ibom-scan-status {{ width: 100%; font-size: 11px; color: #7dd3fc; min-height: 15px; }}
+  .ibom-scan-status.warn {{ color: #fde68a; }}
+  .ibom-chip.active-hit {{ background: rgba(245, 158, 11, 0.28); border-color: #fbbf24; color: #fef3c7; }}
+  #print-1to1-sheet {{ display: none; }}
+  @media print {{
+    body {{ background: #fff !important; color: #111 !important; }}
+    body.print-1to1-mode > *:not(#print-1to1-sheet) {{ display: none !important; }}
+    body.print-1to1-mode #print-1to1-sheet {{ display: block !important; background: #fff !important; color: #000 !important; padding: 0 !important; margin: 0 !important; }}
+    .toolbar-bar, .details-strip, .cost-tips-strip, .filter-bar, .ibom-scan-bar, #btn-ibom-reset, #btn-ibom-print, #btn-ibom-print-1to1, #btn-ibom-scan-clear, .card-head button, .actions-row {{ display: none !important; }}
+    .workbench {{ display: block !important; padding: 0 !important; }}
+    .card {{ border: 1px solid #ccc !important; background: #fff !important; color: #111 !important; margin-bottom: 12px; box-shadow: none !important; page-break-inside: avoid; }}
+    .findings-scroll {{ max-height: none !important; overflow: visible !important; }}
+    th, td {{ color: #111 !important; border-color: #ddd !important; background: #fff !important; }}
+    .pcb-svg {{ height: 340px !important; }}
+  }}
 </style>
 </head>
 <body{body_cls_attr}>
@@ -691,6 +770,7 @@ def write_interactive_html_report(
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="pads" checked/> <span id="lbl-lay-pads">Pads</span></label>
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="fab_mask" checked/> <span id="lbl-lay-mask">Mask/Paste</span></label>
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="drills" checked/> <span id="lbl-lay-drills">Drills/Vias</span></label>
+          <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="polarity" checked/> <span id="lbl-lay-polarity">极性/Pin-1</span></label>
           <label style="font-size:12px;"><input type="checkbox" class="layer-toggle" data-layer="findings" checked/> <span id="lbl-lay-findings">Findings</span></label>
         </div>
         <div style="display:flex;gap:6px;">
@@ -751,10 +831,17 @@ def write_interactive_html_report(
       <div id="findings-group-wrap" class="findings-scroll hidden"></div>
 
       <div id="ibom-wrap" class="hidden">
-        <div class="ibom-progress-wrap">
+        <div class="ibom-progress-wrap" style="padding:8px 12px 0;">
           <strong id="ibom-progress-lbl">已焊 0 / 0 颗（0%）</strong>
           <div class="ibom-progress-bar"><div id="ibom-progress-fill" class="ibom-progress-fill"></div></div>
+          <button id="btn-ibom-print" class="btn" type="button">打印位号图</button>
+          <button id="btn-ibom-print-1to1" class="btn" type="button" title="按真实物理 mm 比例打印（含 50.0mm 校验标尺），请选用 100% 实际大小">1:1 封装核对打印</button>
           <button id="btn-ibom-reset" class="btn" type="button">清空进度</button>
+        </div>
+        <div class="ibom-scan-bar">
+          <input id="ibom-scan-input" class="input" type="text" placeholder="扫码/粘贴立创料袋二维码或输入 Cxxxx / 位号，回车定位..." style="flex:1;min-width:190px;"/>
+          <button id="btn-ibom-scan-clear" class="btn" type="button">清空</button>
+          <div id="ibom-scan-status" class="ibom-scan-status"></div>
         </div>
         <div class="filter-bar">
           <button class="btn active ibom-side-pill" data-ibom-side="all" type="button">全部</button>
@@ -767,7 +854,7 @@ def write_interactive_html_report(
         <div class="findings-scroll">
           <table>
             <thead>
-              <tr><th>✓</th><th>面</th><th>规格值</th><th>封装</th><th>料号</th><th>数量</th></tr>
+              <tr><th>✓</th><th id="th-ibom-side">面</th><th id="th-ibom-val">规格值</th><th id="th-ibom-fp">封装</th><th id="th-ibom-lcsc">料号</th><th id="th-ibom-cnt">数量</th></tr>
             </thead>
             <tbody id="ibom-tbody"></tbody>
           </table>
@@ -849,6 +936,7 @@ def write_interactive_html_report(
         layPads: "焊盘",
         layMask: "阻焊/钢网",
         layDrills: "钻孔/过孔",
+        layPolarity: "极性/Pin-1",
         layFindings: "缺陷框",
         list: "列表",
         group: "按根因分组",
@@ -871,6 +959,23 @@ def write_interactive_html_report(
         copyJs: "复制定位脚本 (JS)",
         noCrop: "无 PNG 裁剪图（需开启 overlay PNG/both）",
         offlineReady: "离线 / 双模式就绪",
+        costTitle: "💰 免费打样 & 省钱体检：",
+        ibomPrint: "打印位号图",
+        ibomPrint1to1: "1:1 封装核对打印",
+        ibomReset: "清空进度",
+        ibomScanPh: "扫码/粘贴立创料袋二维码或输入 Cxxxx / 位号，回车定位...",
+        ibomScanClear: "清空",
+        ibomSearchPh: "搜阻容值/封装/位号/Cxxxx...",
+        ibomAll: "全部",
+        ibomTop: "顶面",
+        ibomBottom: "底面",
+        ibomTodo: "未焊",
+        ibomDone: "已焊",
+        ibomThSide: "面",
+        ibomThVal: "规格值",
+        ibomThFp: "封装",
+        ibomThLcsc: "料号",
+        ibomThCnt: "数量",
       }},
       en: {{
         toggleBtn: "中文",
@@ -893,6 +998,7 @@ def write_interactive_html_report(
         layPads: "Pads",
         layMask: "Mask/Paste",
         layDrills: "Drills/Vias",
+        layPolarity: "Pin-1/Pol",
         layFindings: "Findings",
         list: "List",
         group: "Grouped",
@@ -915,6 +1021,23 @@ def write_interactive_html_report(
         copyJs: "Copy Locate JS",
         noCrop: "No PNG crop (run with overlay PNG/both)",
         offlineReady: "Offline / Dual-mode ready",
+        costTitle: "💰 Free-Proto & Cost Check: ",
+        ibomPrint: "Print Map",
+        ibomPrint1to1: "Print 1:1 Scale",
+        ibomReset: "Reset Progress",
+        ibomScanPh: "Scan/paste LCSC bag QR or type Cxxxx / ref, press Enter...",
+        ibomScanClear: "Clear",
+        ibomSearchPh: "Search value/package/ref/Cxxxx...",
+        ibomAll: "All",
+        ibomTop: "Top",
+        ibomBottom: "Bottom",
+        ibomTodo: "Todo",
+        ibomDone: "Done",
+        ibomThSide: "Side",
+        ibomThVal: "Value",
+        ibomThFp: "Package",
+        ibomThLcsc: "LCSC",
+        ibomThCnt: "Qty",
       }},
     }};
 
@@ -993,6 +1116,7 @@ def write_interactive_html_report(
       setText("lbl-lay-pads", t.layPads);
       setText("lbl-lay-mask", t.layMask);
       setText("lbl-lay-drills", t.layDrills);
+      setText("lbl-lay-polarity", t.layPolarity);
       setText("lbl-lay-findings", t.layFindings);
       setText("btn-view-list", t.list);
       setText("btn-view-group", t.group);
@@ -1008,6 +1132,25 @@ def write_interactive_html_report(
       setText("btn-copy-md", t.copyMd);
       setText("btn-copy-js", t.copyJs);
       setText("ins-no-crop", t.noCrop);
+      setText("cost-tips-title", t.costTitle);
+      setText("btn-ibom-print", t.ibomPrint);
+      setText("btn-ibom-print-1to1", t.ibomPrint1to1);
+      setText("btn-ibom-reset", t.ibomReset);
+      setText("btn-ibom-scan-clear", t.ibomScanClear);
+      setText("th-ibom-side", t.ibomThSide);
+      setText("th-ibom-val", t.ibomThVal);
+      setText("th-ibom-fp", t.ibomThFp);
+      setText("th-ibom-lcsc", t.ibomThLcsc);
+      setText("th-ibom-cnt", t.ibomThCnt);
+      const ibomScanIn = document.getElementById("ibom-scan-input");
+      if (ibomScanIn) ibomScanIn.placeholder = t.ibomScanPh;
+      const ibomSearchIn = document.getElementById("ibom-search");
+      if (ibomSearchIn) ibomSearchIn.placeholder = t.ibomSearchPh;
+      const ibomPillMap = {{ all: t.ibomAll, top: t.ibomTop, bottom: t.ibomBottom, todo: t.ibomTodo, done: t.ibomDone }};
+      document.querySelectorAll(".ibom-side-pill").forEach((btn) => {{
+        const sk = btn.getAttribute("data-ibom-side");
+        if (ibomPillMap[sk]) btn.textContent = ibomPillMap[sk];
+      }});
       const counts = REPORT.counts || {{ fatal: 0, error: 0, warn: 0 }};
       document.querySelectorAll(".side-btn").forEach((btn) => {{
         const mode = btn.getAttribute("data-side-mode");
@@ -1034,6 +1177,11 @@ def write_interactive_html_report(
       }}
       renderFindingsTable();
       renderInspector();
+      if (typeof renderIbomTable === "function") renderIbomTable();
+      if (typeof renderIbomDetail === "function" && ibomState.selectedId) {{
+        const curG = IBOM_GROUPS.find((x) => x.group_id === ibomState.selectedId);
+        if (curG && state.viewMode === "ibom") renderIbomDetail(curG);
+      }}
     }}
 
     function getFilteredFindings() {{
@@ -1122,6 +1270,35 @@ def write_interactive_html_report(
       applyViewBox(side, svgEl);
     }}
 
+    function clientToSvgPoint(svgEl, side, clientX, clientY) {{
+      if (!svgEl) return null;
+      try {{
+        if (typeof svgEl.getScreenCTM === "function") {{
+          const ctm = svgEl.getScreenCTM();
+          if (ctm && typeof ctm.inverse === "function") {{
+            const inv = ctm.inverse();
+            if (typeof DOMPoint === "function") {{
+              const dp = new DOMPoint(clientX, clientY).matrixTransform(inv);
+              if (Number.isFinite(dp.x) && Number.isFinite(dp.y)) return {{ x: dp.x, y: dp.y }};
+            }} else if (typeof svgEl.createSVGPoint === "function") {{
+              const sp = svgEl.createSVGPoint();
+              sp.x = clientX;
+              sp.y = clientY;
+              const tp = sp.matrixTransform(inv);
+              if (Number.isFinite(tp.x) && Number.isFinite(tp.y)) return {{ x: tp.x, y: tp.y }};
+            }}
+          }}
+        }}
+      }} catch (_ctmErr) {{}}
+      const vb = state.viewBoxes[side];
+      const rect = svgEl.getBoundingClientRect();
+      if (!vb || rect.width <= 0 || rect.height <= 0) return null;
+      return {{
+        x: vb.x + ((clientX - rect.left) / rect.width) * vb.w,
+        y: vb.y + ((clientY - rect.top) / rect.height) * vb.h,
+      }};
+    }}
+
     function setupSvgInteractions(side, svgEl) {{
       if (!svgEl) return;
       initSvgViewBox(side, svgEl);
@@ -1132,12 +1309,9 @@ def write_interactive_html_report(
 
       svgEl.addEventListener("wheel", (ev) => {{
         ev.preventDefault();
-        const rect = svgEl.getBoundingClientRect();
-        const vb = state.viewBoxes[side];
-        if (!vb || rect.width <= 0 || rect.height <= 0) return;
-        const cx = vb.x + ((ev.clientX - rect.left) / rect.width) * vb.w;
-        const cy = vb.y + ((ev.clientY - rect.top) / rect.height) * vb.h;
-        zoomSvg(side, svgEl, ev.deltaY < 0 ? 0.8 : 1.25, cx, cy);
+        const pt = clientToSvgPoint(svgEl, side, ev.clientX, ev.clientY);
+        if (!pt) return;
+        zoomSvg(side, svgEl, ev.deltaY < 0 ? 0.8 : 1.25, pt.x, pt.y);
       }}, {{ passive: false }});
 
       svgEl.addEventListener("mousedown", (ev) => {{
@@ -1153,13 +1327,14 @@ def write_interactive_html_report(
         const dx = ev.clientX - startX;
         const dy = ev.clientY - startY;
         if (Math.abs(dx) > 2 || Math.abs(dy) > 2) moved = true;
+        const p0 = clientToSvgPoint(svgEl, side, startX, startY);
+        const p1 = clientToSvgPoint(svgEl, side, ev.clientX, ev.clientY);
         startX = ev.clientX;
         startY = ev.clientY;
-        const rect = svgEl.getBoundingClientRect();
         const vb = state.viewBoxes[side];
-        if (!vb || rect.width <= 0 || rect.height <= 0) return;
-        vb.x -= (dx / rect.width) * vb.w;
-        vb.y -= (dy / rect.height) * vb.h;
+        if (!vb || !p0 || !p1) return;
+        vb.x -= (p1.x - p0.x);
+        vb.y -= (p1.y - p0.y);
         applyViewBox(side, svgEl);
       }});
 
@@ -1167,13 +1342,10 @@ def write_interactive_html_report(
 
       svgEl.addEventListener("mousemove", (ev) => {{
         const m = (REPORT.svg_meta || {{}})[side];
-        const vb = state.viewBoxes[side];
-        const rect = svgEl.getBoundingClientRect();
-        if (!m || !vb || rect.width <= 0 || rect.height <= 0) return;
-        const px = vb.x + ((ev.clientX - rect.left) / rect.width) * vb.w;
-        const py = vb.y + ((ev.clientY - rect.top) / rect.height) * vb.h;
-        const xMm = m.x0_mm + (px - m.margin_px) / m.scale;
-        const yMm = m.y1_mm - (py - m.margin_px) / m.scale;
+        const pt = clientToSvgPoint(svgEl, side, ev.clientX, ev.clientY);
+        if (!m || !pt) return;
+        const xMm = m.x0_mm + (pt.x - m.margin_px) / m.scale;
+        const yMm = m.y1_mm - (pt.y - m.margin_px) / m.scale;
         cursorEl.textContent =
           "Cursor (" + side.toUpperCase() + "): " +
           xMm.toFixed(3) + " mm, " + yMm.toFixed(3) + " mm  |  " +
@@ -1182,6 +1354,15 @@ def write_interactive_html_report(
 
       svgEl.addEventListener("click", (ev) => {{
         if (moved) return;
+        if (state.viewMode === "ibom") {{
+          const m = (REPORT.svg_meta || {{}})[side];
+          const pt = clientToSvgPoint(svgEl, side, ev.clientX, ev.clientY);
+          if (m && pt && typeof reverseLookupIbomPoint === "function") {{
+            const xMm = m.x0_mm + (pt.x - m.margin_px) / m.scale;
+            const yMm = m.y1_mm - (pt.y - m.margin_px) / m.scale;
+            if (reverseLookupIbomPoint(side, xMm, yMm)) return;
+          }}
+        }}
         const target = ev.target && ev.target.closest ? ev.target.closest(".finding-marker") : null;
         if (target) {{
           const fid = target.getAttribute("data-finding-id");
@@ -1515,7 +1696,333 @@ def write_interactive_html_report(
 
     const IBOM_GROUPS = Array.isArray(REPORT.ibom_groups) ? REPORT.ibom_groups : [];
     const IBOM_STORAGE_KEY = "jlc_fab_verify_ibom_" + String(REPORT.project_id || "board") + "_" + String(REPORT.variant || "default");
-    const ibomState = {{ side: "all", search: "", selectedId: null, soldered: {{}} }};
+    function renderPolarityArrows() {{
+      const svgNs = "http://www.w3.org/2000/svg";
+      ["top", "bottom"].forEach((side) => {{
+        const svg = svgBySide[side];
+        const meta = (REPORT.svg_meta || {{}})[side];
+        if (!svg || !meta) return;
+        const polLayer = svg.querySelector('g[data-layer="polarity"]');
+        if (!polLayer) return;
+        polLayer.textContent = "";
+        IBOM_GROUPS.forEach((grp) => {{
+          (grp.parts || []).forEach((pt) => {{
+            if (!pt.is_polarized) return;
+            const pSide = pt.side === "bottom" ? "bottom" : "top";
+            if (pSide !== side) return;
+            const cx = meta.margin_px + (pt.x_mm - meta.x0_mm) * meta.scale;
+            const cy = meta.margin_px + (meta.y1_mm - pt.y_mm) * meta.scale;
+            let px1 = cx;
+            let py1 = cy;
+            if (Array.isArray(pt.pin1_mm) && pt.pin1_mm.length === 2) {{
+              px1 = meta.margin_px + (pt.pin1_mm[0] - meta.x0_mm) * meta.scale;
+              py1 = meta.margin_px + (meta.y1_mm - pt.pin1_mm[1]) * meta.scale;
+            }} else {{
+              const rad = (-Number(pt.rotation_deg || 0) * Math.PI) / 180.0;
+              px1 = cx + Math.cos(rad) * 10;
+              py1 = cy + Math.sin(rad) * 10;
+            }}
+            const line = document.createElementNS(svgNs, "line");
+            line.setAttribute("x1", cx.toFixed(1));
+            line.setAttribute("y1", cy.toFixed(1));
+            line.setAttribute("x2", px1.toFixed(1));
+            line.setAttribute("y2", py1.toFixed(1));
+            line.setAttribute("stroke", "#fbbf24");
+            line.setAttribute("stroke-opacity", "0.78");
+            line.setAttribute("stroke-width", "1.3");
+            const dot = document.createElementNS(svgNs, "circle");
+            dot.setAttribute("cx", px1.toFixed(1));
+            dot.setAttribute("cy", py1.toFixed(1));
+            dot.setAttribute("r", "2.6");
+            dot.setAttribute("fill", "#f59e0b");
+            dot.setAttribute("stroke", "#0f172a");
+            dot.setAttribute("stroke-width", "0.6");
+            const tip = document.createElementNS(svgNs, "title");
+            tip.textContent = String(pt.designator || "") + " · " + String(pt.pin1_label || "Pin-1 / Polarity");
+            dot.appendChild(tip);
+            polLayer.append(line, dot);
+          }});
+        }});
+      }});
+    }}
+
+    function reverseLookupIbomPoint(side, xMm, yMm) {{
+      const tol = 0.35;
+      let hit = null;
+      let bestArea = Infinity;
+      IBOM_GROUPS.forEach((grp) => {{
+        (grp.parts || []).forEach((pt) => {{
+          const pSide = pt.side === "bottom" ? "bottom" : "top";
+          if (pSide !== side) return;
+          const b = Array.isArray(pt.bbox_mm) && pt.bbox_mm.length === 4
+            ? pt.bbox_mm
+            : [pt.x_mm - 0.8, pt.y_mm - 0.8, pt.x_mm + 0.8, pt.y_mm + 0.8];
+          if (xMm >= b[0] - tol && xMm <= b[2] + tol && yMm >= b[1] - tol && yMm <= b[3] + tol) {{
+            const area = Math.max(0.01, (b[2] - b[0]) * (b[3] - b[1]));
+            if (area < bestArea) {{
+              bestArea = area;
+              hit = {{ grp: grp, pt: pt }};
+            }}
+          }}
+        }});
+      }});
+      if (!hit) return false;
+      const visibleNow = getFilteredIbomGroups().some((g) => g.group_id === hit.grp.group_id);
+      if (!visibleNow) {{
+        ibomState.search = "";
+        ibomState.side = "all";
+        const ibSearchEl = document.getElementById("ibom-search");
+        if (ibSearchEl) ibSearchEl.value = "";
+        document.querySelectorAll(".ibom-side-pill").forEach((b) => {{
+          b.classList.toggle("active", b.getAttribute("data-ibom-side") === "all");
+        }});
+      }}
+      ibomState.selectedId = hit.grp.group_id;
+      ibomState.lastHitDes = String(hit.pt.designator || "");
+      renderIbomHighlights(hit.grp);
+      renderIbomDetail(hit.grp);
+      renderIbomTable();
+      const rowEl = document.querySelector("#ibom-tbody tr.ibom-row.selected");
+      if (rowEl && typeof rowEl.scrollIntoView === "function") rowEl.scrollIntoView({{ block: "nearest" }});
+      const statusNode = document.getElementById("ibom-scan-status");
+      if (statusNode) {{
+        statusNode.className = "ibom-scan-status";
+        statusNode.textContent = state.lang === "en"
+          ? ("✓ Reverse lookup: " + ibomState.lastHitDes + " · " + hit.grp.value + " · " + hit.grp.footprint + (hit.grp.lcsc_code ? (" · " + hit.grp.lcsc_code) : "") + " (" + (hit.grp.parts || []).length + " pcs)")
+          : ("✓ 画布反查命中 " + ibomState.lastHitDes + "：" + hit.grp.value + " · " + hit.grp.footprint + (hit.grp.lcsc_code ? (" · " + hit.grp.lcsc_code) : "") + "（同料共 " + (hit.grp.parts || []).length + " 颗）");
+      }}
+      return true;
+    }}
+
+    function triggerPrint1to1() {{
+      let sheet = document.getElementById("print-1to1-sheet");
+      if (!sheet) {{
+        sheet = document.createElement("div");
+        sheet.id = "print-1to1-sheet";
+        document.body.appendChild(sheet);
+      }}
+      sheet.textContent = "";
+      const allPads = Array.isArray(REPORT.print_pads) ? REPORT.print_pads : [];
+      const cutouts = Array.isArray(REPORT.print_cutouts) ? REPORT.print_cutouts : [];
+      const hasBottomData =
+        IBOM_GROUPS.some((g) => g.side === "bottom") ||
+        allPads.some((p) => p[0] === "bottom");
+      const sidesToPrint = state.sideMode === "split"
+        ? (hasBottomData ? ["top", "bottom"] : ["top"])
+        : [state.sideMode === "bottom" ? "bottom" : "top"];
+
+      const svgNs = "http://www.w3.org/2000/svg";
+      const pad = 4;
+      const rulerW = 50.0;
+      const outlinePts = Array.isArray(REPORT.board_outline_mm) ? REPORT.board_outline_mm : [];
+
+      let renderedPages = 0;
+      sidesToPrint.forEach((side, pageIdx) => {{
+        const meta = (REPORT.svg_meta || {{}})[side];
+        if (!meta) return;
+        const isBottom = side === "bottom";
+        const bw = Math.max(10, Number(meta.x1_mm) - Number(meta.x0_mm));
+        const bh = Math.max(10, Number(meta.y1_mm) - Number(meta.y0_mm));
+        const svgW = Math.max(bw + pad * 2, rulerW + pad * 2 + 10);
+        const svgH = bh + pad * 2 + 20;
+        const mapX = (xVal) => isBottom ? ((Number(meta.x1_mm) - xVal) + pad) : ((xVal - Number(meta.x0_mm)) + pad);
+        const mapY = (yVal) => (Number(meta.y1_mm) - yVal) + pad;
+
+        const pageDiv = document.createElement("div");
+        if (pageIdx > 0) pageDiv.style.pageBreakBefore = "always";
+
+        const hdr = document.createElement("div");
+        hdr.style.cssText = "font-family:sans-serif;font-size:11pt;margin:4mm 0 2mm;color:#000;";
+        const sideTitle = isBottom ? "BOTTOM (已水平镜像 — 实物底面朝上核对)" : "TOP";
+        hdr.textContent = String(REPORT.project_id || "PCB") + " (" + sideTitle + ") — 1:1 校验标尺 = 50.0 mm（打印请选 100% 实际大小，不可缩放）";
+        pageDiv.appendChild(hdr);
+
+        const svg = document.createElementNS(svgNs, "svg");
+        svg.setAttribute("xmlns", svgNs);
+        svg.setAttribute("width", svgW.toFixed(2) + "mm");
+        svg.setAttribute("height", svgH.toFixed(2) + "mm");
+        svg.setAttribute("viewBox", "0 0 " + svgW.toFixed(2) + " " + svgH.toFixed(2));
+        svg.style.display = "block";
+
+        if (outlinePts.length >= 3) {{
+          const poly = document.createElementNS(svgNs, "polygon");
+          poly.setAttribute("points", outlinePts.map((p) => mapX(Number(p[0])).toFixed(3) + "," + mapY(Number(p[1])).toFixed(3)).join(" "));
+          poly.setAttribute("fill", "none");
+          poly.setAttribute("stroke", "#000");
+          poly.setAttribute("stroke-width", "0.35");
+          svg.appendChild(poly);
+        }}
+
+        cutouts.forEach((cPts) => {{
+          if (!Array.isArray(cPts) || cPts.length < 3) return;
+          const cp = document.createElementNS(svgNs, "polygon");
+          cp.setAttribute("points", cPts.map((p) => mapX(Number(p[0])).toFixed(3) + "," + mapY(Number(p[1])).toFixed(3)).join(" "));
+          cp.setAttribute("fill", "none");
+          cp.setAttribute("stroke", "#444");
+          cp.setAttribute("stroke-width", "0.22");
+          cp.setAttribute("stroke-dasharray", "0.8,0.6");
+          svg.appendChild(cp);
+        }});
+
+        // Real pads & drills for 1:1 physical footprint verification
+        allPads.forEach((pd) => {{
+          const pSide = pd[0];
+          if (pSide !== side && pSide !== "multi") return;
+          const px = Number(pd[1]);
+          const py = Number(pd[2]);
+          const pw = Math.max(0.05, Number(pd[3]));
+          const ph = Math.max(0.05, Number(pd[4]));
+          const pRot = Number(pd[5] || 0);
+          const pShape = String(pd[6] || "rect");
+          const pHole = Number(pd[7] || 0);
+          const cx = mapX(px);
+          const cy = mapY(py);
+          if (pShape === "circle") {{
+            const c = document.createElementNS(svgNs, "circle");
+            c.setAttribute("cx", cx.toFixed(3));
+            c.setAttribute("cy", cy.toFixed(3));
+            c.setAttribute("r", (Math.max(pw, ph) * 0.5).toFixed(3));
+            c.setAttribute("fill", "#d4d4d8");
+            c.setAttribute("stroke", "#000");
+            c.setAttribute("stroke-width", "0.10");
+            svg.appendChild(c);
+          }} else {{
+            const r = document.createElementNS(svgNs, "rect");
+            r.setAttribute("x", (cx - pw * 0.5).toFixed(3));
+            r.setAttribute("y", (cy - ph * 0.5).toFixed(3));
+            r.setAttribute("width", pw.toFixed(3));
+            r.setAttribute("height", ph.toFixed(3));
+            if (pShape === "oval") {{
+              const rad = (Math.min(pw, ph) * 0.5).toFixed(3);
+              r.setAttribute("rx", rad);
+              r.setAttribute("ry", rad);
+            }} else if (pShape === "roundrect") {{
+              const rad = (Math.min(pw, ph) * 0.18).toFixed(3);
+              r.setAttribute("rx", rad);
+              r.setAttribute("ry", rad);
+            }}
+            const svgRot = isBottom ? pRot : -pRot;
+            if (Math.abs(svgRot) > 0.05) {{
+              r.setAttribute("transform", "rotate(" + svgRot.toFixed(1) + " " + cx.toFixed(3) + " " + cy.toFixed(3) + ")");
+            }}
+            r.setAttribute("fill", "#d4d4d8");
+            r.setAttribute("stroke", "#000");
+            r.setAttribute("stroke-width", "0.10");
+            svg.appendChild(r);
+          }}
+          if (pHole > 0.0) {{
+            const h = document.createElementNS(svgNs, "circle");
+            h.setAttribute("cx", cx.toFixed(3));
+            h.setAttribute("cy", cy.toFixed(3));
+            h.setAttribute("r", (pHole * 0.5).toFixed(3));
+            h.setAttribute("fill", "#fff");
+            h.setAttribute("stroke", "#000");
+            h.setAttribute("stroke-width", "0.12");
+            svg.appendChild(h);
+          }}
+        }});
+
+        IBOM_GROUPS.forEach((grp) => {{
+          (grp.parts || []).forEach((pt) => {{
+            if ((pt.side === "bottom" ? "bottom" : "top") !== side) return;
+            const b = Array.isArray(pt.bbox_mm) && pt.bbox_mm.length === 4 ? pt.bbox_mm : [pt.x_mm - 0.6, pt.y_mm - 0.6, pt.x_mm + 0.6, pt.y_mm + 0.6];
+            const bx0 = mapX(b[0]);
+            const bx1 = mapX(b[2]);
+            const r = document.createElementNS(svgNs, "rect");
+            r.setAttribute("x", Math.min(bx0, bx1).toFixed(3));
+            r.setAttribute("y", mapY(b[3]).toFixed(3));
+            r.setAttribute("width", Math.max(0.4, Math.abs(bx1 - bx0)).toFixed(3));
+            r.setAttribute("height", Math.max(0.4, b[3] - b[1]).toFixed(3));
+            r.setAttribute("fill", "none");
+            r.setAttribute("stroke", "#555");
+            r.setAttribute("stroke-width", "0.12");
+            r.setAttribute("stroke-dasharray", "0.6,0.4");
+            svg.appendChild(r);
+            const tx = document.createElementNS(svgNs, "text");
+            tx.setAttribute("x", mapX(pt.x_mm).toFixed(3));
+            tx.setAttribute("y", (mapY(pt.y_mm) + 0.5).toFixed(3));
+            tx.setAttribute("font-size", "1.3");
+            tx.setAttribute("font-family", "monospace");
+            tx.setAttribute("text-anchor", "middle");
+            tx.setAttribute("fill", "#000");
+            tx.textContent = String(pt.designator || "");
+            svg.appendChild(tx);
+          }});
+        }});
+
+        const ry = bh + pad + 8;
+        const rLine = document.createElementNS(svgNs, "line");
+        rLine.setAttribute("x1", String(pad));
+        rLine.setAttribute("y1", ry.toFixed(2));
+        rLine.setAttribute("x2", (pad + rulerW).toFixed(2));
+        rLine.setAttribute("y2", ry.toFixed(2));
+        rLine.setAttribute("stroke", "#000");
+        rLine.setAttribute("stroke-width", "0.4");
+        svg.appendChild(rLine);
+        for (let mm = 0; mm <= 50; mm += 10) {{
+          const tk = document.createElementNS(svgNs, "line");
+          tk.setAttribute("x1", (pad + mm).toFixed(2));
+          tk.setAttribute("y1", (ry - 2.2).toFixed(2));
+          tk.setAttribute("x2", (pad + mm).toFixed(2));
+          tk.setAttribute("y2", (ry + 2.2).toFixed(2));
+          tk.setAttribute("stroke", "#000");
+          tk.setAttribute("stroke-width", "0.3");
+          svg.appendChild(tk);
+          const tl = document.createElementNS(svgNs, "text");
+          tl.setAttribute("x", (pad + mm).toFixed(2));
+          tl.setAttribute("y", (ry + 5.5).toFixed(2));
+          tl.setAttribute("font-size", "2.4");
+          tl.setAttribute("text-anchor", "middle");
+          tl.setAttribute("fill", "#000");
+          tl.textContent = String(mm);
+          svg.appendChild(tl);
+        }}
+        const rLbl = document.createElementNS(svgNs, "text");
+        rLbl.setAttribute("x", (pad + rulerW + 3).toFixed(2));
+        rLbl.setAttribute("y", (ry + 1.0).toFixed(2));
+        rLbl.setAttribute("font-size", "2.6");
+        rLbl.setAttribute("fill", "#000");
+        rLbl.textContent = "mm";
+        svg.appendChild(rLbl);
+        pageDiv.appendChild(svg);
+        sheet.appendChild(pageDiv);
+        renderedPages += 1;
+      }});
+      if (!renderedPages) return;
+
+      let cleaned = false;
+      let mql = null;
+      let seenPrintTrue = false;
+      const onMediaChange = (ev) => {{
+        if (ev.matches) {{
+          seenPrintTrue = true;
+        }} else if (seenPrintTrue) {{
+          cleanup();
+        }}
+      }};
+      const cleanup = () => {{
+        if (cleaned) return;
+        cleaned = true;
+        document.body.classList.remove("print-1to1-mode");
+        window.removeEventListener("afterprint", cleanup);
+        if (mql) {{
+          if (typeof mql.removeEventListener === "function") mql.removeEventListener("change", onMediaChange);
+          else if (typeof mql.removeListener === "function") mql.removeListener(onMediaChange);
+        }}
+      }};
+      window.addEventListener("afterprint", cleanup, {{ once: true }});
+      if (typeof window.matchMedia === "function") {{
+        mql = window.matchMedia("print");
+        if (typeof mql.addEventListener === "function") mql.addEventListener("change", onMediaChange);
+        else if (typeof mql.addListener === "function") mql.addListener(onMediaChange);
+      }}
+      document.body.classList.add("print-1to1-mode");
+      setTimeout(() => {{
+        window.print();
+      }}, 40);
+    }}
+
+    const ibomState = {{ side: "all", search: "", selectedId: null, lastHitDes: "", soldered: {{}} }};
     try {{
       const savedIbom = localStorage.getItem(IBOM_STORAGE_KEY);
       if (savedIbom) {{
@@ -1532,47 +2039,133 @@ def write_interactive_html_report(
       document.querySelectorAll("g.ibom-hl-layer").forEach((g) => {{ g.textContent = ""; }});
     }}
 
-    function renderIbomHighlights(grp) {{
+    function renderIbomHighlights(grpOrList) {{
       clearIbomHighlights();
-      if (!grp || !Array.isArray(grp.parts)) return;
+      const list = Array.isArray(grpOrList) ? grpOrList : (grpOrList ? [grpOrList] : []);
+      if (!list.length) return;
       const svgNs = "http://www.w3.org/2000/svg";
-      grp.parts.forEach((pt) => {{
-        const side = pt.side === "bottom" ? "bottom" : "top";
-        const svg = svgBySide[side];
-        const meta = (REPORT.svg_meta || {{}})[side];
-        if (!svg || !meta) return;
-        const hlLayer = svg.querySelector("g.ibom-hl-layer");
-        if (!hlLayer) return;
-        const b = Array.isArray(pt.bbox_mm) && pt.bbox_mm.length === 4
-          ? pt.bbox_mm
-          : [pt.x_mm - 0.8, pt.y_mm - 0.8, pt.x_mm + 0.8, pt.y_mm + 0.8];
-        const p0x = meta.margin_px + (b[0] - meta.x0_mm) * meta.scale;
-        const p0y = meta.margin_px + (meta.y1_mm - b[3]) * meta.scale;
-        const p1x = meta.margin_px + (b[2] - meta.x0_mm) * meta.scale;
-        const p1y = meta.margin_px + (meta.y1_mm - b[1]) * meta.scale;
-        const pad = 4;
-        const rect = document.createElementNS(svgNs, "rect");
-        rect.setAttribute("class", "ibom-hl-rect");
-        rect.setAttribute("x", String(p0x - pad));
-        rect.setAttribute("y", String(p0y - pad));
-        rect.setAttribute("width", String(Math.max(10, p1x - p0x + pad * 2)));
-        rect.setAttribute("height", String(Math.max(10, p1y - p0y + pad * 2)));
-        rect.setAttribute("rx", "3");
-        rect.setAttribute("fill", "#10b981");
-        rect.setAttribute("fill-opacity", "0.26");
-        rect.setAttribute("stroke", "#34d399");
-        rect.setAttribute("stroke-width", "2.8");
-        const label = document.createElementNS(svgNs, "text");
-        label.setAttribute("x", String(p0x - pad));
-        label.setAttribute("y", String(Math.max(12, p0y - pad - 3)));
-        label.setAttribute("fill", "#6ee7b7");
-        label.setAttribute("font-family", "monospace");
-        label.setAttribute("font-size", "11");
-        label.setAttribute("font-weight", "700");
-        label.textContent = String(pt.designator || "");
-        hlLayer.appendChild(rect);
-        hlLayer.appendChild(label);
+      list.forEach((grp) => {{
+        if (!grp || !Array.isArray(grp.parts)) return;
+        grp.parts.forEach((pt) => {{
+          const side = pt.side === "bottom" ? "bottom" : "top";
+          const svg = svgBySide[side];
+          const meta = (REPORT.svg_meta || {{}})[side];
+          if (!svg || !meta) return;
+          const hlLayer = svg.querySelector("g.ibom-hl-layer");
+          if (!hlLayer) return;
+          const b = Array.isArray(pt.bbox_mm) && pt.bbox_mm.length === 4
+            ? pt.bbox_mm
+            : [pt.x_mm - 0.8, pt.y_mm - 0.8, pt.x_mm + 0.8, pt.y_mm + 0.8];
+          const p0x = meta.margin_px + (b[0] - meta.x0_mm) * meta.scale;
+          const p0y = meta.margin_px + (meta.y1_mm - b[3]) * meta.scale;
+          const p1x = meta.margin_px + (b[2] - meta.x0_mm) * meta.scale;
+          const p1y = meta.margin_px + (meta.y1_mm - b[1]) * meta.scale;
+          const pad = 4;
+          const rect = document.createElementNS(svgNs, "rect");
+          rect.setAttribute("class", "ibom-hl-rect");
+          rect.setAttribute("x", String(p0x - pad));
+          rect.setAttribute("y", String(p0y - pad));
+          rect.setAttribute("width", String(Math.max(10, p1x - p0x + pad * 2)));
+          rect.setAttribute("height", String(Math.max(10, p1y - p0y + pad * 2)));
+          rect.setAttribute("rx", "3");
+          rect.setAttribute("fill", "#10b981");
+          rect.setAttribute("fill-opacity", "0.26");
+          rect.setAttribute("stroke", "#34d399");
+          rect.setAttribute("stroke-width", "2.8");
+          const label = document.createElementNS(svgNs, "text");
+          label.setAttribute("x", String(p0x - pad));
+          label.setAttribute("y", String(Math.max(12, p0y - pad - 3)));
+          label.setAttribute("fill", "#6ee7b7");
+          label.setAttribute("font-family", "monospace");
+          label.setAttribute("font-size", "11");
+          label.setAttribute("font-weight", "700");
+          label.textContent = String(pt.designator || "");
+          hlLayer.appendChild(rect);
+          hlLayer.appendChild(label);
+        }});
       }});
+    }}
+
+    function extractLcscFromScan(raw) {{
+      const txt = String(raw || "").trim();
+      if (!txt) return "";
+      const m = /(?:^|[^A-Za-z0-9])(C\\d{{4,}})(?:[^0-9]|$)/i.exec(txt);
+      return m ? m[1].toUpperCase() : "";
+    }}
+
+    function getFilteredIbomGroups() {{
+      const q = (ibomState.search || "").trim().toLowerCase();
+      return IBOM_GROUPS.filter((g) => {{
+        const isDone = Boolean(ibomState.soldered[g.group_id]);
+        if (ibomState.side === "top" && g.side !== "top") return false;
+        if (ibomState.side === "bottom" && g.side !== "bottom") return false;
+        if (ibomState.side === "todo" && isDone) return false;
+        if (ibomState.side === "done" && !isDone) return false;
+        if (q) {{
+          const hay = [g.value, g.footprint, g.lcsc_code, (g.parts || []).map((p) => p.designator).join(" ")].join(" ").toLowerCase();
+          if (hay.indexOf(q) === -1) return false;
+        }}
+        return true;
+      }});
+    }}
+
+    function handleIbomScan(rawQuery) {{
+      const statusNode = document.getElementById("ibom-scan-status");
+      const raw = String(rawQuery || "").trim();
+      if (!raw) {{
+        if (statusNode) {{ statusNode.textContent = ""; statusNode.className = "ibom-scan-status"; }}
+        return false;
+      }}
+      const lcsc = extractLcscFromScan(raw);
+      let matches = [];
+      let labelTxt = "";
+      let exactHitDes = "";
+      if (lcsc) {{
+        matches = IBOM_GROUPS.filter((g) => String(g.lcsc_code || "").toUpperCase() === lcsc);
+        labelTxt = lcsc;
+      }} else {{
+        const qUpper = raw.toUpperCase();
+        matches = IBOM_GROUPS.filter((g) => (g.parts || []).some((p) => String(p.designator || "").toUpperCase() === qUpper));
+        if (matches.length) {{
+          exactHitDes = qUpper;
+        }} else {{
+          const qLow = raw.toLowerCase();
+          matches = IBOM_GROUPS.filter((g) =>
+            [g.value, g.footprint, g.lcsc_code, (g.parts || []).map((p) => p.designator).join(" ")].join(" ").toLowerCase().indexOf(qLow) !== -1
+          );
+        }}
+        labelTxt = raw;
+      }}
+      if (!matches.length) {{
+        ibomState.lastHitDes = "";
+        if (statusNode) {{
+          statusNode.className = "ibom-scan-status warn";
+          statusNode.textContent = state.lang === "en"
+            ? ("Not found in board BOM: " + labelTxt)
+            : ("未在当前板 BOM 中找到「" + labelTxt + "」");
+        }}
+        return false;
+      }}
+      const hasTop = matches.some((g) => g.side !== "bottom");
+      const hasBot = matches.some((g) => g.side === "bottom");
+      if (hasTop && hasBot) setSideMode("split");
+      else setSideMode(hasBot ? "bottom" : "top");
+      const first = matches[0];
+      ibomState.selectedId = first.group_id;
+      ibomState.lastHitDes = exactHitDes;
+      renderIbomHighlights(matches);
+      renderIbomDetail(first);
+      renderIbomTable();
+      const rowEl = document.querySelector('#ibom-tbody tr.ibom-row.selected');
+      if (rowEl && typeof rowEl.scrollIntoView === "function") rowEl.scrollIntoView({{ block: "nearest" }});
+      const totalMatchedParts = matches.reduce((acc, g) => acc + (g.parts || []).length, 0);
+      if (statusNode) {{
+        statusNode.className = "ibom-scan-status";
+        statusNode.textContent = state.lang === "en"
+          ? ("✓ Matched " + labelTxt + ": " + totalMatchedParts + " part(s) across " + matches.length + " group(s)")
+          : ("✓ 料袋/检索 " + labelTxt + "：共 " + totalMatchedParts + " 颗（" + (hasTop && hasBot ? "顶+底双面" : (hasBot ? "底面" : "顶面")) + " · " + first.value + " · " + first.footprint + "）");
+      }}
+      return true;
     }}
 
     function zoomSvgToPoint(side, xMm, yMm, spanMm) {{
@@ -1580,12 +2173,15 @@ def write_interactive_html_report(
       const meta = (REPORT.svg_meta || {{}})[side];
       if (!svg || !meta) return;
       if (state.sideMode !== side && state.sideMode !== "split") setSideMode(side);
+      const prev = state.viewBoxes[side];
+      const initW = prev && Number.isFinite(prev.initW) ? prev.initW : meta.width_px;
+      const initH = prev && Number.isFinite(prev.initH) ? prev.initH : meta.height_px;
       const px = meta.margin_px + (xMm - meta.x0_mm) * meta.scale;
       const py = meta.margin_px + (meta.y1_mm - yMm) * meta.scale;
       const half = Math.max(40, (spanMm || 12) * meta.scale * 0.5);
       const vw = half * 2;
-      const vh = vw * (meta.height_px / Math.max(meta.width_px, 1));
-      const vb = {{ x: px - vw * 0.5, y: py - vh * 0.5, w: vw, h: vh }};
+      const vh = vw * (initH / Math.max(initW, 1));
+      const vb = {{ x: px - vw * 0.5, y: py - vh * 0.5, w: vw, h: vh, initW: initW, initH: initH }};
       state.viewBoxes[side] = vb;
       svg.setAttribute("viewBox", vb.x + " " + vb.y + " " + vb.w + " " + vb.h);
     }}
@@ -1599,16 +2195,40 @@ def write_interactive_html_report(
         return;
       }}
       bar.classList.remove("hidden");
+      const headRow = document.createElement("div");
+      headRow.style.display = "flex";
+      headRow.style.alignItems = "center";
+      headRow.style.justifyContent = "space-between";
+      headRow.style.gap = "8px";
+      headRow.style.flexWrap = "wrap";
       const title = document.createElement("div");
       title.style.fontWeight = "700";
-      title.textContent = (grp.side === "bottom" ? "底面" : "顶面") + " · " + grp.value + " · " + grp.footprint + (grp.lcsc_code ? (" · " + grp.lcsc_code) : "") + "（点击位号单颗聚焦）";
-      bar.appendChild(title);
+      const sideLabel = state.lang === "en" ? (grp.side === "bottom" ? "Bottom" : "Top") : (grp.side === "bottom" ? "底面" : "顶面");
+      const hintTxt = state.lang === "en" ? " (click ref to zoom)" : "（点击位号单颗聚焦）";
+      title.textContent = sideLabel + " · " + grp.value + " · " + grp.footprint + (grp.lcsc_code ? (" · " + grp.lcsc_code) : "") + hintTxt;
+      const markBtn = document.createElement("button");
+      markBtn.type = "button";
+      markBtn.className = "btn";
+      const isDone = Boolean(ibomState.soldered[grp.group_id]);
+      markBtn.textContent = state.lang === "en"
+        ? (isDone ? "Undo Soldered" : "✓ Mark Soldered")
+        : (isDone ? "撤销已焊" : "✓ 标为已焊");
+      markBtn.addEventListener("click", (ev) => {{
+        ev.stopPropagation();
+        if (ibomState.soldered[grp.group_id]) delete ibomState.soldered[grp.group_id];
+        else ibomState.soldered[grp.group_id] = 1;
+        saveIbomState();
+        renderIbomTable();
+        renderIbomDetail(grp);
+      }});
+      headRow.append(title, markBtn);
+      bar.appendChild(headRow);
       const chips = document.createElement("div");
       chips.className = "ibom-chips";
       (grp.parts || []).forEach((pt) => {{
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "ibom-chip";
+        btn.className = "ibom-chip" + (ibomState.lastHitDes && pt.designator === ibomState.lastHitDes ? " active-hit" : "");
         btn.textContent = pt.designator;
         btn.addEventListener("click", (ev) => {{
           ev.stopPropagation();
@@ -1636,21 +2256,13 @@ def write_interactive_html_report(
       }});
       const pct = totalParts > 0 ? Math.round((doneParts / totalParts) * 100) : 0;
       if (fillEl) fillEl.style.width = pct + "%";
-      if (lblEl) lblEl.textContent = "已焊 " + doneParts + " / " + totalParts + " 颗（" + pct + "%）";
+      if (lblEl) {{
+        lblEl.textContent = state.lang === "en"
+          ? ("Soldered " + doneParts + " / " + totalParts + " (" + pct + "%)")
+          : ("已焊 " + doneParts + " / " + totalParts + " 颗（" + pct + "%）");
+      }}
 
-      const q = (ibomState.search || "").trim().toLowerCase();
-      const filtered = IBOM_GROUPS.filter((g) => {{
-        const isDone = Boolean(ibomState.soldered[g.group_id]);
-        if (ibomState.side === "top" && g.side !== "top") return false;
-        if (ibomState.side === "bottom" && g.side !== "bottom") return false;
-        if (ibomState.side === "todo" && isDone) return false;
-        if (ibomState.side === "done" && !isDone) return false;
-        if (q) {{
-          const hay = [g.value, g.footprint, g.lcsc_code, (g.parts || []).map((p) => p.designator).join(" ")].join(" ").toLowerCase();
-          if (hay.indexOf(q) === -1) return false;
-        }}
-        return true;
-      }});
+      const filtered = getFilteredIbomGroups();
 
       tbodyIbom.textContent = "";
       filtered.forEach((g) => {{
@@ -1672,7 +2284,7 @@ def write_interactive_html_report(
         tdChk.appendChild(cb);
 
         const tdSide = document.createElement("td");
-        tdSide.textContent = g.side === "bottom" ? "底" : "顶";
+        tdSide.textContent = state.lang === "en" ? (g.side === "bottom" ? "B" : "T") : (g.side === "bottom" ? "底" : "顶");
         const tdVal = document.createElement("td");
         tdVal.textContent = g.value + (g.bom_status === "dnp" ? " (DNP)" : "");
         const tdFp = document.createElement("td");
@@ -1685,6 +2297,7 @@ def write_interactive_html_report(
         tr.append(tdChk, tdSide, tdVal, tdFp, tdLcsc, tdCnt);
         tr.addEventListener("click", () => {{
           ibomState.selectedId = g.group_id;
+          ibomState.lastHitDes = "";
           if (state.sideMode !== g.side && state.sideMode !== "split") setSideMode(g.side);
           renderIbomHighlights(g);
           renderIbomDetail(g);
@@ -1745,6 +2358,41 @@ def write_interactive_html_report(
         ibomState.soldered = {{}};
         saveIbomState();
         renderIbomTable();
+      }});
+    }}
+    const ibomPrintBtn = document.getElementById("btn-ibom-print");
+    if (ibomPrintBtn) {{
+      ibomPrintBtn.addEventListener("click", () => window.print());
+    }}
+    const ibomPrint1to1Btn = document.getElementById("btn-ibom-print-1to1");
+    if (ibomPrint1to1Btn) {{
+      ibomPrint1to1Btn.addEventListener("click", triggerPrint1to1);
+    }}
+    const ibomScanInput = document.getElementById("ibom-scan-input");
+    if (ibomScanInput) {{
+      ibomScanInput.addEventListener("keydown", (ev) => {{
+        if (ev.key === "Enter") {{
+          ev.preventDefault();
+          handleIbomScan(ibomScanInput.value);
+          ibomScanInput.select();
+        }}
+      }});
+      ibomScanInput.addEventListener("paste", () => {{
+        setTimeout(() => {{
+          if (extractLcscFromScan(ibomScanInput.value)) {{
+            handleIbomScan(ibomScanInput.value);
+          }}
+        }}, 20);
+      }});
+    }}
+    const ibomScanClearBtn = document.getElementById("btn-ibom-scan-clear");
+    if (ibomScanClearBtn) {{
+      ibomScanClearBtn.addEventListener("click", () => {{
+        if (ibomScanInput) ibomScanInput.value = "";
+        ibomState.lastHitDes = "";
+        const statusNode = document.getElementById("ibom-scan-status");
+        if (statusNode) {{ statusNode.textContent = ""; statusNode.className = "ibom-scan-status"; }}
+        clearIbomHighlights();
       }});
     }}
 
@@ -1834,6 +2482,30 @@ def write_interactive_html_report(
         ALL_SIDES.forEach((s) => initSvgViewBox(s, svgBySide[s]));
         return;
       }}
+      if (state.viewMode === "ibom") {{
+        const iRows = getFilteredIbomGroups();
+        if (!iRows.length) return;
+        const iCur = iRows.findIndex((x) => x.group_id === ibomState.selectedId);
+        let targetG = null;
+        if (ev.key === "ArrowDown" || ev.key === "j" || ev.key === "J") {{
+          ev.preventDefault();
+          targetG = iRows[Math.min(iRows.length - 1, Math.max(0, iCur + 1))];
+        }} else if (ev.key === "ArrowUp" || ev.key === "k" || ev.key === "K") {{
+          ev.preventDefault();
+          targetG = iRows[Math.max(0, iCur - 1)];
+        }}
+        if (targetG) {{
+          ibomState.selectedId = targetG.group_id;
+          ibomState.lastHitDes = "";
+          if (state.sideMode !== targetG.side && state.sideMode !== "split") setSideMode(targetG.side);
+          renderIbomHighlights(targetG);
+          renderIbomDetail(targetG);
+          renderIbomTable();
+          const rowEl = document.querySelector("#ibom-tbody tr.ibom-row.selected");
+          if (rowEl && typeof rowEl.scrollIntoView === "function") rowEl.scrollIntoView({{ block: "nearest" }});
+        }}
+        return;
+      }}
       const filtered = getFilteredFindings();
       if (!filtered.length) return;
       const curIdx = filtered.findIndex((x) => x.finding_id === state.selectedId);
@@ -1853,6 +2525,7 @@ def write_interactive_html_report(
       if (bridgeInput) bridgeInput.value = window.location.origin;
     }}
     ALL_SIDES.forEach((s) => setupSvgInteractions(s, svgBySide[s]));
+    renderPolarityArrows();
     applyLanguage("zh");
     try {{
       const urlParams = new URLSearchParams(window.location.search || "");

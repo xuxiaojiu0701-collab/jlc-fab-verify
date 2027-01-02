@@ -188,6 +188,7 @@ class ParsedFabPackage:
     silkscreen_files: dict[str, str | None] = field(
         default_factory=lambda: {"top_silkscreen": None, "bottom_silkscreen": None}
     )
+    silkscreen_ops_by_layer: dict[str, list[GerberDrawOp]] = field(default_factory=dict)
 
     def to_index_dict(self, alignment: dict[str, Any] | None = None) -> dict[str, Any]:
         """Serialize to Schema v1.0 fab_package_index payload."""
@@ -2130,6 +2131,7 @@ def load_fabrication_package(
         "top_silkscreen": None,
         "bottom_silkscreen": None,
     }
+    silkscreen_ops_by_layer: dict[str, list[GerberDrawOp]] = {}
     flashes_by_layer: dict[str, list[GerberFlash]] = {
         "top_mask": [],
         "bottom_mask": [],
@@ -2194,6 +2196,15 @@ def load_fabrication_package(
             elif role in {"top_silkscreen", "bottom_silkscreen"}:
                 if silkscreen_files[role] is None:
                     silkscreen_files[role] = rel
+                    side_key = "top" if role == "top_silkscreen" else "bottom"
+                    try:
+                        silk_text = file_path.read_text(encoding="utf-8", errors="replace")
+                        _, _, _, _, silk_ops = parse_gerber_full(
+                            silk_text, use_gerbonara_path=file_path
+                        )
+                        silkscreen_ops_by_layer[side_key] = silk_ops
+                    except Exception:
+                        pass
             elif role == "inner_copper":
                 inner_copper_candidates.append(rel)
                 inner_copper_heads[rel] = head
@@ -2335,6 +2346,7 @@ def load_fabrication_package(
         cpl_rows=cpl_rows,
         classified_files=classified_files,
         silkscreen_files=silkscreen_files,
+        silkscreen_ops_by_layer=silkscreen_ops_by_layer,
     )
 
 

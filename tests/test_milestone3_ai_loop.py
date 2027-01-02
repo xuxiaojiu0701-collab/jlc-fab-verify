@@ -324,6 +324,7 @@ class TestMilestone3AILoop(unittest.TestCase):
                     "locate_finding_in_easyeda",
                     "verify_open_pcb_in_easyeda",
                     "control_easyeda_view",
+                    "diff_fab_revisions",
                 },
             )
 

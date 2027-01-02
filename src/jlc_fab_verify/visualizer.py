@@ -765,7 +765,12 @@ def render_verification_outputs(
     if report_format in {"json", "html", "agent", "all"}:
         try:
             bom_rows = getattr(parsed_fab, "bom_rows", None) if parsed_fab is not None else None
-            tips_payload = analyze_order_cost_tips(design_truth, bom_rows)
+            tips_payload = analyze_order_cost_tips(
+                design_truth,
+                bom_rows,
+                parsed_fab=parsed_fab,
+                alignment=alignment,
+            )
             tips_path = out_dir / "order_cost_tips.json"
             tips_path.write_text(
                 json.dumps(tips_payload, ensure_ascii=False, indent=2),

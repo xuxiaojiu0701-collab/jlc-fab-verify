@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
+import math
 import re
 from typing import Any
+
+from .aligner import transform_point
 
 _IGNORED_VALUES = {
     "",
@@ -34,7 +37,50 @@ _STD_PKG_RE = re.compile(r"(?:^|[^0-9])(0201|0402|0603|0805|1206|1210|2010|2512)
 _TOL_RE = re.compile(r"\s*[±+\-]?\s*\d+(?:\.\d+)?%\s*")
 _VOLT_RE = re.compile(r"\s*\d+(?:\.\d+)?v\s*$", re.IGNORECASE)
 _TOL_EXTRACT_RE = re.compile(r"[±+\-]?\s*(\d+(?:\.\d+)?)\s*%")
-_VOLT_EXTRACT_RE = re.compile(r"(?:^|[\s/_,])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)")
+_VOLT_EXTRACT_RE = re.compile(r"(?:^|[\s/_,]|[pnuµμm]?[fF])(\d+(?:\.\d+)?)\s*[vV](?:\b|$)")
+_BGA_FP_RE = re.compile(r"(?:^|[^a-z0-9])(bga|wlcsp|csp|fbga|tfbga|lfbga)(?:[^a-z0-9]|$)", re.IGNORECASE)
+_FIDUCIAL_RE = re.compile(r"(?:^|[^a-z])(fid|fiducial|mark|optical)(?:[^a-z0-9]|$)", re.IGNORECASE)
+_POLARIZED_PREFIXES = {"U", "D", "LED", "Q", "J", "CN", "IC", "EC", "TC", "DS", "DZ"}
+_PIN1_PRIORITY = (
+    ("1", "Pin 1"),
+    ("K", "K (Cathode)"),
+    ("+", "+"),
+    ("C", "C (Cathode)"),
+    ("A", "A (Anode)"),
+)
+
+
+def _segment_intersects_aabb(
+    x0: float,
+    y0: float,
+    x1: float,
+    y1: float,
+    bx0: float,
+    by0: float,
+    bx1: float,
+    by1: float,
+) -> bool:
+    """Exact Liang-Barsky segment-AABB intersection test."""
+    dx = x1 - x0
+    dy = y1 - y0
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x0 - bx0), (dx, bx1 - x0), (-dy, y0 - by0), (dy, by1 - y0)):
+        if p == 0.0:
+            if q < 0.0:
+                return False
+        else:
+            r = q / p
+            if p < 0.0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 <= t1
 
 
 def _format_num(val: float) -> str:
@@ -271,6 +317,9 @@ def evaluate_jlc_free_proto(
 def analyze_order_cost_tips(
     design_truth: dict[str, Any],
     bom_rows: list[Any] | None = None,
+    *,
+    parsed_fab: Any | None = None,
+    alignment: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return deterministic JLCPCB pre-order cost-saving tips and duplicate-spec groups."""
     meta = design_truth.get("meta") if isinstance(design_truth.get("meta"), dict) else {}
@@ -481,6 +530,66 @@ def analyze_order_cost_tips(
             }
         )
 
+    # 5b. Fine-pitch BGA/CSP free-proto risk advisory (info only; avoids false blocking)
+    smd_pads_by_comp: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for p in pads:
+        if float(p.get("hole_diameter_mm") or 0.0) > 0.0:
+            continue
+        ck = str(p.get("component_key") or "").strip()
+        if not ck:
+            continue
+        smd_pads_by_comp[ck].append((float(p.get("x_mm") or 0.0), float(p.get("y_mm") or 0.0)))
+
+    fine_pitch_bga_des: list[str] = []
+    min_bga_pitch_mm: float | None = None
+    for comp in in_bom:
+        ck = str(comp.get("component_key") or "").strip()
+        des = str(comp.get("designator") or "").strip()
+        raw_fp = fp_map.get(des) or str(comp.get("footprint_norm") or "")
+        if not ck or not raw_fp:
+            continue
+        if not (_BGA_FP_RE.search(raw_fp) or "bga" in raw_fp.lower() or "wlcsp" in raw_fp.lower()):
+            continue
+        pts = smd_pads_by_comp.get(ck) or []
+        if len(pts) < 16:
+            continue
+        # Compute minimum center-to-center distance between distinct pads of this BGA
+        pts_sorted = sorted(pts)
+        comp_min = float("inf")
+        n_pts = len(pts_sorted)
+        for i in range(n_pts):
+            xi, yi = pts_sorted[i]
+            for j in range(i + 1, n_pts):
+                xj, yj = pts_sorted[j]
+                dx = xj - xi
+                if dx >= comp_min or dx >= 0.55:
+                    break
+                dy = yj - yi
+                if abs(dy) >= comp_min or abs(dy) >= 0.55:
+                    continue
+                d = (dx * dx + dy * dy) ** 0.5
+                if d > 1e-4 and d < comp_min:
+                    comp_min = d
+        if 0.15 <= comp_min < 0.50:
+            if des:
+                fine_pitch_bga_des.append(des)
+            if min_bga_pitch_mm is None or comp_min < min_bga_pitch_mm:
+                min_bga_pitch_mm = round(comp_min, 3)
+
+    if fine_pitch_bga_des and min_bga_pitch_mm is not None:
+        sample_bga = ", ".join(sorted(fine_pitch_bga_des)[:5])
+        tips.append(
+            {
+                "code": "FINE_PITCH_BGA_FREE_PROTO_RISK",
+                "severity": "info",
+                "title": f"高密度 BGA/CSP 提示：最小球距约 {min_bga_pitch_mm:.2f}mm（{sample_bga}）",
+                "detail": (
+                    "<0.50mm 细间距 BGA/CSP 常规扇出常需盘中孔树脂塞孔或 HDI 工艺，"
+                    "可能导致常规免费打样券不可用或产生工艺加价（静态参考，以结算页为准）。"
+                ),
+            }
+        )
+
     # 6. Missing LCSC codes summary
     if missing_lcsc_des:
         sample_miss = ", ".join(sorted(missing_lcsc_des)[:5])
@@ -492,6 +601,227 @@ def analyze_order_cost_tips(
                 "detail": f"如 {sample_miss}；若需要嘉立创 SMT 贴片，请在下单前补全 Cxxxx 编号。",
             }
         )
+
+    # 7. Silkscreen-on-pad advisory (pure info; factory clips silkscreen over exposed pads)
+    silk_on_pad_count = 0
+    silk_ops_map = getattr(parsed_fab, "silkscreen_ops_by_layer", None) if parsed_fab is not None else None
+    if isinstance(silk_ops_map, dict) and silk_ops_map and pads:
+        eff_align = alignment or {
+            "dx_mm": 0.0,
+            "dy_mm": 0.0,
+            "rotation_deg": 0.0,
+            "scale_factor": 1.0,
+            "mirror_x": False,
+        }
+        cell_mm = 2.0
+        for side in ("top", "bottom"):
+            sops = silk_ops_map.get(side) or []
+            if not sops:
+                continue
+            side_pad_grid: dict[tuple[int, int], list[tuple[str, float, float, float, float]]] = defaultdict(list)
+            for p in pads:
+                if str(p.get("layer") or "") not in {side, "multi"}:
+                    continue
+                px = float(p.get("x_mm") or 0.0)
+                py = float(p.get("y_mm") or 0.0)
+                pw = float(p.get("width_mm") or 0.0)
+                ph = float(p.get("height_mm") or 0.0)
+                if pw <= 0.0 or ph <= 0.0:
+                    continue
+                rot = abs(float(p.get("rotation_deg") or 0.0)) % 180.0
+                if 45.0 <= rot <= 135.0:
+                    pw, ph = ph, pw
+                bx0, by0, bx1, by1 = px - pw * 0.5, py - ph * 0.5, px + pw * 0.5, py + ph * 0.5
+                pid = str(p.get("pad_id") or f"{side}:{px:.3f}:{py:.3f}")
+                for ix in range(int(math.floor(bx0 / cell_mm)), int(math.floor(bx1 / cell_mm)) + 1):
+                    for iy in range(int(math.floor(by0 / cell_mm)), int(math.floor(by1 / cell_mm)) + 1):
+                        side_pad_grid[(ix, iy)].append((pid, bx0, by0, bx1, by1))
+            hit_pads: set[str] = set()
+
+            def _mark_segment_hits(ax: float, ay: float, bx: float, by: float) -> None:
+                ix0 = int(math.floor(min(ax, bx) / cell_mm))
+                ix1 = int(math.floor(max(ax, bx) / cell_mm))
+                iy0 = int(math.floor(min(ay, by) / cell_mm))
+                iy1 = int(math.floor(max(ay, by) / cell_mm))
+                seen_pids: set[str] = set()
+                for ix in range(ix0, ix1 + 1):
+                    for iy in range(iy0, iy1 + 1):
+                        for pid, bx0, by0, bx1, by1 in side_pad_grid.get((ix, iy), ()):
+                            if pid in hit_pads or pid in seen_pids:
+                                continue
+                            seen_pids.add(pid)
+                            if _segment_intersects_aabb(ax, ay, bx, by, bx0, by0, bx1, by1):
+                                hit_pads.add(pid)
+
+            for op in sops:
+                if getattr(op, "polarity", "DARK") == "CLEAR":
+                    continue
+                kind = getattr(op, "kind", "")
+                if kind == "line":
+                    ax, ay = transform_point(float(op.x0_mm), float(op.y0_mm), eff_align)
+                    bx, by = transform_point(float(op.x1_mm), float(op.y1_mm), eff_align)
+                    _mark_segment_hits(ax, ay, bx, by)
+                elif kind == "flash":
+                    fx, fy = transform_point(float(op.x0_mm), float(op.y0_mm), eff_align)
+                    cell = (int(math.floor(fx / cell_mm)), int(math.floor(fy / cell_mm)))
+                    for pid, bx0, by0, bx1, by1 in side_pad_grid.get(cell, ()):
+                        if bx0 <= fx <= bx1 and by0 <= fy <= by1:
+                            hit_pads.add(pid)
+                elif kind == "arc" and getattr(op, "points_mm", None):
+                    raw_pts = list(op.points_mm)
+                    if len(raw_pts) >= 2:
+                        step = max(1, (len(raw_pts) - 1) // 32)
+                        sampled = [transform_point(float(px), float(py), eff_align) for px, py in raw_pts[::step]]
+                        end_pt = transform_point(float(raw_pts[-1][0]), float(raw_pts[-1][1]), eff_align)
+                        if sampled[-1] != end_pt:
+                            sampled.append(end_pt)
+                        for idx_s in range(len(sampled) - 1):
+                            _mark_segment_hits(sampled[idx_s][0], sampled[idx_s][1], sampled[idx_s + 1][0], sampled[idx_s + 1][1])
+                elif kind == "region":
+                    contours = getattr(op, "contours_mm", None) or ()
+                    if not contours and getattr(op, "points_mm", None):
+                        contours = (op.points_mm,)
+                    for contour in contours:
+                        raw_pts = list(contour)
+                        if len(raw_pts) < 2:
+                            continue
+                        step = max(1, len(raw_pts) // 64)
+                        sampled = [transform_point(float(px), float(py), eff_align) for px, py in raw_pts[::step]]
+                        n_s = len(sampled)
+                        for idx_s in range(n_s):
+                            p0 = sampled[idx_s]
+                            p1 = sampled[(idx_s + 1) % n_s]
+                            _mark_segment_hits(p0[0], p0[1], p1[0], p1[1])
+            silk_on_pad_count += len(hit_pads)
+        if silk_on_pad_count >= 3:
+            tips.append(
+                {
+                    "code": "SILKSCREEN_ON_PAD_ADVISORY",
+                    "severity": "info",
+                    "title": f"丝印压焊盘提示：约 {silk_on_pad_count} 个焊盘与丝印重叠",
+                    "detail": "板厂会自动裁切压在阻焊开窗上的丝印，可能导致位号残缺或 Pin-1 极性点丢失（仅供参考，不阻断打板）。",
+                }
+            )
+
+    # 8. SMT fiducial / Mark point advisory (pure info for boards with fine-pitch ICs)
+    fine_pitch_sides: set[str] = set()
+    for comp in in_bom:
+        ck = str(comp.get("component_key") or "").strip()
+        side = str(comp.get("side") or "top")
+        pts = smd_pads_by_comp.get(ck) or []
+        if len(pts) < 16:
+            continue
+        pts_sorted = sorted(pts)
+        comp_min = float("inf")
+        n_pts = len(pts_sorted)
+        for i in range(n_pts):
+            xi, yi = pts_sorted[i]
+            for j in range(i + 1, n_pts):
+                xj, yj = pts_sorted[j]
+                dx = xj - xi
+                if dx >= comp_min or dx >= 0.70:
+                    break
+                dy = yj - yi
+                if abs(dy) >= comp_min or abs(dy) >= 0.70:
+                    continue
+                d = math.hypot(dx, dy)
+                if d > 1e-4 and d < comp_min:
+                    comp_min = d
+        if 0.15 <= comp_min <= 0.65:
+            fine_pitch_sides.add("bottom" if side == "bottom" else "top")
+
+    smt_fiducial_missing = False
+    if fine_pitch_sides:
+        fid_count_by_side: dict[str, int] = {"top": 0, "bottom": 0}
+        for comp in comps:
+            side_c = "bottom" if str(comp.get("side") or "top") == "bottom" else "top"
+            des_c = str(comp.get("designator") or "")
+            val_c = str(val_map.get(des_c) or comp.get("value") or "")
+            fp_c = str(fp_map.get(des_c) or comp.get("footprint_norm") or "")
+            if _FIDUCIAL_RE.search(des_c) or _FIDUCIAL_RE.search(val_c) or _FIDUCIAL_RE.search(fp_c):
+                fid_count_by_side[side_c] += 1
+        # Also count isolated single circular un-netted SMD pads (0.8..1.5mm)
+        comp_pad_counts: dict[str, int] = defaultdict(int)
+        for p in pads:
+            ck = str(p.get("component_key") or "")
+            if ck:
+                comp_pad_counts[ck] += 1
+        for p in pads:
+            if float(p.get("hole_diameter_mm") or 0.0) > 0.0:
+                continue
+            if str(p.get("shape") or "").lower() != "circle":
+                continue
+            if str(p.get("net_name") or "").strip():
+                continue
+            diam = float(p.get("width_mm") or 0.0)
+            if 0.8 <= diam <= 1.5 and comp_pad_counts.get(str(p.get("component_key") or ""), 0) <= 1:
+                side_p = "bottom" if str(p.get("layer") or "top") == "bottom" else "top"
+                fid_count_by_side[side_p] += 1
+        missing_sides = sorted(s for s in fine_pitch_sides if fid_count_by_side.get(s, 0) < 2)
+        if missing_sides:
+            smt_fiducial_missing = True
+            side_zh = "、".join("顶面" if s == "top" else "底面" for s in missing_sides)
+            tips.append(
+                {
+                    "code": "SMT_FIDUCIAL_MISSING_ADVISORY",
+                    "severity": "info",
+                    "title": f"SMT 光学定位点提示：{side_zh}含细间距 IC 但未检测到 ≥2 个 Mark 点",
+                    "detail": "贴片 QFN/LQFP/BGA（≤0.65mm 间距）建议在对角放置 2–3 个不对称 1.0mm 裸铜 Mark 点以提升 SMT 贴装精度。",
+                }
+            )
+
+    has_small_drill_tip = any(t.get("code") in {"SMALL_DRILL_TIER_2L", "SMALL_DRILL_TIER_ML"} for t in tips)
+    if free_proto["jlc_free_proto_eligible"] is True:
+        size_status = "pass"
+    elif free_proto["jlc_free_proto_eligible"] is False:
+        size_status = "warn"
+    else:
+        size_status = "manual"
+
+    if not hole_diams:
+        drill_status = "manual"
+        drill_detail = "无钻孔数据，待核对过孔孔径"
+    elif has_small_drill_tip:
+        drill_status = "warn"
+        drill_detail = f"最小孔径 {min(hole_diams):.2f}mm，可能触发小孔工艺加价"
+    else:
+        drill_status = "pass"
+        drill_detail = f"最小孔径 {min(hole_diams):.2f}mm，在常规参考范围内"
+
+    free_proto_checklist: list[dict[str, str]] = [
+        {
+            "id": "board_size",
+            "status": size_status,
+            "label_zh": "板框尺寸",
+            "label_en": "Board size",
+            "detail_zh": str(free_proto["jlc_free_proto_hint_zh"] or "未检测到板框坐标，待核对尺寸"),
+        },
+        {
+            "id": "drill_tier",
+            "status": drill_status,
+            "label_zh": "过孔孔径",
+            "label_en": "Min drill",
+            "detail_zh": drill_detail,
+        },
+        {
+            "id": "bga_pitch",
+            "status": "warn" if fine_pitch_bga_des else "pass",
+            "label_zh": "细间距 BGA",
+            "label_en": "Fine-pitch BGA",
+            "detail_zh": (
+                f"检测到 {len(fine_pitch_bga_des)} 颗 <0.50mm BGA/CSP（最小 {min_bga_pitch_mm:.2f}mm）"
+                if fine_pitch_bga_des and min_bga_pitch_mm is not None
+                else "未检测到 <0.50mm 细间距 BGA/CSP"
+            ),
+        },
+        {
+            "id": "checkout_manual",
+            "status": "manual",
+            "label_zh": "待结算页确认",
+            "label_en": "Checkout check",
+            "detail_zh": "待结算页确认：1.6mm 板厚 / 4–6L 绿油阻焊 / 单片不拼板 / 沉金面积≤20% / 账户领券档位",
+        },
+    ]
 
     return {
         "layer_count": layer_count,
@@ -507,6 +837,10 @@ def analyze_order_cost_tips(
         "duplicate_spec_groups": duplicate_spec_groups,
         "extra_feeder_count": total_extra_feeders,
         "via_in_smd_pad_count": via_in_pad_count,
+        "fine_pitch_bga_count": len(fine_pitch_bga_des),
+        "silk_on_pad_count": silk_on_pad_count,
+        "smt_fiducial_missing": smt_fiducial_missing,
+        "free_proto_checklist": free_proto_checklist,
         "missing_lcsc_count": len(missing_lcsc_des),
         "tips": tips,
     }
@@ -572,11 +906,29 @@ def build_interactive_bom_groups(
             bbox = [round(min(xs) - hw, 3), round(min(ys) - hh, 3), round(max(xs) + hw, 3), round(max(ys) + hh, 3)]
         else:
             bbox = [round(cx - 0.8, 3), round(cy - 0.8, 3), round(cx + 0.8, 3), round(cy + 0.8, 3)]
+        des_pref_m = re.match(r"^[A-Za-z]+", des)
+        des_pref = des_pref_m.group(0).upper() if des_pref_m else ""
+        pin1_mm: list[float] | None = None
+        pin1_label: str | None = None
+        for target_pn, target_lbl in _PIN1_PRIORITY:
+            for p in cpads:
+                pn = str(p.get("pad_number") or "").strip().upper()
+                if pn == target_pn:
+                    pin1_mm = [round(float(p.get("x_mm") or cx), 3), round(float(p.get("y_mm") or cy), 3)]
+                    pin1_label = target_lbl
+                    break
+            if pin1_mm is not None:
+                break
+        is_polarized = (des_pref in _POLARIZED_PREFIXES) or (len(cpads) >= 3)
         buckets[group_key]["parts"].append(
             {
                 "designator": des,
                 "x_mm": cx,
                 "y_mm": cy,
+                "rotation_deg": round(float(comp.get("rotation_deg") or 0.0), 2),
+                "pin1_mm": pin1_mm,
+                "pin1_label": pin1_label,
+                "is_polarized": bool(is_polarized),
                 "bbox_mm": bbox,
                 "side": side,
             }

@@ -111,7 +111,7 @@ class TestV060AiRemoteAndChecks(unittest.TestCase):
             )
             self.assertEqual(st_tools, 200)
             names = {t["name"] for t in tools_body["result"]["tools"]}
-            self.assertEqual(len(names), 8)
+            self.assertEqual(len(names), 9)
             self.assertIn("verify_open_pcb_in_easyeda", names)
             self.assertIn("control_easyeda_view", names)
 
@@ -596,7 +596,7 @@ global.fetch = async (url, opts) => {{
     def test_guardrail_mcp_tool_schemas_3vendor_compatible(self) -> None:
         """Validate all MCP tool schemas against OpenAI, Anthropic, and Gemini strict rules."""
         name_re = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
-        self.assertEqual(len(TOOLS_SPEC), 8)
+        self.assertEqual(len(TOOLS_SPEC), 9)
         seen_names: set[str] = set()
         for tool in TOOLS_SPEC:
             tname = tool["name"]

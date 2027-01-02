@@ -84,7 +84,7 @@ def _copy_assets(out_dir: Path) -> None:
 
 
 def _render_index_html(manifest: dict[str, Any]) -> str:
-    version = html.escape(str(manifest.get("tool_version") or "0.6.4"))
+    version = html.escape(str(manifest.get("tool_version") or "0.7.0"))
     scenarios = list(manifest.get("scenarios") or [])
     tabs_html: list[str] = []
     default_report_url = "showcase/index.html"
